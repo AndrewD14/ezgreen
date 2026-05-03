@@ -4,10 +4,10 @@ export default function Environments()
 {
     const data = {
         windows: [
-            { id: 1, name: "top left", status: "Open" },
-            { id: 2, name: "top right", status: "Closed" },
-            { id: 3, name: "top left side", status: "Open" },
-            { id: 4, name: "top right side", status: "Closed" }
+            { id: 1, name: "top left", status: "Open", auto: true },
+            { id: 2, name: "top right", status: "Closed", auto: false },
+            { id: 3, name: "top left side", status: "Open", auto: true },
+            { id: 4, name: "top right side", status: "Closed", auto: false }
         ],
         overall: {
             temperature: 70.0,
@@ -116,6 +116,18 @@ export default function Environments()
                                             }`}
                                         >
                                             {windowItem.status}
+                                        </span>
+                                    </div>
+                                    <div className="mt-2 flex items-center justify-between">
+                                        <span className="text-xs uppercase tracking-wide text-zinc-500">Mode</span>
+                                        <span
+                                            className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                                                windowItem.auto
+                                                    ? "bg-sky-100 text-sky-800"
+                                                    : "bg-amber-100 text-amber-800"
+                                            }`}
+                                        >
+                                            {windowItem.auto ? "Auto" : "Manual"}
                                         </span>
                                     </div>
                                 </article>
