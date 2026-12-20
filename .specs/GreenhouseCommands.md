@@ -74,7 +74,6 @@
 | `P016` | Pump | Unable to add water pump; pump number already exists |
 | `P017` | Plant | Unable to update plant; plant not found |
 | `P018` | Plant | Unable to assign water valve; plant not found |
-| `P019` | Sensor | Water-level sensor not found |
 | `U100` | None | Message timed out because no newline was received |
 | `U101` | None | Invalid command; the original message is returned |
 | `U102` | None | Invalid parsed data; the original message is returned |
