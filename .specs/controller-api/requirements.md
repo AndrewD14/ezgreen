@@ -13,7 +13,7 @@ to read greenhouse data and request permitted actions.
 
 | ID | Requirement |
 | --- | --- |
-| API-001 | All server services and PostgreSQL shall run locally on the same physical Raspberry Pi. No cloud service shall be required. The only permitted outbound internet use is fetching sun times (PAR-028), and the system shall keep working without it. |
+| API-001 | All server services and PostgreSQL shall run locally on the same physical server, a GMKtec NucBox K5 mini PC (AMD Ryzen 7 7735HS). No cloud service shall be required. The only permitted outbound internet use is fetching sun times (PAR-028), and the system shall keep working without it. |
 | API-002 | The Controller/API shall be accessible only through localhost on that server. |
 | API-003 | The website server shall provide client-facing routes for browsers and the future mobile client, forwarding requests to the internal Controller/API. |
 | API-004 | Client devices shall not connect directly to PostgreSQL or the parser's internal interface. |
@@ -80,7 +80,7 @@ These requirements are recommendations awaiting review.
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| API-023 | The Controller/API shall offer an authorized maintenance action that tells the parser to disable a selected Arduino's Pi-side serial connection and release its port. This is a parser operation, not an Arduino firmware command. | Success is reported only after the parser has closed the port and will not automatically reopen it while disabled. Other boards continue operating. Failure to release the port is reported explicitly. |
+| API-023 | The Controller/API shall offer an authorized maintenance action that tells the parser to disable a selected Arduino's server-side serial connection and release its port. This is a parser operation, not an Arduino firmware command. | Success is reported only after the parser has closed the port and will not automatically reopen it while disabled. Other boards continue operating. Failure to release the port is reported explicitly. |
 | API-024 | The parser shall report the connection as disabled for maintenance, reject new board commands to it, and allow an authorized user to resume normal connection handling after replacement. | The client can distinguish a maintenance pause from an unexpected disconnect and verify when the replacement board is connected. Resuming connection handling does not itself mean a board is connected. |
 
 ## Live refresh notifications
@@ -110,16 +110,16 @@ permission and confirmation policy before being exposed to clients.
 | --- | --- |
 | Authentication | Login/session method, how authenticated identities map to local user IDs, and future remote access. LAN or localhost access is not itself a user identity. |
 | Authorization | Per-feature permissions, including serial maintenance, equipment control, and plant creation; how existing subscriptions are revoked when access changes. |
-| Process layout | Concurrency limits for the target Pi (database pool size, maximum client connections) and whether any CPU-heavy work needs worker threads. |
+| Process layout | Concurrency limits for the target server (database pool size, maximum client connections) and whether any CPU-heavy work needs worker threads. |
 | API contracts | Routes, request/response shapes, versioning, and history limits. |
-| Serial maintenance | Handling commands already in flight, whether disablement survives parser or Pi restarts, and how a replacement board is matched to the configuration. |
+| Serial maintenance | Handling commands already in flight, whether disablement survives parser or server restarts, and how a replacement board is matched to the configuration. |
 | Live refresh | WebSocket feasibility and fallback, topic names and event mapping, and notification latency and coalescing. |
 | Command completion | Which firmware replies confirm each action, how replies correlate with requests, and timeout behavior. |
 | Retry and concurrency | Duplicate submissions, ordering, simultaneous actions, and whether any commands may be queued or retried. Do not assume retries are safe. |
 | Configuration consistency | Database/board source-of-truth rules and recovery after partial failure or server restart. |
 | Protocol verification | Verify ambiguous formats, numeric limits, units, and error mappings against firmware. The command reference includes a compressed `dZ` field description that needs clarification before implementation. |
 | Alerts | Define alert rules and delivery separately. No cloud push service may be assumed; Android background delivery, connectivity, latency, and battery trade-offs remain unresolved. |
-| Deployment | Confirm Pi model/OS, runtime requirements, internal ports, service startup, and network binding verification. |
+| Deployment | Confirm server OS, runtime requirements, internal ports, service startup, and network binding verification. |
 
 ## Verification expectations
 
