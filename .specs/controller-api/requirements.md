@@ -24,6 +24,7 @@ to read greenhouse data and request permitted actions.
 | API-009 | The website shall support phones and computers. The future mobile client shall initially target Android; Apple support and mobile delivery technology remain deferred. |
 | API-010 | Developers shall have administrator access to all application capabilities. Regular users shall view data and perform approved client actions; their permissions shall be defined per page and functionality. |
 | API-011 | The supported board operations shall be derived from [GreenhouseCommands.md](../GreenhouseCommands.md). Protocol coverage does not automatically grant regular users access to an operation. |
+| API-029 | Every delete requested by the website or mobile app shall be a soft delete. The Controller/API shall mark the record as deleted, exclude it from active use, and retain its row and historical data. This applies to all roles, including administrators. No application endpoint shall perform a hard delete; permanent removal requires cleanup directly in PostgreSQL. Removing an item from active board configuration, where applicable, does not delete its database records. Restoring a soft-deleted record shall clear its deleted mark, return it to active use with its retained history, and re-send any board configuration it requires; it shall be rejected if it would conflict with an active record (for example, hardware already assigned to another plant). |
 
 ## Identity and permissions
 
@@ -87,7 +88,7 @@ These requirements are recommendations awaiting review.
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| API-025 | When the parser ingests a change relevant to a client view, connected clients shall receive a refresh signal through the website server for the authorized topics they subscribe to. Topics shall support both page-wide views and specific detail views, such as the plant list and an individual plant. WebSocket is preferred if feasible. | An update to one plant can refresh the plant list and that plant's detail view without refreshing unrelated detail views. Clients cannot subscribe to topics for data they are not allowed to read. |
+| API-025 | When the parser ingests a change relevant to a client view, connected clients shall receive a refresh signal through the website server for the authorized topics they subscribe to. Topics shall follow what each page displays: broad topics for page-wide views (such as the plant list) and narrow topics for detail views (such as an individual plant). A change shall signal every topic that displays it, broad and narrow. Clients shall subscribe when they open a page and unsubscribe when they leave it. WebSocket is preferred if feasible. | An update to one plant refreshes the plant list and that plant's detail view without refreshing other plants' detail views. A client that left a page stops receiving its signals. Clients cannot subscribe to topics for data they are not allowed to read. |
 | API-026 | Refresh signals shall tell clients to re-fetch through the normal client-facing routes. For persisted data, the signal shall follow a successful database write. Clients shall re-fetch relevant data on reconnect without relying on missed signals being replayed. | A client reacting to a signal can fetch the committed update, and a client that missed changes while disconnected catches up after reconnecting. This mechanism is for connected clients, not Android background alerts. |
 
 ## Board-operation coverage
@@ -128,6 +129,8 @@ permission and confirmation policy before being exposed to clients.
 - Integration tests using a controlled database and simulated parser/board
   responses, including disconnects, partial failures, maintenance without
   automatic reconnection, and notification ordering after database writes.
+- Tests that website and mobile delete requests retain the affected rows and
+  historical data, and that no client request can permanently delete them.
 - Playwright coverage for client-facing flows once page requirements exist,
   including topic isolation and refresh after reconnect.
 - Deployment checks proving the internal API, parser interface, and PostgreSQL
