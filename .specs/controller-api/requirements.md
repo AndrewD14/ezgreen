@@ -1,0 +1,138 @@
+# Controller/API Requirements
+
+Status: Draft for review. Confirmed constraints are separated from proposed
+behavior and unresolved decisions. This is a target specification, not a claim
+about the current implementation.
+
+## Purpose
+
+Provide a common application boundary for the website and future Android client
+to read greenhouse data and request permitted actions.
+
+## Confirmed constraints
+
+| ID | Requirement |
+| --- | --- |
+| API-001 | All server services and PostgreSQL shall run locally on the same physical Raspberry Pi. No cloud service shall be required. The only permitted outbound internet use is fetching sun times (PAR-028), and the system shall keep working without it. |
+| API-002 | The Controller/API shall be accessible only through localhost on that server. |
+| API-003 | The website server shall provide client-facing routes for browsers and the future mobile client, forwarding requests to the internal Controller/API. |
+| API-004 | Client devices shall not connect directly to PostgreSQL or the parser's internal interface. |
+| API-005 | Client access shall initially be limited to the local network. Remote access is a later phase, pending authentication, authorization, and secure exposure decisions. |
+| API-006 | The parser shall own Arduino connections, data collection, and command transmission. USB is the initial board transport; possible Ethernet support remains unconfirmed. |
+| API-007 | PostgreSQL shall hold persisted greenhouse data. Its schema and database management scripts shall reside in `ezgreen-parser`. |
+| API-008 | Website implementation, including its client-facing server routes, shall reside in `ezgreen-web`. The parser shall reside in `ezgreen-parser`. |
+| API-009 | The website shall support phones and computers. The future mobile client shall initially target Android; Apple support and mobile delivery technology remain deferred. |
+| API-010 | Developers shall have administrator access to all application capabilities. Regular users shall view data and perform approved client actions; their permissions shall be defined per page and functionality. |
+| API-011 | The supported board operations shall be derived from [GreenhouseCommands.md](../GreenhouseCommands.md). Protocol coverage does not automatically grant regular users access to an operation. |
+
+## Identity and permissions
+
+| ID | Requirement | Acceptance condition |
+| --- | --- | --- |
+| API-021 | PostgreSQL shall store user identities and role assignments regardless of the authentication method. The Controller/API shall receive the authenticated user's internal ID from the website server, not from an ID supplied in a client request. | Changing a user ID in browser or mobile request data cannot impersonate another user. |
+| API-022 | The Controller/API shall look up the user's assigned roles in PostgreSQL before authorizing a protected operation or topic subscription. It shall ignore client-supplied roles and deny access if the identity or permissions cannot be verified. | Editing a role on the client, using an unknown account, or losing access to PostgreSQL does not grant permission to read protected data, subscribe, or send a command. A subsequent request uses the current database roles. |
+
+## Access boundary
+
+```text
+Browser / Android client
+          |
+          | Local network initially
+          v
+Website server: client-facing routes
+          |
+          | Localhost only
+          v
+Controller/API
+     |          |
+     v          v
+PostgreSQL    Parser
+                |
+                | USB initially
+                v
+          Arduino board(s)
+```
+
+The Controller/API shall run as a single process with a loopback-only listener.
+
+| ID | Requirement | Acceptance condition |
+| --- | --- | --- |
+| API-027 | The single Controller/API process shall serve concurrent requests and live-refresh connections from multiple clients without one slow request blocking others. | Several clients can read data, subscribe to topics, and submit actions at the same time; a slow database query or board reply does not stall unrelated requests. |
+| API-028 | Commands to the same Arduino board shall be sent one at a time in a defined order, while commands to different boards may proceed independently. | Concurrent commands to one board never interleave on its serial connection; a slow or disconnected board does not delay commands to other boards. |
+
+## Proposed functional requirements
+
+These requirements are recommendations awaiting review.
+
+| ID | Requirement | Acceptance condition |
+| --- | --- | --- |
+| API-012 | Web and mobile requests shall use the same server-side validation, authorization, and business rules. | Equivalent authorized requests from either client produce equivalent outcomes. |
+| API-013 | Reads shall expose available stored measurements, history, configuration, and reported equipment state, along with current connection status. Exact queries shall be defined with each client feature. | Responses identify their device/resource and expose timestamps where applicable; unavailable or stale information is not presented as current. |
+| API-014 | Actions shall identify the target Arduino board as well as the target resource. | A resource number shared by two boards does not cause a request to reach the wrong board. |
+| API-015 | The server shall reject unauthorized, malformed, unsupported, or invalid-target actions before sending them to the parser. | Rejected actions produce an explicit error and no board command is transmitted. |
+| API-016 | The server shall map application actions to controller-specific protocol operations, preserving command case, field order, types, and state encodings. | Plant and environmental operations with the same prefix are not treated as interchangeable when their formats differ. |
+| API-017 | Command results shall distinguish request acceptance, transmission, and confirmed board-reported outcomes where confirmation is available. | A successful serial write alone never reports that equipment reached the requested state. Missing confirmation remains explicitly unconfirmed. |
+| API-018 | Failures shall distinguish validation, permission, database, parser connection, board connection, and board-reported errors. | Clients receive actionable errors without secrets, and operators can diagnose the failure from server logs. |
+| API-019 | Actions that affect both stored configuration and a board shall expose partial failure or unconfirmed synchronization. | A successful database update and failed board command are not returned as an entirely successful operation. |
+| API-020 | Active clients shall be able to obtain updated readings, connection status, and action outcomes through the client-facing server. | Clients can recover current information after reconnecting without direct access to the parser or database. |
+
+## Serial connection maintenance
+
+| ID | Requirement | Acceptance condition |
+| --- | --- | --- |
+| API-023 | The Controller/API shall offer an authorized maintenance action that tells the parser to disable a selected Arduino's Pi-side serial connection and release its port. This is a parser operation, not an Arduino firmware command. | Success is reported only after the parser has closed the port and will not automatically reopen it while disabled. Other boards continue operating. Failure to release the port is reported explicitly. |
+| API-024 | The parser shall report the connection as disabled for maintenance, reject new board commands to it, and allow an authorized user to resume normal connection handling after replacement. | The client can distinguish a maintenance pause from an unexpected disconnect and verify when the replacement board is connected. Resuming connection handling does not itself mean a board is connected. |
+
+## Live refresh notifications
+
+| ID | Requirement | Acceptance condition |
+| --- | --- | --- |
+| API-025 | When the parser ingests a change relevant to a client view, connected clients shall receive a refresh signal through the website server for the authorized topics they subscribe to. Topics shall support both page-wide views and specific detail views, such as the plant list and an individual plant. WebSocket is preferred if feasible. | An update to one plant can refresh the plant list and that plant's detail view without refreshing unrelated detail views. Clients cannot subscribe to topics for data they are not allowed to read. |
+| API-026 | Refresh signals shall tell clients to re-fetch through the normal client-facing routes. For persisted data, the signal shall follow a successful database write. Clients shall re-fetch relevant data on reconnect without relying on missed signals being replayed. | A client reacting to a signal can fetch the committed update, and a client that missed changes while disconnected catches up after reconnecting. This mechanism is for connected clients, not Android background alerts. |
+
+## Board-operation coverage
+
+This is a capability inventory, not an endpoint design or a permission matrix.
+Exact payloads and replies remain in the command reference.
+
+| Controller | Capability groups |
+| --- | --- |
+| Plant | Add/update/remove plants; register/remove water-level sensors and pumps; configure valves and pump assignments; enable/disable watering; calibrate sensors; control actuators; read device information and measurements; clear errors; set reading intervals and time; configure relay expanders; initialize plant configuration. |
+| Environmental | Add/remove zones, sensors, fans, humidifiers, lights, and heaters; manually control cooling/heating/humidity and actuators; configure automatic modes, thresholds, schedules, and reading intervals; request measurements and device information; clear errors; set time and relay-expander counts. |
+| Window | Open/close/stop windows; configure automatic/manual opening and closing; set temperature thresholds and zone assignment; request automatic configuration; set time. |
+
+Destructive operations such as plant initialization require an explicit
+permission and confirmation policy before being exposed to clients.
+
+## Open decisions
+
+| Topic | Decision still needed |
+| --- | --- |
+| Authentication | Login/session method, how authenticated identities map to local user IDs, and future remote access. LAN or localhost access is not itself a user identity. |
+| Authorization | Per-feature permissions, including serial maintenance, equipment control, and plant creation; how existing subscriptions are revoked when access changes. |
+| Process layout | Concurrency limits for the target Pi (database pool size, maximum client connections) and whether any CPU-heavy work needs worker threads. |
+| API contracts | Routes, request/response shapes, versioning, and history limits. |
+| Serial maintenance | Handling commands already in flight, whether disablement survives parser or Pi restarts, and how a replacement board is matched to the configuration. |
+| Live refresh | WebSocket feasibility and fallback, topic names and event mapping, and notification latency and coalescing. |
+| Command completion | Which firmware replies confirm each action, how replies correlate with requests, and timeout behavior. |
+| Retry and concurrency | Duplicate submissions, ordering, simultaneous actions, and whether any commands may be queued or retried. Do not assume retries are safe. |
+| Configuration consistency | Database/board source-of-truth rules and recovery after partial failure or server restart. |
+| Protocol verification | Verify ambiguous formats, numeric limits, units, and error mappings against firmware. The command reference includes a compressed `dZ` field description that needs clarification before implementation. |
+| Alerts | Define alert rules and delivery separately. No cloud push service may be assumed; Android background delivery, connectivity, latency, and battery trade-offs remain unresolved. |
+| Deployment | Confirm Pi model/OS, runtime requirements, internal ports, service startup, and network binding verification. |
+
+## Verification expectations
+
+- Unit tests for application validation, permissions, controller-specific command
+  mapping, and error/result behavior, including forged user IDs and roles.
+- Integration tests using a controlled database and simulated parser/board
+  responses, including disconnects, partial failures, maintenance without
+  automatic reconnection, and notification ordering after database writes.
+- Playwright coverage for client-facing flows once page requirements exist,
+  including topic isolation and refresh after reconnect.
+- Deployment checks proving the internal API, parser interface, and PostgreSQL
+  are not accessible from another LAN device while permitted website routes are.
+
+Exact test scenarios and measurable timing limits shall be defined with the
+design and task files after requirements review. No design or implementation
+tasks are approved by this draft.
