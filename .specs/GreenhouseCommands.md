@@ -23,6 +23,7 @@
 | `cs;w;s#;b#;p#;id\n` | Serial bus: int; board: int; port: int; calibration ID: int | Calibrate a water-level sensor |
 | `ce;p#\n` | Plant: int | Clear a plant error |
 | `di;d;#\n` | Device type: `p` plant, `s` plant sensor, `v` water valve, `V` assigned water pump, `w` water-level sensor, or `W` water pump; device number: int | Request device information |
+| `dn\n` || Done message sent to let controller know configuration is complete |
 | `ip\n` | None | Initialize a new plant configuration. This removes all plants currently stored in Arduino memory |
 | `pe;p#;s\n` | Plant: int; state: `1` = enable, `0` = disable | Enable or disable plant watering |
 | `pt;#\n` | Interval: int seconds | Set the interval between plant-moisture readings |
@@ -51,6 +52,7 @@
 | `dw;plant#;pump#\n` | Plant: int; water-pump number: int | Plant water-pump assignment |
 | `dl;sensor#;serial#;board#;port#;empty;full\n` | Sensor: int; serial bus: int; board: int; port: int; empty calibration: scaled integer; full calibration: scaled integer | Water-level sensor information |
 | `dW;pump#;serial#;board#;relay#\n` | Water pump: int; serial bus: int; board: int; relay: int | Water-pump information |
+| `cfgok` || Message from controller to acknowledge configuration is complete |
 
 ### Plant-controller error codes
 
@@ -101,6 +103,7 @@
 | `cH;z#;s\n` | Zone: int; stage: `0` = off, `1` = stage 1, `2` = stage 2 | Manually control zone heating |
 | `cM;z#;s\n` | Zone: int; state: `1` = on, `0` = off | Manually control zone humidifiers |
 | `di;d;#\n` | Device type: `F`, `H`, `h`, `L`, `l`, `T`, or `z`; device number: int | Request device or zone information |
+| `dn\n` | | Done message sent to let controller know configuration is complete |
 | `ec;z#;s\n` | Zone: int; state: `1` = enable, `0` = disable | Enable or disable automatic zone cooling |
 | `eh;z#;s\n` | Zone: int; state: `1` = enable, `0` = disable | Enable or disable automatic zone heating |
 | `eH;z#;s\n` | Zone: int; state: `1` = enable, `0` = disable | Enable or disable automatic zone humidity |
@@ -149,6 +152,7 @@
 | `dL;L#;s#;b#;r#;z#\n` | Light: int; serial bus: int; board: int; relay: int; zone: int | Light device information |
 | `dl;s#;s#;b#;p#;z#;i1;i2\n` | Sensor: int; serial bus: int; board: int; port: int; zone: int; I2C address bytes: chars | Luminosity sensor information |
 | `dZ;z#;leh;lem;ldh;ldm;dth;dtm;nth;ntm;dhh;dhm;nhh;nhm;llt;dco;dcf;nco;ncf;dh on/dh off/nh on/nh off;stg2tdif;stg2tdel;dhv;nhv;zCa;zTa;zMa;zLm;zstg\n` | Zone: int; light enable/disable time: hour/minute; day/night temperature time: hour/minute; day/night humidity time: hour/minute; luminosity threshold: int; day/night cooling on/off values: ints; day/night heating on/off values: ints; stage-2 temperature differential/delay: ints; day/night humidity set values: ints; cooling/heating/humidity auto flags: bool; lighting mode: int; multi-stage heating flag: bool | Zone configuration and status |
+| `cfgok` || Message from controller to acknowledge configuration is complete |
 
 ### Environmental-controller error codes
 
