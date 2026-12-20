@@ -18,7 +18,7 @@ to read greenhouse data and request permitted actions.
 | API-003 | The website server shall provide client-facing routes for browsers and the future mobile client, forwarding requests to the internal Controller/API. |
 | API-004 | Client devices shall not connect directly to PostgreSQL or the parser's internal interface. |
 | API-005 | Client access shall initially be limited to the local network. Remote access is a later phase, pending authentication, authorization, and secure exposure decisions. |
-| API-006 | The parser shall own Arduino connections, data collection, and command transmission. USB is the initial board transport; possible Ethernet support remains unconfirmed. |
+| API-006 | The parser shall own Arduino connections, data collection, and command transmission. Boards connect over USB only. |
 | API-007 | PostgreSQL shall hold persisted greenhouse data. Its schema and database management scripts shall reside in `ezgreen-parser`. |
 | API-008 | Website implementation, including its client-facing server routes, shall reside in `ezgreen-web`. The parser shall reside in `ezgreen-parser`. |
 | API-009 | The website shall support phones and computers. The future mobile client shall initially target Android; Apple support and mobile delivery technology remain deferred. |

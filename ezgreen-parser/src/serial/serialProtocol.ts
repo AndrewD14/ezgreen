@@ -89,7 +89,6 @@ export const PLANT_ERRORS: Record<string, ErrorCode> = {
   P016: { description: "Unable to add water pump; pump number already exists", params: ["pump"] },
   P017: { description: "Unable to update plant; plant not found", params: ["plant"] },
   P018: { description: "Unable to assign water valve; plant not found", params: ["plant"] },
-  P019: { description: "Water-level sensor not found", params: ["waterLevelSensor"] },
 };
 
 export const ENVIRONMENT_ERRORS: Record<string, ErrorCode> = {

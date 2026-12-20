@@ -14,10 +14,10 @@ the Controller/API, and report connection health.
 
 | ID | Requirement |
 | --- | --- |
-| PAR-001 | The parser shall run on the greenhouse server (GMKtec NucBox K5 mini PC, AMD Ryzen 7 7735HS) as a service separate from the website and Controller/API, and its code shall reside in `ezgreen-parser`. |
+| PAR-001 | The parser shall run on the greenhouse server (GMKtec NucBox K5 mini PC, AMD Ryzen 7 7735HS) running Linux, as a service separate from the website and Controller/API, and its code shall reside in `ezgreen-parser`. |
 | PAR-002 | The parser shall be the only process that opens the Arduino serial ports. |
 | PAR-003 | The parser shall support more than one Arduino board connected at the same time, including plant, environmental, and window controllers. |
-| PAR-004 | USB serial is the initial board transport. Ethernet may replace it later; that transport is unconfirmed and out of scope until defined. Wi-Fi is not supported because it disconnected too often. |
+| PAR-004 | Boards shall connect over USB serial only, at 1,000,000 baud, with every command and reply ending in `\n`. Ethernet and Wi-Fi are not supported. |
 | PAR-005 | Message formats shall follow [GreenhouseCommands.md](../GreenhouseCommands.md). |
 | PAR-006 | The parser shall write persisted data to the local PostgreSQL database. The schema it depends on shall reside in `ezgreen-parser`. |
 | PAR-007 | The parser shall expose a command and control API, reachable only from localhost and used only by the Controller/API. The parser shall send its notifications by calling a localhost endpoint on the Controller/API. The parser shall not host a WebSocket server; client WebSockets belong to the Controller/API (API-025). |
@@ -28,14 +28,14 @@ the Controller/API, and report connection health.
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| PAR-010 | Each configured board shall have a stable name and a board type (plant, environmental, or window). Boards shall be identified by stable hardware attributes rather than by an operating-system port path that can change. | A board reconnected to a different USB port, or re-enumerated after reboot, keeps the same name and its data stays attributed to it. |
+| PAR-010 | Each configured board shall have a stable name and a board type (plant, environmental, or window). Boards shall be identified only by their udev symlink (for example `/dev/ttyP1MCU`), never by a kernel port path such as `/dev/ttyUSB0` that can change. | A board reconnected to a different USB port, or re-enumerated after reboot, keeps the same name and its data stays attributed to it. A replacement board is picked up once its udev rule points the same symlink at it. |
 | PAR-011 | The parser shall detect when a configured board appears or disappears and open or close its connection automatically, except while the board is disabled for maintenance. | Unplugging and replugging a board restores communication without restarting the parser. Other boards keep operating. |
 | PAR-012 | The parser shall report each board's connection state (for example connecting, initializing, connected, disconnected, error, disabled for maintenance) and record connect and disconnect events with timestamps. | The Controller/API can show current state for every configured board, including boards never seen since start-up. |
 | PAR-013 | A failure on one board, or of the database, shall not stop the parser from reading other boards. | Database outage or a misbehaving board does not crash the parser or block other boards' serial reading. |
-| PAR-021 | Board definitions (name, board type, identifying hardware attributes, serial settings, enabled state) shall be stored in PostgreSQL and managed by administrators through the website. The parser shall pick up added, changed, or removed boards without a restart. | An administrator can register a replacement board from the website and the parser connects to it without editing files or redeploying. |
+| PAR-021 | Board definitions (name, board type, udev symlink, enabled state) shall be stored in PostgreSQL and managed by administrators through the website. The parser shall pick up added, changed, or removed boards without a restart. | An administrator can register a board from the website and the parser connects to it without editing files or redeploying. |
 | PAR-022 | Every time the parser opens a board's serial connection, it shall set the board's clock to the server's current time using the `ts` command. It shall also resend `ts` to every connected board once a day at about 02:00 local time to correct drift. | After every connect, including reconnects and replacements, the board receives a `ts` command before normal operation, and each connected board receives one more every day near 02:00. A failed time set is reported as a board error, not ignored. |
-| PAR-030 | After setting the clock on connect, the parser shall read the board's full configuration from PostgreSQL (zones, devices, sensors, set points, schedules, and so on) and send it to the board to initialize it, so a board that was disconnected, reset, or replaced matches what is configured. Only after initialization finishes shall the parser begin normal data collection from that board. Other boards keep operating during initialization. | A replaced or reset board operates with the configured setup without anyone re-entering it, and its readings are collected only after it is initialized. A configuration command that fails is reported as a board error. If the configuration cannot be read because the database is unavailable, the board stays uninitialized, an alert is sent, and initialization is retried. |
-| PAR-031 | The parser shall send each environmental board the day's sunrise and sunset times (PAR-028) using `Tt;z#;dh;dm;nh;nm`, one command for each zone configured on that board. `dh`/`dm` is sunrise and `nh`/`nm` is sunset, as hour (`0`–`23`) and minute in the greenhouse's local time, the same clock the board is set to by `ts`. It shall do this once a day alongside the 02:00 clock sync, and during initialization on connect (PAR-030). | Every zone receives the new day's sun times daily and after every connect. If today's times are not available at 02:00, the parser reports this and the board keeps the times it already has. On connect without today's times, the parser sends the most recent stored day so a reset board is not left without a schedule, and reports that it did so. |
+| PAR-030 | After setting the clock on connect, the parser shall read the board's full configuration from PostgreSQL (zones, devices, sensors, set points, schedules, and so on) and send it to the board to initialize it, so a board that was disconnected, reset, or replaced matches what is configured. Configuration commands may be sent in any order, one at a time (PAR-009). The parser shall end initialization with the `dn` handshake, and only after the board confirms it has left configuration mode shall the parser begin normal data collection from that board. Other boards keep operating during initialization. | A replaced or reset board operates with the configured setup without anyone re-entering it, and its readings are collected only after it confirms initialization finished. A configuration command that fails is reported as a board error. If the configuration cannot be read because the database is unavailable, or the board does not confirm `dn`, the board stays uninitialized, an alert is sent, and initialization is retried. |
+| PAR-031 | The parser shall send each environmental board the day's sunrise and sunset times (PAR-028) for each zone configured on that board, using both `Tt;z#;dh;dm;nh;nm` (temperature schedule) and `Ht;z#;dh;dm;nh;nm` (humidity schedule). `dh`/`dm` is sunrise and `nh`/`nm` is sunset, as hour (`0`–`23`) and minute in the greenhouse's local time, the same clock the board is set to by `ts`. It shall do this once a day alongside the 02:00 clock sync, and during initialization on connect (PAR-030). | Every zone's temperature and humidity schedules follow the new day's sun times daily and after every connect. If today's times are not available at 02:00, the parser reports this and the board keeps the times it already has. On connect without today's times, the parser sends the most recent stored day so a reset board is not left without a schedule, and reports that it did so. |
 
 ## Receiving data
 
@@ -55,7 +55,7 @@ Supports the developer troubleshooting page (previously the `testsite-old` Monit
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| PAR-025 | The parser shall make available, for every configured board: connection state, the current port path, whether it has connected since start-up, and the latest message received from each source on that board (including errors). | Developers can see at a glance which boards are connected, which lost their connection, and what each last reported. |
+| PAR-025 | The parser shall make available, for every configured board: connection state, the current port path, whether it has connected since start-up, and the latest message received from each source on that board. A source's latest error shall stay shown until that source no longer has the error, rather than being replaced by the next normal message. | Developers can see at a glance which boards are connected, which lost their connection, what each last reported, and which sources are still in error. |
 | PAR-026 | The parser shall store connect and disconnect events, and unparsed lines with the raw text (control characters preserved), the reason, the port path, the time since the previous serial read, and the size of the read chunk. | Developers can see when boards dropped and diagnose garbled lines or the server falling behind on serial reads. |
 | PAR-027 | The parser shall report whether its own link to the database is working. | The troubleshooting page can distinguish "board disconnected" from "parser cannot write to the database". |
 
@@ -82,9 +82,11 @@ Recorded from `ezgreen-parser` for later tasks; not requirements by themselves.
 - After a failed database write, the parser still sends a change notification. PAR-017 requires an alert notification instead.
 - Only moisture, temperature, humidity, luminosity, and error messages are stored, because that was the test scope. Fan, heating, humidifier, window, water-level, and device information messages must also be stored (PAR-016).
 - Board definitions are hard-coded in `devices.config.ts`; there is no board type, maintenance state, or database registry (PAR-021).
-- Board clocks are never set, neither on connect nor daily (PAR-022), and no configuration or sun times (`Tt`) are sent to boards (PAR-030, PAR-031).
+- Board clocks are never set, neither on connect nor daily (PAR-022), and no configuration or sun times (`Tt`, `Ht`) are sent to boards (PAR-030, PAR-031).
 - Commands are written without a per-board queue (PAR-009), and test-request replies are not returned to the request that triggered them (PAR-019).
-- A `dn` "ready" message is parsed but is not in the command reference.
+- A `dn` "ready" message is parsed, but the `dn` handshake that ends configuration is not implemented and not yet in the command reference (PAR-030).
+- Production board symlinks (`/dev/ttyP1MCU`, ...) are hard-coded in `devices.config.ts` rather than read from the database, and the test entries are matched by Windows COM port and USB serial number (PAR-010, PAR-021).
+- The developer view keeps only the latest message per source, so an error is replaced by the next normal message (PAR-025).
 - The parser does not report its database link status (PAR-027).
 
 ### Error code changes applied
@@ -99,27 +101,22 @@ Recorded from `ezgreen-parser` for later tasks; not requirements by themselves.
 | P014 | Failed to update plant; plant not found | Unable to add water-level sensor; number already exists |
 | P015 | Failed to assign water valve; plant not found | Unable to add water pump; max reached |
 | P016 | Water-level sensor not found | Unable to add water pump; number already exists |
-| P017–P019 | Missing | Update plant failed; assign valve failed; water-level sensor not found |
+| P017–P018 | Missing | Update plant failed; assign valve failed |
 | E003–E014 | Device "not found" / "max reached" pairs | E004–E021: "not found" / "max reached" / "already exists" triples |
 | E015–E018 | Sensor read failures and zone control disabled | Now E024–E027 |
 | E022, E023, E028 | Missing | Invalid heating or cooling set points; invalid sensor type |
 | W001, U100–U104 | Not recognized; stored as unparsed lines | Window temperature error; shared communication errors |
 
-P001, P003–P011 match apart from wording. In the reference, both P002 and P019 read "Water-level sensor not found"; confirm whether one of them should be different, possibly "Water valve not found" as the old code had for P002.
+P001, P003–P011 match apart from wording. P016 "Water-level sensor not found" in the old code is P002 in the reference.
 
 ## Open decisions
 
 | Topic | Decision still needed |
 | --- | --- |
-| Board identity | Which hardware attribute identifies a board (USB serial number, udev symlink, or both) and what happens when a replacement board has a different serial number. |
+| `dn` handshake | Exact format of the `dn` configuration-finished exchange (who sends `dn` and what the reply is), to be provided by the firmware developer and added back to the command reference (PAR-030). |
 | Reply correlation | Which reply answers each developer test request (PAR-019), and the reply timeout. |
-| Configuration commands | The order and pacing of the commands that initialize a board from its PostgreSQL configuration (PAR-030), and how the parser knows initialization finished. |
-| Humidity schedule | Whether `Ht;z#;dh;dm;nh;nm` (day/night humidity schedule) should also follow sunrise and sunset, or stay a user-configured schedule. |
 | Notification endpoint | The Controller/API endpoint and payload for change, alert, and status notifications (PAR-017). |
-| P002/P019 duplicate | Both read "Water-level sensor not found" in the command reference. |
-| Serial settings | Baud rate per board (currently 1,000,000 for production boards) and line terminator. |
-| Diagnostics retention | How long connection events, unparsed lines, and board errors are kept. |
-| Ethernet transport | Protocol and discovery if boards move to Ethernet. |
+| Database retention | No cleanup is defined yet for any database table, including connection events, unparsed lines, and board errors. Until it is, rows are kept indefinitely. |
 
 ## Verification expectations
 
@@ -132,11 +129,11 @@ P001, P003–P011 match apart from wording. In the reference, both P002 and P019
   operation while the Controller/API is unreachable.
 - Tests for change-only storage: identical values produce one row, a changed
   value or a reconnect produces a new row, and errors are never suppressed.
-- Tests that `ts` and the board's full configuration from PostgreSQL are sent
-  on every connect before data collection starts, that `ts` and a `Tt` for
-  each zone are sent daily near 02:00, that `Tt` times are local sunrise and
-  sunset, and that registry changes in PostgreSQL take effect
-  without restarting the parser.
+- Tests that `ts`, the board's full configuration from PostgreSQL, and the
+  `dn` handshake are sent on every connect before data collection starts, that
+  `ts` and a `Tt` and `Ht` for each zone are sent daily near 02:00, that `Tt`
+  and `Ht` times are local sunrise and sunset, and that registry changes in
+  PostgreSQL take effect without restarting the parser.
 - Tests for sun-time fetching: a new database fetches the next 30 days, each
   daily check adds only missing days, and failed days are retried.
 - A diagnostic tool for raw serial inspection with the parser stopped (the
