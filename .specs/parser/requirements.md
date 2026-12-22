@@ -34,7 +34,7 @@ the Controller/API, and report connection health.
 | PAR-013 | A failure on one board, or of the database, shall not stop the parser from reading other boards. | Database outage or a misbehaving board does not crash the parser or block other boards' serial reading. |
 | PAR-021 | Board definitions (name, board type, udev symlink, baud rate, enabled state) shall be stored in PostgreSQL and managed by administrators through the website. The parser shall pick up added, changed, or soft-deleted boards without a restart. A soft-deleted board (API-029) shall no longer be treated as configured. | An administrator can register a board from the website and the parser connects to it without editing files or redeploying. A soft-deleted board is no longer connected even if its udev symlink still exists. |
 | PAR-022 | Every time the parser opens a board's serial connection, it shall set the board's clock to the server's current time using the `ts` command. It shall also resend `ts` to every connected board once a day at about 02:00 local time to correct drift. | After every connect, including reconnects and replacements, the board receives a `ts` command before normal operation, and each connected board receives one more every day near 02:00. A failed time set is reported as a board error, not ignored. |
-| PAR-030 | After setting the clock on connect, the parser shall read the board's full configuration from PostgreSQL (zones, devices, sensors, set points, schedules, and so on) and send it to the board to initialize it, so a board that was disconnected, reset, or replaced matches what is configured. Configuration commands may be sent in any order, one at a time (PAR-009). The parser shall end initialization with the `dn` handshake, and only after the board confirms it has left configuration mode shall the parser begin normal data collection from that board. Other boards keep operating during initialization. | A replaced or reset board operates with the configured setup without anyone re-entering it, and its readings are collected only after it confirms initialization finished. A configuration command that fails is reported as a board error. If the configuration cannot be read because the database is unavailable, or the board does not confirm `dn`, the board stays uninitialized, an alert is sent, and initialization is retried. |
+| PAR-030 | On every serial connection, including the first connection and every reconnect regardless of why the board was offline, the parser shall set the clock (PAR-022), read the board's current full configuration from PostgreSQL (zones, devices, sensors, set points, schedules, and so on), and send all applicable settings to the board. Configuration commands may be sent in any order, one at a time (PAR-009). For plant and environmental boards, the parser shall send `dn\n` after the last configuration command to tell the board it can begin normal operation. The parser shall wait for `cfgok\n` from that board before beginning normal data collection and reporting successful initialization to the Controller/API. Other boards keep operating during initialization. | Even a brief disconnect triggers a full resend of the current stored configuration, not just changed settings. Sending `dn` does not complete initialization on the parser side; the board must reply with `cfgok`. A configuration command that fails is reported as a board error. If the configuration cannot be read because the database is unavailable, or the expected `cfgok` does not arrive, the board stays uninitialized, an alert is sent, and initialization is retried. |
 | PAR-031 | Each zone's temperature, humidity, and light schedules are each set to automatic or manual (WEB-046), stored in PostgreSQL. For each schedule set to automatic, the parser shall send the day's sunrise and sunset times (PAR-028) to the zone's environmental board: `Tt;z#;dh;dm;nh;nm` (temperature), `Ht;z#;dh;dm;nh;nm` (humidity), and `sL;z#;eh;em;dh;dm` (light, enabled at sunrise and disabled at sunset). For `Tt`/`Ht`, `dh`/`dm` is sunrise and `nh`/`nm` is sunset. Times are hour (`0`–`23`) and minute in the greenhouse's local time, the same clock the board is set to by `ts`. It shall do this once a day alongside the 02:00 clock sync, and during initialization on connect (PAR-030). Schedules set to manual are sent with their stored manual times instead of sun times, during initialization and when changed, and are never overwritten by sun times. Stored manual times for a schedule set to automatic are never sent. | Every automatic schedule follows the new day's sun times daily and after every connect, and every manual schedule keeps its configured times. Each schedule receives only the times for its selected mode. If today's times are not available at 02:00, the parser reports this and the board keeps the times it already has. On connect without today's times, the parser sends the most recent stored day for automatic schedules so a reset board is not left without a schedule, and reports that it did so. |
 
 ## Receiving data
@@ -84,7 +84,7 @@ Recorded from `ezgreen-parser` for later tasks; not requirements by themselves.
 - Board definitions are hard-coded in `devices.config.ts`; there is no board type, maintenance state, or database registry (PAR-021).
 - Board clocks are never set, neither on connect nor daily (PAR-022), and no configuration or schedules (`Tt`, `Ht`, `sL`) are sent to boards (PAR-030, PAR-031).
 - Commands are written without a per-board queue (PAR-009), and test-request replies are not returned to the request that triggered them (PAR-019).
-- A `dn` "ready" message is parsed, but the `dn` handshake that ends configuration is not implemented and not yet in the command reference (PAR-030).
+- The parser does not yet send `dn` after configuration, wait for the board's `cfgok` before starting normal data collection, or report successful initialization to the Controller/API (PAR-030).
 - Production board symlinks (`/dev/ttyP1MCU`, ...) are hard-coded in `devices.config.ts` rather than read from the database, and the test entries are matched by Windows COM port and USB serial number (PAR-010, PAR-021).
 - The developer view keeps only the latest message per source, so an error is replaced by the next normal message (PAR-025).
 - The parser does not report its database link status (PAR-027).
@@ -113,7 +113,7 @@ P001, P003–P011 match apart from wording. P016 "Water-level sensor not found" 
 
 | Topic | Decision still needed |
 | --- | --- |
-| `dn` handshake | Exact format of the `dn` configuration-finished exchange (who sends `dn` and what the reply is), to be provided by the firmware developer and added back to the command reference (PAR-030). |
+| Window board initialization | The command reference does not document the `dn`/`cfgok` exchange for window boards. Confirm how window boards signal that configuration is complete (PAR-030). |
 | Reply correlation | Which reply answers each developer test request (PAR-019), and the reply timeout. |
 | Notification endpoint | The Controller/API endpoint and payload for change, alert, and status notifications (PAR-017). |
 | Database retention | No cleanup policy is defined yet for any database table, including connection events, unparsed lines, and board errors. Until it is, rows are kept indefinitely. Hard deletes are reserved for cleanup directly in PostgreSQL (API-029). |
@@ -129,9 +129,13 @@ P001, P003–P011 match apart from wording. P016 "Water-level sensor not found" 
   operation while the Controller/API is unreachable.
 - Tests for change-only storage: identical values produce one row, a changed
   value or a reconnect produces a new row, and errors are never suppressed.
-- Tests that `ts`, the board's full configuration from PostgreSQL, and the
-  `dn` handshake are sent on every connect before data collection starts, that
-  `ts` is sent daily near 02:00 along with `Tt`, `Ht`, or `sL` for each zone
+- Tests that `ts` and the board's full configuration from PostgreSQL are sent
+  on the first connection and resent after a disconnect even when no settings
+  changed. For plant and environmental boards, test that the parser
+  sends `dn\n` after the last configuration command and only starts normal data
+  collection and reports success to the Controller/API after receiving `cfgok\n`
+  from that same board. A missing `cfgok` leaves the board uninitialized.
+- Tests that `ts` is sent daily near 02:00 along with `Tt`, `Ht`, or `sL` for each zone
   schedule set to automatic (using local sunrise and sunset), that schedules
   set to manual are sent with their stored times on connect and are not
   changed by the daily update, and that registry changes in
