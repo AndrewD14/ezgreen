@@ -3,6 +3,8 @@
 Status: Draft for review. These requirements describe the target app, not an
 implementation.
 
+Companion design: [design.md](design.md).
+
 ## Purpose and constraints
 
 Give greenhouse users the website's monitoring, management, and control

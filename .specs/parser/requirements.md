@@ -4,6 +4,8 @@ Status: Draft for review. Confirmed constraints are separated from proposed
 behavior and unresolved decisions. This is a target specification; the
 "Current behavior gaps" section records where `ezgreen-parser` differs today.
 
+Companion design: [design.md](design.md).
+
 ## Purpose
 
 Own every connection to the greenhouse Arduino boards: open and maintain the

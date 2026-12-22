@@ -4,6 +4,8 @@ Status: Draft for review. Confirmed constraints are separated from proposed
 behavior and unresolved decisions. This is a target specification, not a claim
 about the current implementation.
 
+Companion design: [design.md](design.md).
+
 ## Purpose
 
 Provide a common application boundary for the website and future Android client

@@ -1,0 +1,141 @@
+# Parser Design
+
+Status: Draft for review. This document describes the intended architecture
+derived from [Parser Requirements](requirements.md); it is not implementation
+approval. Requirements and the command reference remain authoritative.
+
+## Responsibilities and boundaries
+
+The parser is a server-side service responsible for serial-port ownership,
+board protocol handling, persisted sensor and diagnostic data, and board
+commands. It runs independently of the website and Controller/API.
+
+- It reads board registry and configuration data from PostgreSQL and writes
+  readings and parser diagnostics there.
+- Only the parser opens configured udev symlink serial paths.
+- Only the localhost Controller/API may invoke parser operations.
+- The parser calls a localhost Controller/API endpoint to report committed
+  data changes, alerts, and connection or database status. It does not host
+  client WebSockets.
+- A failure involving one board or the database must not stop other boards'
+  serial loops.
+
+## Main components
+
+1. **Board registry synchronizer** loads enabled board definitions and notices
+   additions, changes, disablement, and soft deletion without a process
+   restart. A board is keyed by its stable configured name and udev symlink,
+   not a transient kernel port name.
+2. **Per-board connection supervisor** discovers the symlink, opens the port
+   at its stored baud rate, records state transitions, and reconnects unless
+   maintenance-disabled or removed from the registry.
+3. **Per-board command sequencer** serializes initialization and requested
+   writes for that board. Different boards progress independently. No automatic
+   retry is allowed unless the command is explicitly safe to repeat.
+4. **Protocol decoder and data writer** turns complete newline-terminated
+   messages into typed records, handles documented error parameters and
+   scaled values, persists supported message types, and stores malformed input
+   as diagnostics rather than readings.
+5. **Notification client** reports committed changes only after successful
+   persistence. A failed write produces an alert notification instead of a
+   change signal. Notifications use short timeouts and are dropped rather than
+   blocking serial processing or being replayed later.
+6. **Local command API** validates caller, board, state, and command requests;
+   it returns write status and, for correlated developer tests, the matching
+   reply, error, or timeout.
+7. **Daily scheduler** sends the daily clock correction and current automatic
+   schedule times near 02:00 local time. It does not replace manually selected
+   schedule times.
+
+## Data and command flows
+
+### Board input
+
+```text
+Arduino
+  -> serial framing and line assembly
+  -> protocol parse
+     -> valid message: persist if required, after change detection
+        -> notify Controller/API after commit
+     -> board error: persist and notify as an alert
+     -> malformed line: persist raw diagnostic and notify diagnostics
+```
+
+Measurement and equipment-state deduplication compares the typed value for
+the same board and source, not the board timestamp. The first value after a
+parser start or board reconnect is always recorded. Board errors, device
+information, and malformed lines are not deduplicated.
+
+### Board initialization
+
+Every successful serial open starts a fresh initialization generation:
+
+1. Mark the board initializing and send `ts` using server local time.
+2. Read the complete current board configuration from PostgreSQL.
+3. Send applicable configuration commands sequentially through that board's
+   command sequencer.
+4. For plant and environmental boards, send `dn\n`, then wait for `cfgok\n`
+   from that same board before treating initialization as complete or allowing
+   normal data collection.
+5. On database failure, command failure, timeout, or disconnect, keep the board
+   uninitialized, report an alert, and retry initialization while it remains
+   connected.
+
+A disconnect invalidates outstanding initialization work. A reconnect always
+starts from the current database configuration rather than resuming a partial
+send. Other boards continue reading while one board initializes.
+
+The `dn`/`cfgok` handshake for window boards is not established by the command
+reference and remains an open decision; no distinct completion behavior is
+assumed here.
+
+### Controller/API commands
+
+The Controller/API requests a command by stable board name. The parser rejects
+unknown, disconnected, maintenance-disabled, or otherwise unavailable boards
+before writing. Accepted commands enter only that board's ordered sequencer.
+For explicitly correlated test requests, only the matching reply or error is
+returned to the request; other inbound messages continue through normal
+storage and notification handling.
+
+## Persistence and availability
+
+PostgreSQL is the source for board registry and current board configuration.
+The parser continues serial work for other boards through one board's failures.
+When PostgreSQL is unavailable, the parser exposes the database-link failure,
+does not claim writes succeeded, and sends an alert to the Controller/API when
+possible. It does not emit a data-change notification for a failed write.
+
+Historical rows are retained unless a separate database cleanup operation is
+performed directly in PostgreSQL. Parser and Controller/API application
+operations do not hard-delete history.
+
+## Diagnostics and lifecycle
+
+Expose per-board state, current port path, whether it has connected since
+parser start, latest message per source, and source errors until cleared.
+Persist connect/disconnect events and malformed input with raw control
+characters, reason, timing, port path, and chunk size. Report database
+availability separately from board connection state.
+
+Maintenance disable closes the selected serial port and prevents automatic
+reopening. Resume returns it to normal discovery. One board's maintenance
+state does not affect other board supervisors.
+
+## Unresolved design decisions
+
+- Local command and notification endpoint shapes, authentication between
+  services, and timeouts (PAR-007, PAR-017, PAR-032).
+- Window initialization completion protocol (PAR-030).
+- Test-request reply correlation rules and timeout (PAR-019).
+- Database retention and cleanup policy.
+- Retry delay/backoff and operational limits for repeated initialization
+  failures; command retries remain prohibited unless explicitly safe.
+- Exact database transaction and connection-pool behavior during prolonged
+  PostgreSQL outages.
+
+## Requirement traceability
+
+Primary coverage: PAR-001–PAR-032. Serial format and command semantics are
+defined by [GreenhouseCommands.md](../GreenhouseCommands.md), not duplicated
+here.

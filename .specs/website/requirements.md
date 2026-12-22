@@ -4,6 +4,8 @@ Status: Draft for review. Confirmed constraints are separated from proposed
 behavior and unresolved decisions. This is a target specification; `ezgreen-web`
 has no implementation yet.
 
+Companion design: [design.md](design.md).
+
 ## Purpose
 
 Give greenhouse users and developers a browser interface, on phones and
