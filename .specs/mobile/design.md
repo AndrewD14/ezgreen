@@ -28,23 +28,54 @@ shared if that can be done without coupling the native UI to web components.
 
 ## Navigation and screens
 
-Use a persistent, thumb-reachable primary navigation for high-frequency areas
-such as Dashboard, Plants, Environment, and Alerts; place History, Plant
-history, Developer diagnostics, and Administration in appropriate secondary
-navigation according to role. Exact labels and navigation placement remain
-open.
+Navigation uses a side menu (MOB-042). Each screen has a top bar with a
+hamburger button, the screen title, and the alert indicator. Tapping the
+hamburger slides the side menu in from the left over a dimmed screen; it
+lists the screens the user may open (Dashboard, Plants, Plant history,
+Environment, History, Alerts, then developer screens and user management for
+authorized users), marks the current screen, and ends with sign-out. Choosing
+a screen, tapping the dimmed area, swiping the menu closed, or pressing Back
+closes it, leaving it fully hidden. Exact labels and icons remain open.
 
 Screen behavior mirrors authorized website features:
 
 - Dashboard: prominent current temperature/humidity, history charts, sun times,
-  and attention summary.
-- Plants and Plant history: distinct active and historical lists, with a
-  separate plant detail screen.
-- Environment: zone/window state and authorized controls/settings.
+  and attention summary. Each chart shows seven days at a time within the
+  30-day history; a horizontal swipe within the chart moves through the dates
+  without interfering with vertical screen scrolling. If chart swiping is not
+  practical, Previous and Next buttons move between weeks. The chart and its
+  matching table always show the same dates, and the current readings above
+  them are unaffected by the selected dates (MOB-010).
+- Plants: active plants as cards. Tapping a card's title or picture opens the
+  separate Plant detail screen. Authorized users see Add, which opens a
+  separate Add plant screen, and a Remove action on each card that confirms
+  first and then uses the same server removal as the website (MOB-011).
+- Plant history: active and deleted plants, opening the same Plant detail
+  screen.
+- Plant detail: each setting (picture, name, moisture range, watering,
+  sensor) is edited and saved on its own, using the same server operations,
+  validation, and board commands as the website (see the website design's
+  "Plant detail editing"). The picture can come from the camera or the
+  phone's photos; the app asks for camera or photo access only when the user
+  chooses that option. Delete and Remove sensor confirm first (MOB-013).
+- Environment: zone/window state and authorized controls/settings, using the
+  same server operations and board commands as the website (see the website
+  design's "Environment controls"). Window Open and Close switch an
+  automatic window to manual first. Alarms are listed, added, edited, enabled,
+    disabled, and deleted here, with delete confirmed first. Return-to-automatic
+    at the day/night change is a single switch. Add device is shown only to developers and opens the
+  Config screen in add mode (MOB-014).
 - History: mobile-friendly filters, chart, and record layouts.
 - Alerts: open alerts and history; acknowledge and clear actions when
   authorized.
-- Developer and administration screens: available only to authorized users.
+- Devices (developers only): boards and each device type as collapsible
+  sections, with Add device; tapping an entry opens Config. Config shows add
+  inputs or the stored values, Test, last reading, enable/disable, remove
+  (confirmed first), calibration, and an error history list, using the same
+  server operations and board commands as the website (see the website
+  design's "Devices and Config"). Readings flagged disabled by the server show
+  a disabled indicator on every screen (MOB-017).
+- Developer diagnostics and user management: available only to authorized users.
 
 Use stacked cards/rows for wide tables, compact but readable charts, clear
 loading/error/stale states, and explicit confirmation for destructive actions.
@@ -117,11 +148,11 @@ must work off the greenhouse LAN and the acceptable delay.
 - Background delivery mechanism, off-LAN behavior, and latency target.
 - Exact notification preferences UI and category definitions; alert count/
   indicator behavior for disabled categories also needs confirmation.
-- Final navigation structure and regular-user capability matrix.
+- Final side-menu labels, icons, and regular-user capability matrix.
 
 ## Requirement traceability
 
-Primary coverage: MOB-001–MOB-041. Website feature behavior is specified in
+Primary coverage: MOB-001–MOB-042. Website feature behavior is specified in
 [Website Requirements](../website/requirements.md); shared routes,
 authorization, and notification preferences are specified in
 [Controller/API Requirements](../controller-api/requirements.md).

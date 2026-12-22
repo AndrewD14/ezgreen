@@ -107,6 +107,43 @@ Notification delivery mechanism and offline/remote behavior are unresolved.
 The current deployment remains local-network-first with no cloud dependency
 unless separately approved.
 
+## Alarms (API-031)
+
+When the parser notifies the Controller/API of a newly stored reading, the
+Controller/API looks up the enabled alarms for that measurement and compares
+the reading with each range. Each alarm has at most one open alert: leaving
+the range opens it, returning to the range closes it, and readings in between
+change nothing. The alert is stored before its refresh signal and mobile
+notification are sent, and notification preferences apply as for any other
+alert. Because readings are stored only when they change (PAR-023), the latest
+stored reading is the current value. Creating, editing, or enabling an alarm
+checks it against that latest reading right away. An edit that changes the
+measurement closes any open alert for the old measurement before checking the
+new one.
+
+## Board and device management (API-033)
+
+Only developers may call these operations. Disabling or removing a device
+stores the change first and then asks the parser to send that type's remove
+command; enabling sends its add command again. A failed command is reported
+as a partial failure (API-019), and the board catches up on its next
+initialization because only enabled devices with a board are sent (PAR-030).
+Removing a board soft deletes it and flags its devices as having no board in
+one database change, then the parser drops the board from its configured
+list (PAR-021). Every reading returned to a client carries a disabled flag
+computed from the device's state and its board's maintenance or removal
+state, so the website and app show the same indicator. Board and device
+changes signal `boards` or `hardware`, the narrow topic for that board or
+device, and the topics of pages showing affected readings.
+
+## Window return to automatic (API-032)
+
+The Controller/API keeps a timer for the next day/night change of the window
+board's zone temperature schedule, recalculated when the daily sun times or
+the schedule change. When it fires and the setting is on, it stores the manual
+windows as automatic and sends their automatic `am` pair, then `sa`, through
+the parser in the board's normal command order (API-028).
+
 ## Failure handling and observability
 
 Return explicit, non-secret errors for validation, permission, database,
@@ -135,6 +172,6 @@ timeouts remain deployment decisions.
 
 ## Requirement traceability
 
-Primary coverage: API-001–API-030. Board protocol operations are defined by
+Primary coverage: API-001–API-032. Board protocol operations are defined by
 [GreenhouseCommands.md](../GreenhouseCommands.md); client screen behavior is
 specified in the website and mobile requirement documents.

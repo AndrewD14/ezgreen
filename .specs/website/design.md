@@ -34,27 +34,149 @@ connection/subscriptions.
 
 ## Navigation and page composition
 
+All signed-in pages share one layout with a navbar (WEB-016). At computer
+widths it is a horizontal bar across the top: app name on the left, page
+links in the middle, and the alert indicator and account menu (with sign-out)
+on the right. Developer-only pages (Devices, Developer diagnostics) and user
+management are grouped under one menu at the end so the main links stay short.
+At phone widths the links collapse behind a menu button that opens a panel
+over the page; the alert indicator stays visible beside the button. The
+navbar is rendered on the server from the user's permissions, so links the
+user cannot open are never sent (WEB-015). Config and Add plant are reached
+from their pages rather than the navbar.
+
 The pages are separate feature areas rather than one combined plants page:
 
 - **Dashboard:** current temperature and humidity prominently above their
   respective charts; day/night summaries, sun times, and attention summary.
-- **Plants:** active plants only, with each item opening a separate detail page.
+- **Plants:** active plants only, as cards. A card's title or picture opens a
+  separate detail page; authorized users see Add (opens a separate Add plant
+  page) and a Remove action on each card.
+- **Add plant:** form for a new plant, choosing from available hardware.
 - **Plant history:** all plants, including soft-deleted plants, with filters
   and restore actions for authorized users.
 - **Plant detail:** readings, moisture target, state, assignments, history, and
   authorized edits; deleted plants show history and restore rather than active
   controls.
-- **Environment:** zone readings, equipment and window state, controls, and
-  independent manual/automatic temperature, humidity, and lighting schedules.
+- **Environment:** zone readings, equipment and window state, controls,
+  independent manual/automatic temperature, humidity, and lighting schedules,
+  alarm management, and, for developers only, an Add device button that opens
+  the Config page for adding a device.
 - **History:** type/resource/time filters, charts, and tables with held values
   between changes and gaps during disconnects.
-- **Alerts:** open alerts and history, acknowledgement, board-error clearing,
-  and authorized alarm management.
-- **Developer diagnostics and administration:** separate restricted areas for
-  board troubleshooting, registry, hardware, calibration, users, and settings.
+- **Alerts:** open alerts and history, acknowledgement, and board-error
+  clearing.
+- **Devices (developers only):** boards and devices in collapsible categories,
+  with Add device; each entry opens Config.
+- **Config (developers only):** add or view/edit one board or device, with
+  Test, last reading, enable/disable, remove, calibration, and error history.
+- **Developer diagnostics:** connection events and unparsed lines.
+- **User management:** restricted area for users and permissions.
 
-Exact navigation labels, grouping, and mobile-versus-desktop layout remain
-open. The user-facing pages must work at phone and computer widths.
+Exact navigation labels, icons, and grouping remain open. The user-facing
+pages must work at phone and computer widths.
+
+### Dashboard history navigation (WEB-020)
+
+Keep the selected history window separate from the current readings. A chart
+and its matching table use the same selected dates, so the table follows
+whichever days the chart displays. Show seven days at a time within the
+30-day history. Prefer horizontal scrolling within the chart without
+interfering with vertical page scrolling. If chart scrolling is not practical,
+use Previous and Next buttons to move between weeks within the same range.
+
+### Plant removal (WEB-039)
+
+Removing a plant from the Plants card and deleting it from Plant detail use the
+same server operation. After the user confirms, the Controller/API in one
+database change marks the plant deleted and releases its moisture sensor
+assignment so the sensor is listed as available. It then asks the parser to
+send `rd;p;p#` to the plant's board so the sensor stops being read. If the
+board command fails or is not confirmed, the result is shown as a partial
+failure: the plant stays deleted and the board removal remains visibly
+unsynchronized. The board is also brought in line on its next connection,
+because initialization sends only active plants (PAR-030).
+
+### Plant detail editing (WEB-037)
+
+Each setting is edited and saved on its own rather than through one large
+form, so a failure affects only that change.
+
+| Change | Stored | Board command |
+| --- | --- | --- |
+| Picture | Image file and reference to it | None |
+| Name | Plant name | None |
+| Desired moisture range | Low and high % | `up;p#;p;s#;b#;p#;mDry;mWet;mLow;mHigh` |
+| Watering on/off | Watering enabled | `pe;p#;1` or `pe;p#;0` |
+| Add or change sensor | Sensor assignment; old sensor released | `up;p#;p;...` with the new sensor, or `ap` then `pe` when the board has no plant entry |
+| Remove sensor | No sensor; sensor released | `rd;p;p#` |
+| Clear error | Error marked cleared once confirmed | `ce;p#` |
+
+Validation (name not empty, moisture range 0–100% with low below high, sensor
+free and calibrated) happens on the server before anything is saved or sent.
+The board commands carry every field of the plant entry, so the server builds
+them from the stored plant rather than from only the changed field. Because
+the command reference has no command to detach only the sensor, removing the
+sensor removes the plant from the board while it stays active in the
+database; adding a sensor later sends the plant to the board again. Picture
+storage location, file types, and size limits are open.
+
+### Environment controls (WEB-042, WEB-047–049)
+
+Window actions go to the window board, where `c` is the window (`f`, `s`, or
+`t`):
+
+| Action | Stored | Board commands |
+| --- | --- | --- |
+| Open or Close | Window mode set to manual if it was automatic | `am;c;o;0` and `am;c;c;0` if needed, then `cw;c;o` or `cw;c;c` |
+| Window automatic/manual | Window mode | `am;c;o;1` and `am;c;c;1` (automatic) or `;0` (manual), then `sa` |
+| All windows automatic/manual | Each window's mode | The same pair for `f`, `s`, and `t`, then `sa` |
+| Return to automatic at day/night change | On/off setting | None when changed; the Controller/API sends the automatic pair for manual windows at each change |
+
+The `am` command has no reply of its own, so after mode changes the server
+sends `sa` and uses the board's `wc;foa;fca;soa;sca;toa;tca;timestamp` reply
+to confirm the modes. Until that reply arrives the mode is shown as
+unconfirmed. For Open and Close, the move is sent only after the switch to
+manual is sent successfully, so the board does not reverse a user's move on
+its next automatic check. The all-windows switch reports each window
+separately.
+
+Alarms are stored settings only and never go to a board. The Environment page
+lists, adds, edits, enables, disables, and deletes them; the alarm checks and the
+alerts they open belong to the Controller/API (see its "Alarms" design). The
+Add device button is rendered only for developers and links to the Config page
+in add mode; the server still enforces access there.
+
+### Devices and Config (WEB-080–089)
+
+Both pages are developer-only routes; the server rejects other users before
+fetching any data. The Devices page is a list of collapsible sections: Boards
+first, then one section per device type. Collapsed state is kept only while
+the page is open. Entries link to `Config` by board or device ID; Add device
+opens `Config` with no ID. The add form asks for the type first and then shows
+only the inputs that type needs.
+
+| Action | Stored | Board command |
+| --- | --- | --- |
+| Add or edit device | Device settings | The type's add command (for example `ah`, `al`, `aF`, `aH`, `aL`, `aT`, `aw`); a moisture sensor is sent only once assigned to a plant (`ap`/`up`) |
+| Test | Nothing beyond the stored reply | The type's request (`sp`, `sw`, `sh`, `st`, `sl`) or `di;d;#` |
+| Disable device | Disabled | The type's remove command (`rd;p`, `rd;v`, `rd;w`, `rd;W`, `rd;F`, `rd;h`, `rd;H`, `rd;l`, `rd;L`, `rd;T`) |
+| Enable device | Enabled | The type's add command again |
+| Remove device | Deleted; assignment released | The type's remove command |
+| Disable or enable board | Maintenance state | None; the parser closes or reopens the port (API-023, API-024), and re-initializes on connect |
+| Remove board | Board deleted; its devices flagged no board | None; the port is closed |
+| Calibrate | Calibration values once reported | `cs;m;...` or `cs;w;...` |
+
+A moisture sensor can be requested only through its plant (`sp;p#`), so
+Test is offered for a moisture sensor once it is assigned to a plant. An
+unassigned moisture sensor is set up through calibration (`cs;m;...`), which
+records its dry and wet range, and the Config page points there instead of
+offering Test. Error history comes from
+stored board error messages for that device, with descriptions taken from
+the command reference's error-code tables. Disabled indicators (WEB-089) come
+from the flag the Controller/API puts on each reading (API-033), so every page
+uses the same rule. A board's disable, enable, or removal signals the topics
+of every page that shows its devices' readings.
 
 ## Live refresh lifecycle
 
@@ -102,12 +224,12 @@ requirements.
 - Topic names and the mapping of persisted changes to broad/narrow topics.
 - Authentication and session method.
 - Regular-user page/action permissions.
-- Alert categories, alarm rule behavior, and whether website alerts notify
+- Alert categories, alarm alert importance, and whether website alerts notify
   outside the app.
 - Longest history range and export behavior.
-- Temperature/light units, plant image upload/storage, and dashboard treatment
-  of multiple zones.
-- Final navigation labels and placement of restricted pages.
+- Temperature/light units, plant image upload/storage (including a smaller
+  copy for cards), and dashboard treatment of multiple zones.
+- Final navigation labels, icons, and grouping.
 
 ## Requirement traceability
 
