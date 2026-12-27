@@ -128,6 +128,35 @@ are rejected and the requested day is retried.
 
 sunrise-sunset.org requires a visible attribution link wherever the data is shown.
 
+## Linux service preparation
+
+**Do not enable the service for greenhouse hardware yet.** The collector still
+uses hard-coded board definitions and does not initialize boards or wait for
+`cfgok`; the command API is also incomplete.
+
+`deploy/ezgreen-parser.service` is an example systemd unit for a dedicated
+`ezgreen` user and group, an installation at `/opt/ezgreen/ezgreen-parser`,
+and Node at `/usr/bin/node`. Adjust those paths and identities for the server.
+Build the project there and put the environment settings from `.env.example`
+in `/etc/ezgreen/parser.env`, readable only by the service account and system
+administrator. Do not enable the simulator in production.
+
+Give the service account access to the serial device group used by the Linux
+distribution (often `dialout`). Configure stable, unique udev symlinks for
+the boards using their actual hardware serial numbers. For example, replace
+the placeholder with the serial reported by `udevadm info`:
+
+```
+SUBSYSTEM=="tty", ATTRS{serial}=="REPLACE_WITH_UNIQUE_SERIAL", SYMLINK+="ttyP1MCU", GROUP="dialout", MODE="0660"
+```
+
+Use a different serial and symlink for each board; confirm the target and
+permissions after applying the rules. Once initialization is complete and
+tested on the server, install the unit under `/etc/systemd/system`, run
+`systemd-analyze verify` against it, reload systemd, and start the service.
+Verify logs and hardware behavior before enabling it at boot. This unit has
+not yet been verified on the target Linux server.
+
 ## Seeding fake data
 
 Set `NODE_ENV=development` and `PGDB` to a separate database whose name ends

@@ -22,6 +22,11 @@ commands. It runs independently of the website and Controller/API.
 - A failure involving one board or the database must not stop other boards'
   serial loops.
 
+An example systemd unit runs the parser under a dedicated account with a
+separate environment file. Its Linux installation and udev rules still need
+verification on the target server, and the service must not be enabled for
+hardware until registry synchronization and initialization are complete.
+
 ## Main components
 
 1. **Board registry synchronizer** loads enabled board definitions and notices

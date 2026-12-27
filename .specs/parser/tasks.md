@@ -263,6 +263,9 @@ then the [website tasks](../website/tasks.md) and
 - [ ] **PT-080 Linux service.** Build output, a systemd unit for the
   GMKtec server, and documented udev rules that create the board symlinks
   (PAR-001, PAR-010).
+  Progress: an example unit and udev guidance are prepared but have not been
+  verified on the Linux server. Do not enable the service until registry
+  synchronization and safe initialization are complete.
 
 ## 9. Unit tests
 
