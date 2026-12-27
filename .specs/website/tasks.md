@@ -135,9 +135,12 @@ to use them (WEB-015).
   all-off switch for the signed-in user, shared with the mobile app
   (API-030).
 - [ ] **WT-034 Full History.** Separate page for any stored time range, with
-  the same filters, charts, and tables. Keep the opening snapshot across
-  pagination and filter changes; do not subscribe to history updates or offer
-  export. Reopening refreshes the snapshot (WEB-052, CT-037).
+  the same filters, charts, and tables. Fetch retained history once into page
+  state, derive filtered views with `useMemo`, and paginate locally; discard on
+  navigation. Do not subscribe to history updates or offer export. Report
+  loading and transfer failures, including a missing end marker; forward the
+  controller stream without buffering it on the website server. Reopening
+  loads a new snapshot (WEB-052, CT-037).
 - [ ] **WT-035 Temperature unit.** °F or °C choice in the user's settings
   (CT-038); one shared formatting module converts every displayed
   temperature and converts entered temperatures and differentials back to

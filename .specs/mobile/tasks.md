@@ -99,9 +99,11 @@ effects as the matching website page.
   reading, and error history; disabled indicator on every screen
   (MOB-017).
 - [ ] **MT-029 Users.** User and role management (MOB-017, WEB-091).
-- [ ] **MT-035 Full History.** Separate screen for any stored period; retain
-  the opening snapshot across pagination, filters, and reconnects. No history
-  subscription or export; reopening refreshes it (MOB-018, WT-034).
+- [ ] **MT-035 Full History.** Separate screen for any stored period; load once
+  onto the device, retain the snapshot across local pagination, filters, and
+  reconnects, and discard it on navigation. No history subscription or export;
+  report incomplete or failed downloads and reopening reloads it (MOB-018,
+  WT-034).
 - [ ] **MT-036 Temperature unit.** Same choice and conversions as WT-035,
   using the unit saved with the account (MOB-043).
 - [B] **MT-037 Several zones on the dashboard.** Same as WT-036, laid out

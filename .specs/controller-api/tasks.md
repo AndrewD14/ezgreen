@@ -123,10 +123,16 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
 - [ ] **CT-036 Devices and Config.** Boards and devices grouped by type
   with board, port, and assignment; one board or device with its last
   reading and error history (WEB-084–088).
-- [ ] **CT-037 Full History snapshot.** Support any stored period with bounded
-  responses and a consistent opening snapshot across history types, pagination,
-  and filter changes. Do not silently include later commits or replace an
-  expired snapshot. No export (API-036, WEB-052).
+- [ ] **CT-037 Full History download.** Stream all retained history in bounded
+  chunks from one consistent PostgreSQL snapshot when the page opens, releasing
+  database resources after transfer or disconnect. The client stores and
+  filters it locally; no server-held browsing session, date-range cap, or export.
+  Test concurrent backdated inserts, interrupted transfers, and cleanup
+  (API-036, WEB-052).
+  Progress: authenticated version 1 NDJSON download covers the specified
+  chart history types, with snapshot and disconnect tests. Website forwarding
+  and client displays remain; metadata reflects current, not historical,
+  assignments.
 - [x] **CT-038 Temperature unit setting.** Store, read, and change each
   user's own °F or °C display choice; every temperature in requests and
   responses stays in °F (API-034).

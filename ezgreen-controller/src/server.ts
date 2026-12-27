@@ -1,8 +1,11 @@
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import fastify, { LogController } from "fastify";
 import websocket from "@fastify/websocket";
 import type pg from "pg";
 import { authorize, validDatabaseId } from "./authorization.ts";
 import { databaseFailure } from "./errors.ts";
+import { downloadHistory } from "./history/download.ts";
 
 interface OpenAlert
 {
@@ -45,19 +48,63 @@ function validUtcTimestamp(value: unknown): value is string
     parsed.toISOString() === (value.length === 20 ? value.replace("Z", ".000Z") : value);
 }
 
-export async function createServer(pool: pg.Pool, websiteSecret: string)
+export async function createServer(pool: pg.Pool, websiteSecret: string, historyPool: pg.Pool = pool)
 {
   const app = fastify({
     logger: { redact: ["req.headers.authorization", "req.headers.x-ezgreen-secret"] },
     logController: new LogController({ disableRequestLogging: true }),
   });
   await app.register(websocket);
-  app.addHook("onClose", async () => { await pool.end(); });
+  app.addHook("onClose", async () => {
+    try { if(historyPool !== pool) await historyPool.end(); }
+    finally { await pool.end(); }
+  });
   app.get("/health", async () => ({ status: "ok" }));
   app.get("/internal/me", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;
     return { userId };
+  });
+  app.get("/internal/history/full", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const iterator = downloadHistory(historyPool);
+    let first: IteratorResult<string>;
+    try
+    {
+      first = await iterator.next();
+      if(first.done) throw new Error("Missing history download header");
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    if(reply.raw.destroyed)
+    {
+      await iterator.return(undefined);
+      return reply;
+    }
+    async function* lines(): AsyncGenerator<string>
+    {
+      try
+      {
+        yield first.value;
+        yield* iterator;
+      }
+      finally { await iterator.return(undefined); }
+    }
+    reply.hijack();
+    reply.raw.statusCode = 200;
+    reply.raw.setHeader("content-type", "application/x-ndjson; charset=utf-8");
+    reply.raw.setHeader("cache-control", "no-store");
+    try { await pipeline(Readable.from(lines(), { objectMode: false }), reply.raw); }
+    catch(error)
+    {
+      request.log.error({ code: error instanceof Error && "code" in error ? error.code : "UNKNOWN" }, "History transfer failed");
+      if(!reply.raw.destroyed) reply.raw.destroy();
+    }
+    return reply;
   });
   app.get("/internal/me/temperature-unit", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");

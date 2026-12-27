@@ -87,8 +87,12 @@ The pages are separate feature areas rather than one combined plants page:
 - **History:** live rolling last seven days, type/resource filters, and charts
   and tables with held values and gaps during disconnects. Links to Full History.
 - **Full History:** any stored time range with the same filters and displays,
-  kept as a snapshot from opening the page; no history subscription or export.
-  The global alert indicator remains live.
+  loaded once and kept as a client-side snapshot until the user navigates away.
+  Store fetched data in page state and use `useMemo` for derived filters and
+  displays; `useMemo` alone is not data storage. Paginate locally. Do not
+  subscribe to history or export; the global alert indicator remains live.
+  Show loading and transfer errors explicitly rather than displaying a partial
+  download as complete.
 - **Alerts:** open alerts and history, acknowledgement, and board-error
   clearing.
 - **Devices (ADMIN only):** boards and devices in collapsible categories,

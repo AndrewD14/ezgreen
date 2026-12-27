@@ -3,12 +3,16 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
+import { get } from "node:http";
+import { Readable, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { databaseSettings } from "../../ezgreen-parser/scripts/database.mjs";
 import { createPool } from "../src/db.ts";
 import { createServer } from "../src/server.ts";
 import { authorize } from "../src/authorization.ts";
+import { downloadHistory } from "../src/history/download.ts";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
 const parserRoot = fileURLToPath(new URL("../../ezgreen-parser/", import.meta.url));
@@ -276,5 +280,114 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     {
       await app.close();
     }
+  }, 30000);
+
+  it("streams a consistent Full History download and releases interrupted snapshots", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const historyPool = createPool({ ...settings, database }, 7);
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret, historyPool);
+    try
+    {
+      const user = (await pool.query(`
+        INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('history-user', true, 'F', false) RETURNING id
+      `)).rows[0].id;
+      const roles = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const board = (await pool.query(`
+        INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('full-history-board', 'environment', 'full-history-port', 1000000) RETURNING id
+      `)).rows[0].id;
+      const zone = (await pool.query("INSERT INTO zones (name, board_id, zone_number) VALUES ('full-history-zone', $1, 1) RETURNING id", [board])).rows[0].id;
+      await pool.query("INSERT INTO devices (name, device_type, board_id, assigned_zone_id) VALUES ('full-history-device', 'fan', $1, $2)", [board, zone]);
+      await pool.query("INSERT INTO plants (name, device, plant) VALUES ('full-history-plant', 'full-history-board', 1)");
+      await pool.query(`INSERT INTO temperature (device, zone, value, device_time, received_at)
+        SELECT 'full-history-board', 1, 70 + n, n, '2020-01-01T00:00:00Z'::timestamptz + n * interval '1 minute'
+        FROM generate_series(1, 300) n`);
+      await pool.query("INSERT INTO humidity (device, zone, value, device_time) VALUES ('full-history-board', 1, 50, 1)");
+      await pool.query("INSERT INTO luminosity (device, zone, value, device_time) VALUES ('full-history-board', 1, 100, 1)");
+      await pool.query("INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time) VALUES ('full-history-board', 1, 50, 0, 1)");
+      await pool.query("INSERT INTO equipment_state_readings (board_id, zone_number, equipment, state, device_time) VALUES ($1, 1, 'fan', 'on', 1)", [board]);
+      await pool.query("INSERT INTO window_position_readings (board_id, position, state, device_time) VALUES ($1, 'front', 'open', 1)", [board]);
+      await pool.query("INSERT INTO connection_events (device, path, event) VALUES ('full-history-board', 'private-port', 'connected')");
+      const before = (await pool.query(`
+        INSERT INTO alerts (kind, message, opened_at)
+        VALUES ('board', 'history-before-snapshot', '2020-01-01T00:00:00Z') RETURNING id
+      `)).rows[0].id;
+      const snapshot = downloadHistory(pool);
+      const begin = await snapshot.next();
+      expect(JSON.parse(begin.value)).toEqual({ type: "begin", version: 1, asOf: expect.any(String) });
+      await pool.query("UPDATE alerts SET message = 'changed-after-snapshot' WHERE id = $1", [before]);
+      const late = (await pool.query(`
+        INSERT INTO alerts (kind, message, opened_at)
+        VALUES ('board', 'backdated-after-snapshot', '2010-01-01T00:00:00Z') RETURNING id
+      `)).rows[0].id;
+      const lines = [];
+      for await(const line of snapshot) lines.push(JSON.parse(line));
+      expect(lines.at(-1)).toEqual({ type: "end" });
+      for(const kind of ["board", "zone", "plant", "device", "temperature", "humidity", "luminosity", "moisture", "equipment", "window", "connection", "alert"])
+        expect(lines.some((item) => item.type === "row" && item.kind === kind)).toBe(true);
+      expect(lines.filter((item) => item.kind === "temperature" && item.data.device === "full-history-board")).toHaveLength(300);
+      const connection = lines.find((item) => item.kind === "connection" && item.data.device === "full-history-board");
+      expect(connection.data).not.toHaveProperty("path");
+      const alerts = lines.filter((item) => item.type === "row" && item.kind === "alert");
+      expect(alerts).toContainEqual(expect.objectContaining({
+        data: expect.objectContaining({ id: before, message: "history-before-snapshot" }),
+      }));
+      expect(alerts.some((item) => item.data.id === late)).toBe(false);
+
+      const interrupted = downloadHistory(pool);
+      await interrupted.next();
+      await interrupted.return(undefined);
+      expect(pool.totalCount - pool.idleCount).toBe(0);
+      const sink = new Writable({ write(_chunk, _encoding, callback) { callback(new Error("client disconnected")); } });
+      await expect(pipeline(Readable.from(downloadHistory(pool), { objectMode: false }), sink)).rejects.toThrow("client disconnected");
+      await vi.waitFor(() => expect(pool.totalCount - pool.idleCount).toBe(0));
+
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      expect((await app.inject({ method: "GET", url: "/internal/history/full" })).statusCode).toBe(401);
+      const connect = vi.spyOn(historyPool, "connect").mockRejectedValueOnce(new Error("history database unavailable"));
+      const failure = await app.inject({ method: "GET", url: "/internal/history/full", headers });
+      expect(failure.statusCode).toBe(503);
+      expect(failure.json().error.code).toBe("database_unavailable");
+      connect.mockRestore();
+      const response = await app.inject({ method: "GET", url: "/internal/history/full", headers });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["content-type"]).toMatch(/^application\/x-ndjson/);
+      expect(response.headers["cache-control"]).toBe("no-store");
+      const downloaded = response.body.trim().split("\n").map((line) => JSON.parse(line));
+      expect(downloaded[0]).toEqual({ type: "begin", version: 1, asOf: expect.any(String) });
+      expect(downloaded.at(-1)).toEqual({ type: "end" });
+      expect(downloaded).toContainEqual(expect.objectContaining({
+        type: "row", kind: "alert", data: expect.objectContaining({ id: late, message: "backdated-after-snapshot" }),
+      }));
+      const address = await app.listen({ host: "127.0.0.1", port: 0 });
+      await new Promise<void>((resolve, reject) => {
+        const request = get(`${address}/internal/history/full`, { headers }, (response) => {
+          response.once("data", (chunk: Buffer) => {
+            try
+            {
+              expect(response.statusCode).toBe(200);
+              expect(chunk.toString()).toContain('"type":"begin"');
+              expect(chunk.toString()).not.toContain('"type":"end"');
+              response.destroy();
+              resolve();
+            }
+            catch(error) { response.destroy(); reject(error); }
+          });
+          response.once("error", reject);
+        });
+        request.once("error", reject);
+      });
+      await vi.waitFor(() => expect(historyPool.totalCount - historyPool.idleCount).toBe(0));
+      await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
+      expect((await app.inject({ method: "GET", url: "/internal/history/full", headers })).statusCode).toBe(403);
+    }
+    finally { await app.close(); }
+    await expect(pool.query("SELECT 1")).rejects.toThrow();
+    await expect(historyPool.query("SELECT 1")).rejects.toThrow();
   }, 30000);
 });

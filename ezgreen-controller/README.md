@@ -57,6 +57,30 @@ last seven days; the response includes that interval as `range`. The range is
 recomputed on each request. This endpoint does not provide a Full History
 snapshot.
 
+`GET /internal/history/full` requires the trusted identity headers and permits
+both ADMIN and USER. It streams one consistent PostgreSQL snapshot as UTF-8
+newline-delimited JSON, with `Cache-Control: no-store`. Each line is one record:
+
+- `{ "type": "begin", "version": 1, "asOf": "<UTC timestamp>" }`
+- `{ "type": "row", "kind": "<kind>", "data": { ... } }`
+- `{ "type": "end" }`
+
+Rows are ordered by ID within each kind, not chronologically. Kinds are
+`board`, `zone`, `plant`, `device`, `temperature`, `humidity`, `luminosity`,
+`moisture`, `equipment`, `window`, `connection`, and `alert`. Row fields are
+the selected database columns in `src/history/download.ts`; PostgreSQL bigint
+IDs are strings, timestamps are UTC strings, and nullable columns can be null.
+Connection rows omit serial paths. Metadata describes the configuration as
+it exists at the snapshot, not historical assignment changes.
+
+The website server must forward the stream without buffering the complete
+response. Clients must treat a missing `end` record or malformed stream as a
+failed download, never a complete snapshot. After a successful download,
+filter and paginate locally and discard the data on navigation. No export or
+date-range cap is provided. Production uses a separate pool of up to seven
+history connections; a slow transfer holds a transaction until it finishes or
+disconnects. The website and mobile download and displays are not implemented.
+
 `POST /internal/alerts/{id}/acknowledge` records the first acknowledgement
 without closing the alert or clearing a board error. `GET` and `PUT` on
 `/internal/me/notifications-enabled` read and change the signed-in user's

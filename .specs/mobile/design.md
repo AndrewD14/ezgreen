@@ -70,8 +70,9 @@ Screen behavior mirrors authorized website features:
 - History: live rolling last seven days with mobile-friendly filters, chart,
   and record layouts; opens Full History.
 - Full History: any stored period, with the same displays and an opening
-  snapshot preserved across pagination and filter changes. No history
-  subscription or export; the global alert indicator remains live.
+  snapshot loaded once onto the device and preserved across local pagination
+  and filter changes, then discarded on navigation. No history subscription or
+  export; the global alert indicator remains live.
 - Alerts: open alerts and history; acknowledge and clear actions when
   authorized.
 - Devices (ADMIN only): boards and each device type as collapsible

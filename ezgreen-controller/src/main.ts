@@ -7,7 +7,8 @@ async function main(): Promise<void>
   loadEnv();
   const config = configFromEnv();
   const pool = createPool(config.database);
-  const app = await createServer(pool, config.websiteSecret);
+  const historyPool = createPool(config.database, 7);
+  const app = await createServer(pool, config.websiteSecret, historyPool);
   try
   {
     await app.listen({ host: config.host, port: config.port });

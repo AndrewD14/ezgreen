@@ -183,14 +183,24 @@ This current endpoint does not provide the consistent opening snapshot needed
 by Full History. These PostgreSQL-backed reads do not implement the database-outage
 emergency notice; live relay remains to be implemented.
 
-History reads must support a live rolling seven-day view and a separate Full
-History snapshot fixed at page or screen opening, consistent across data types,
-filter changes, and pagination. Backdated records committed later and later
-changes to alerts must not leak into the existing snapshot. Bound each response
-without imposing a maximum historical range; do not assume an ID or event-time
-cutoff alone provides a consistent snapshot. The snapshot mechanism and its
-resource lifecycle remain to be implemented; an unavailable or expired
-snapshot must be reported rather than silently replaced. No export is planned.
+History reads must support a live rolling seven-day view and a separate,
+consistent Full History download at page or screen opening. Stream the
+download in bounded chunks from one PostgreSQL repeatable-read transaction,
+then release its connection; do not hold a server snapshot for the duration
+of browsing. The client stores the downloaded data, filters and paginates it
+locally, and discards it on navigation. Backdated records committed after the
+snapshot and later changes to alerts must not leak into that download; an ID
+or event-time cutoff alone is insufficient. Report an interrupted download
+explicitly and release database resources on disconnect; never present a
+partial download as complete. Do not impose a maximum historical range.
+`GET /internal/history/full` implements this as version 1 NDJSON for ADMIN and
+USER, with `begin`, typed `row`, and `end` records. The website must forward
+the stream without buffering it, and clients must reject an incomplete or
+malformed transfer. A separate pool limits concurrent history transactions to
+seven without consuming the ordinary request pool. Connection events omit
+serial paths; resource metadata reflects the snapshot's current configuration,
+not historical assignment changes. Website and mobile integration remain.
+No export is planned.
 
 `POST /internal/alerts/{id}/acknowledge` records the trusted user's
 acknowledgement without closing the alert or sending a board command. Either
@@ -285,8 +295,7 @@ timeouts remain deployment decisions.
   session mechanism, local passkey lifecycle, trusted-network enforcement,
   and reliable outage detection.
 - Subscription revocation behavior after an account or role change.
-- Remaining route and payload contracts, API versioning, and the Full History
-  snapshot mechanism.
+- Remaining route and payload contracts and API versioning.
 - Command confirmation, reply correlation, timeout, ordering, and safe retry
   rules.
 - Remaining event/topic mapping, relay placement, and WebSocket fallback.
