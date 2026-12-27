@@ -35,7 +35,10 @@ describe("controller configuration", () =>
   it("requires a non-trivial shared-secret length without exposing its value", () =>
   {
     expect(() => configFromEnv({ ...valid, WEBSITE_SHARED_SECRET: "" })).toThrow("WEBSITE_SHARED_SECRET");
-    expect(() => configFromEnv({ ...valid, WEBSITE_SHARED_SECRET: "too-short" })).toThrow("at least 32 bytes");
+    for(const value of ["too-short", "x".repeat(257), "\u00e9".repeat(32), "x".repeat(31) + "\n"])
+    {
+      expect(() => configFromEnv({ ...valid, WEBSITE_SHARED_SECRET: value })).toThrow("32 to 256 printable ASCII");
+    }
   });
 
   it("rejects nonlocal database hosts and invalid database ports", () =>

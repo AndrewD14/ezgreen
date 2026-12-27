@@ -43,7 +43,10 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ControllerC
   }
   if(parserUrl.hostname === "localhost") parserUrl.hostname = "127.0.0.1";
   const websiteSecret = required(env, "WEBSITE_SHARED_SECRET");
-  if(Buffer.byteLength(websiteSecret, "utf8") < 32) throw new Error("WEBSITE_SHARED_SECRET must be at least 32 bytes");
+  if(!/^[\x21-\x7e]{32,256}$/.test(websiteSecret))
+  {
+    throw new Error("WEBSITE_SHARED_SECRET must contain 32 to 256 printable ASCII characters without spaces");
+  }
   const databaseHost = required(env, "PGHOST");
   const localSocket = databaseHost.startsWith("/") && !databaseHost.startsWith("//") && !databaseHost.includes("\0");
   if(!["localhost", "127.0.0.1", "::1"].includes(databaseHost) && !localSocket)

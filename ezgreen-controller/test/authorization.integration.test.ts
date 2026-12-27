@@ -1,0 +1,99 @@
+import { randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { databaseSettings } from "../../ezgreen-parser/scripts/database.mjs";
+import { createPool } from "../src/db.ts";
+import { createServer } from "../src/server.ts";
+
+const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
+const parserRoot = fileURLToPath(new URL("../../ezgreen-parser/", import.meta.url));
+
+describe.skipIf(!enabled)("PostgreSQL authorization", () =>
+{
+  const database = `controller_${randomUUID().replaceAll("-", "")}_e2e`;
+  let settings: ReturnType<typeof databaseSettings>;
+  let admin: pg.Client;
+  let created = false;
+
+  beforeAll(async () =>
+  {
+    try { process.loadEnvFile(join(parserRoot, ".env")); }
+    catch(error)
+    {
+      if(!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    }
+    settings = databaseSettings();
+    admin = new pg.Client({
+      ...settings, database: "postgres",
+      user: process.env.E2E_ADMIN_USER || settings.user,
+      password: process.env.E2E_ADMIN_PASSWORD || settings.password,
+    });
+    await admin.connect();
+    const exists = await admin.query("SELECT 1 FROM pg_database WHERE datname = $1", [database]);
+    if(exists.rowCount) throw new Error("Refusing to use an existing test database");
+    await admin.query(`CREATE DATABASE ${pg.escapeIdentifier(database)} OWNER ${pg.escapeIdentifier(settings.user)}`);
+    created = true;
+    const migration = spawnSync(process.execPath, ["scripts/migrate.mjs"], {
+      cwd: parserRoot, env: { ...process.env, PGDB: database }, encoding: "utf8",
+    });
+    if(migration.status !== 0) throw new Error(`Test database migration failed: ${migration.stderr}`);
+  }, 30000);
+
+  afterAll(async () =>
+  {
+    if(!admin) return;
+    try
+    {
+      if(created) await admin.query(`DROP DATABASE ${pg.escapeIdentifier(database)}`);
+    }
+    finally
+    {
+      await admin.end();
+    }
+  }, 30000);
+
+  it("uses active current roles and rejects revoked or disabled accounts", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    try
+    {
+      const users = await pool.query(`
+        INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('developer', true, 'F', false), ('regular', true, 'F', false)
+        RETURNING id, display_name
+      `);
+      const roles = await pool.query("INSERT INTO roles (code) VALUES ('developer'), ('regular') RETURNING id, code");
+      const id = (name: string): string => users.rows.find((row) => row.display_name === name).id;
+      const role = (name: string): string => roles.rows.find((row) => row.code === name).id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2), ($3, $4)",
+        [id("developer"), role("developer"), id("regular"), role("regular")]);
+      const request = (userId: string) => app.inject({
+        method: "GET", url: "/internal/me?role=developer&userId=1",
+        headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": userId, "x-role": "developer" },
+      });
+
+      expect((await request(id("developer"))).json()).toEqual({ userId: id("developer") });
+      expect((await request(id("regular"))).statusCode).toBe(403);
+      await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [id("developer")]);
+      expect((await request(id("developer"))).statusCode).toBe(403);
+      await pool.query("UPDATE app_users SET enabled = true WHERE id = $1", [id("developer")]);
+      await pool.query("UPDATE user_roles SET deleted_at = now() WHERE user_id = $1", [id("developer")]);
+      expect((await request(id("developer"))).statusCode).toBe(403);
+      await pool.query("UPDATE user_roles SET deleted_at = NULL WHERE user_id = $1", [id("developer")]);
+      await pool.query("UPDATE roles SET deleted_at = now() WHERE id = $1", [role("developer")]);
+      expect((await request(id("developer"))).statusCode).toBe(403);
+      await pool.query("UPDATE roles SET deleted_at = NULL WHERE id = $1", [role("developer")]);
+      await pool.query("UPDATE app_users SET deleted_at = now() WHERE id = $1", [id("developer")]);
+      expect((await request(id("developer"))).statusCode).toBe(403);
+    }
+    finally
+    {
+      await app.close();
+    }
+  }, 30000);
+});

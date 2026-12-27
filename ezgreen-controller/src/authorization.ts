@@ -1,0 +1,71 @@
+import { timingSafeEqual } from "node:crypto";
+import type { FastifyReply, FastifyRequest } from "fastify";
+import type pg from "pg";
+
+function singleHeader(request: FastifyRequest, name: string): string | null
+{
+  const raw = request.raw.rawHeaders;
+  let count = 0;
+  for(let i = 0; i < raw.length; i += 2)
+  {
+    if(raw[i]?.toLowerCase() === name) count++;
+  }
+  const value = request.headers[name];
+  return count === 1 && typeof value === "string" ? value : null;
+}
+
+function matchesSecret(received: string | null, expected: string): boolean
+{
+  if(received === null) return false;
+  const actualBytes = Buffer.from(received, "utf8");
+  const expectedBytes = Buffer.from(expected, "utf8");
+  return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes);
+}
+
+function validUserId(value: string | null): value is string
+{
+  return value !== null && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
+}
+
+export async function authorizeDeveloper(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  pool: pg.Pool,
+  websiteSecret: string,
+): Promise<string | null>
+{
+  const secret = singleHeader(request, "x-ezgreen-secret");
+  const userId = singleHeader(request, "x-ezgreen-user-id");
+  if(!matchesSecret(secret, websiteSecret) || !validUserId(userId))
+  {
+    await reply.code(401).send({ error: { code: "unauthorized", message: "Trusted identity is required" } });
+    return null;
+  }
+  let developer: boolean;
+  try
+  {
+    const result = await pool.query<{ developer: boolean }>(`
+      SELECT EXISTS (
+        SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+        WHERE ur.user_id = u.id AND ur.deleted_at IS NULL
+          AND r.deleted_at IS NULL AND r.code = 'developer'
+      ) AS developer
+      FROM app_users u WHERE u.id = $1::bigint AND u.enabled AND u.deleted_at IS NULL
+    `, [userId]);
+    developer = result.rows[0]?.developer === true;
+  }
+  catch(error)
+  {
+    const code = error instanceof Error && "code" in error && typeof error.code === "string" &&
+      /^[A-Z0-9_]{1,32}$/.test(error.code) ? error.code : "UNKNOWN";
+    request.log.error({ code }, "Permission lookup failed");
+    await reply.code(503).send({ error: { code: "database_unavailable", message: "Unable to verify permission" } });
+    return null;
+  }
+  if(!developer)
+  {
+    await reply.code(403).send({ error: { code: "forbidden", message: "Permission denied" } });
+    return null;
+  }
+  return userId;
+}

@@ -43,7 +43,7 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   partial failure, and one error shape for validation, permission,
   database, parser, board connection, and board-reported errors, with no
   secrets sent to clients (API-017–019).
-- [ ] **CT-011 Trusted identity.** Accept requests only from the website
+- [x] **CT-011 Trusted identity.** Accept requests only from the website
   server, authenticated with a shared secret over loopback, carrying the
   signed-in user's internal ID. Ignore any user ID or role sent by a client
   (API-021).
@@ -52,6 +52,9 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   everything; deny when roles cannot be loaded (API-010, API-022). The
   check is one shared function so the permission list can be filled in
   later.
+  Progress: the developer-only `/internal/me` route and shared authorization
+  function reload active roles on every request and fail closed. Future routes
+  and topic subscriptions must use the same checks.
 - [B] **CT-013 Regular-user permissions.** Which pages and actions regular
   users may use. Blocked on the "Permission matrix" decision. No regular-user
   action has been approved yet (WEB-006, API-010), so none is granted until
@@ -183,6 +186,8 @@ reports partial failures (API-015, API-019).
   (`E022`, `E023`).
 - [ ] **CT-081** Permissions: forged user IDs and roles are ignored, regular
   users are denied developer actions, and a database outage denies access.
+  Progress: these cases are tested for `/internal/me`, including a disposable
+  PostgreSQL role-revocation test. Future actions and subscriptions remain.
 - [ ] **CT-082** Command mapping produces the exact command for each action.
 - [ ] **CT-083** Result model: written is never reported as confirmed, and
   saved-but-not-sent is a partial failure.

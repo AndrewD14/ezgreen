@@ -7,7 +7,7 @@ describe("controller service", () =>
   it("serves liveness on an actual IPv4 loopback listener and closes its pool", async () =>
   {
     const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
-    const app = await createServer(pool);
+    const app = await createServer(pool, "x".repeat(32));
     try
     {
       await app.listen({ host: "127.0.0.1", port: 0 });

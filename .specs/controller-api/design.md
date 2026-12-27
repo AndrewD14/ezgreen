@@ -43,12 +43,23 @@ only client-facing service in the initial deployment.
 
 The service uses Fastify with WebSocket support and listens only on
 `127.0.0.1` (default port 8781). `GET /health` is an unauthenticated liveness
-check, not a readiness check; there are no protected routes or WebSocket
-endpoints yet. Database configuration permits only local loopback or Unix
+check, not a readiness check. Database configuration permits only local loopback or Unix
 socket connections. `PARSER_API_URL` is restricted to HTTP loopback and
 defaults provisionally to `http://127.0.0.1:8782`; the parser command API is
-not implemented yet. Startup requires a website shared secret of at least
-32 bytes, but trusted request authentication is not yet implemented.
+not implemented yet. Startup requires a random website shared secret of
+32–256 printable ASCII characters without spaces.
+
+The website server sends that secret in `x-ezgreen-secret` and the signed-in
+user's positive PostgreSQL ID in `x-ezgreen-user-id`. It must discard any
+client-supplied versions of these headers and set them from its own session.
+The controller rejects missing, duplicate, or invalid headers and ignores
+user IDs and roles supplied in query parameters or request bodies.
+`GET /internal/me` returns the trusted ID only when the enabled, non-deleted
+user currently has an active developer role. Permission lookup failures deny
+access. Regular users are denied until their permission matrix is approved.
+Error responses use `{ "error": { "code": "...", "message": "..." } }`
+without internal database details. Subscription authorization is not yet
+implemented.
 
 ## Request path
 
