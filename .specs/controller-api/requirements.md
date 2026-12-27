@@ -15,7 +15,7 @@ to read greenhouse data and request permitted actions.
 
 | ID | Requirement |
 | --- | --- |
-| API-001 | All server services and PostgreSQL shall run locally on the same physical server, a GMKtec NucBox K5 mini PC (AMD Ryzen 7 7735HS). Internet access is permitted for sun times (PAR-028) and Google sign-in (API-021); Google is an external authentication dependency. Sensor collection and board operations shall not depend on Google being reachable. User access during an internet outage requires a separate decision. |
+| API-001 | All server services and PostgreSQL shall run locally on the same physical server, a GMKtec NucBox K5 mini PC (AMD Ryzen 7 7735HS). Internet access is permitted for sun times (PAR-028) and Google sign-in (API-021); Google is an external authentication dependency. Sensor collection and automatic board operations shall continue without internet. Approved users retain access during an outage through valid sessions or pre-enrolled local emergency passkeys (API-021). |
 | API-002 | The Controller/API shall be accessible only through localhost on that server. |
 | API-003 | The website server shall provide client-facing routes for browsers and the future mobile client, forwarding requests to the internal Controller/API. |
 | API-004 | Client devices shall not connect directly to PostgreSQL or the parser's internal interface. |
@@ -32,7 +32,7 @@ to read greenhouse data and request permitted actions.
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| API-021 | PostgreSQL shall store user identities and role assignments. Users sign in with Google; only accounts approved or invited by an ADMIN may access the application. Passkeys, when used, are managed through the user's Google account, not separately by this app. The Controller/API shall receive the authenticated user's internal ID from the website server, not from an ID supplied in a client request. | Changing a user ID in browser or mobile request data cannot impersonate another user; an unapproved Google account cannot access protected data. |
+| API-021 | PostgreSQL shall store user identities and role assignments. Users normally sign in with Google; only accounts approved or invited by an ADMIN may access the application. During an internet outage an existing valid session remains usable; if no valid session exists, an approved user on the trusted local network can sign in with a separate application emergency passkey enrolled before the outage. Emergency sign-in is available to wired and Wi-Fi clients on the trusted network, not remote clients. The same account status and role checks apply to either method. The Controller/API shall receive the authenticated user's internal ID from the website server, not from an ID supplied in a client request. | Changing a user ID in browser or mobile request data cannot impersonate another user; unapproved, disabled, or deleted accounts cannot sign in, including by emergency passkey. An enrolled user can sign in locally without internet. |
 | API-022 | The Controller/API shall look up the user's assigned roles in PostgreSQL before authorizing a protected operation or topic subscription. It shall ignore client-supplied roles and deny access if the identity or permissions cannot be verified. | Editing a role on the client, using an unknown account, or losing access to PostgreSQL does not grant permission to read protected data, subscribe, or send a command. A subsequent request uses the current database roles. |
 
 ## Access boundary
@@ -121,7 +121,7 @@ permission and confirmation policy before being exposed to clients.
 
 | Topic | Decision still needed |
 | --- | --- |
-| Authentication | Google sign-in is selected and restricted to approved accounts. Session implementation and user access during internet outages, initial ADMIN bootstrap, Google setup and identity mapping, LAN HTTPS, and future remote access remain to be worked out. LAN or localhost access is not itself a user identity. |
+| Authentication | Google sign-in and local emergency passkeys are selected. Work out secure outage detection, session and passkey lifecycle, initial ADMIN bootstrap, Google setup and identity mapping, LAN HTTPS, and future remote access. LAN or localhost access is not itself a user identity. |
 | Authorization | ADMIN and USER capabilities are defined in API-010. Implementation details for revoking existing subscriptions when access changes remain to be worked out. |
 | Process layout | Concurrency limits for the target server (database pool size, maximum client connections) and whether any CPU-heavy work needs worker threads. |
 | API contracts | Routes, request/response shapes, versioning, and history limits. |

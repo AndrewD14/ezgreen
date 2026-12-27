@@ -31,14 +31,22 @@ controls from the response; never rely on hidden or disabled UI for security.
 Direct page, route, action, and topic access must still be rejected server-side.
 
 The website uses Auth.js with its Google provider. Only accounts approved or
-invited by an ADMIN may use the application. Google manages any passkeys; the
-application does not register its own. Auth.js identity and session handling
-must preserve WEB-003: the website uses the Controller/API for account data
-and does not connect to PostgreSQL directly. Initial ADMIN bootstrap,
-approved-account onboarding, identity mapping, session implementation, and
-local-network HTTPS remain to be designed. Google sign-in requires internet
-access. Signing out invalidates the session and closes that browser tab's
-live connection/subscriptions.
+invited by an ADMIN may use the application. During an internet outage, an
+existing valid session remains usable. A user without one can use a separate
+application emergency passkey that was enrolled beforehand, from the trusted
+local network only. Both sign-in methods check the account and current roles.
+Do not treat a client-supplied forwarding header as proof of local access.
+
+Auth.js's documented WebAuthn provider is experimental and not recommended for
+production. Select a production-suitable passkey integration rather than
+assuming that provider meets the requirement. Local passkeys require a stable
+origin and HTTPS trusted by client devices; offline use must be tested with
+the chosen authenticators. Identity, passkey, and session handling must
+preserve WEB-003: the website uses the Controller/API for account data and
+does not connect to PostgreSQL directly. Initial ADMIN bootstrap, onboarding,
+identity mapping, outage detection, session and passkey lifecycle, and local
+HTTPS remain to be designed. Google sign-in requires internet access. Signing
+out invalidates the session and closes the tab's live connection/subscriptions.
 
 ADMIN can access all pages and actions. USER can access normal pages and
 controls, including plants, windows, and alarms, but not ADMIN pages or

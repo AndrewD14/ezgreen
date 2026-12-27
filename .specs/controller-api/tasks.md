@@ -62,6 +62,10 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   rejecting unapproved or disabled accounts. Design secure initial ADMIN
   bootstrap and account approval with WT-010; do not grant access based on
   client-supplied identity or roles.
+- [ ] **CT-015 Emergency passkey support.** Provide the account and credential
+  storage and lifecycle required for separately enrolled emergency passkeys,
+  retaining current account and role checks. Coordinate the trusted local
+  network boundary and offline verification with WT-016 and MT-015.
 
 ## 3. Parser link and live refresh
 

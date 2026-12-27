@@ -92,12 +92,14 @@ sending.
 
 ## Session, API, and local state
 
-Use Google sign-in for approved accounts, with passkeys managed through Google
-rather than registered separately in the app. Keep the authenticated session
-in platform-appropriate secure storage; exact session technology remains to be
-designed. The website uses Auth.js, but native Android sign-in and the secure
-session handoff are separate integration work and are not assumed to be
-provided by Auth.js. Attach identity
+Use Google sign-in for approved accounts. An existing valid session remains
+usable during an internet outage; otherwise support the account's separately
+pre-enrolled application emergency passkey from the trusted local network.
+Keep the authenticated session in platform-appropriate secure storage; exact
+session technology remains to be designed. The website uses Auth.js, but
+native Android sign-in, emergency passkeys, and the secure session handoff are
+separate integration work and are not assumed to be provided by Auth.js.
+Verify emergency sign-in with internet disconnected. Attach identity
 only through the server-recognized session, never a client-supplied user ID or
 role.
 

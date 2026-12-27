@@ -217,8 +217,9 @@ timeouts remain deployment decisions.
 
 ## Unresolved design decisions
 
-- Google identity mapping, initial ADMIN bootstrap, session mechanism, and
-  approved-account onboarding.
+- Google identity mapping, initial ADMIN bootstrap, approved-account onboarding,
+  session mechanism, local passkey lifecycle, trusted-network enforcement,
+  and reliable outage detection.
 - Subscription revocation behavior after an account or role change.
 - Route and payload contracts, API versioning, and history limits.
 - Command confirmation, reply correlation, timeout, ordering, and safe retry

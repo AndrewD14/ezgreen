@@ -242,7 +242,7 @@ so a board can be disabled for swapping or removed from the same place.
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| WEB-090 | Every page except sign-in shall require a signed-in user. Sign-in uses Google and allows only accounts approved or invited by an ADMIN. Google manages any passkeys used for that account; the application does not register separate passkeys. | Opening a protected page without signing in leads to sign-in; an unapproved Google account is denied. |
+| WEB-090 | Every page except sign-in shall require a signed-in user. Normal sign-in uses Google and allows only accounts approved or invited by an ADMIN. During an internet outage, an unexpired valid session continues to work; a user without one may sign in from the trusted local network using their separately enrolled application emergency passkey (API-021). | Opening a protected page without signing in leads to sign-in; an unapproved or disabled account is denied. An approved user with an enrolled emergency passkey can sign in locally without internet. |
 | WEB-091 | ADMIN users shall be able to approve or invite, disable, and remove users and assign the ADMIN or USER role. | A role or account change takes effect on the user's next request (API-022), including their live topic subscriptions. |
 | WEB-092 | Users shall be able to sign out. | After signing out, pages and live updates are no longer available on that device. |
 
@@ -261,7 +261,7 @@ differ from these requirements in ways that must not carry over:
 | Topic | Decision still needed |
 | --- | --- |
 | Live topic mapping | Complete the mapping from stored changes to the agreed core and per-resource topics, including history and ADMIN views. |
-| Google sign-in setup | Initial ADMIN bootstrap, approved-account onboarding, Google configuration, sessions, and HTTPS for the local network. |
+| Sign-in setup | Initial ADMIN bootstrap, approved-account onboarding, Google configuration, sessions, secure outage detection, passkey recovery, and HTTPS for the local network. |
 | Alarm rules | Alarms are acceptable ranges checked by the Controller/API (WEB-047). Still needed: whether alarm alerts count as important for mobile background notifications (MOB-032), and whether a reading must stay out of range for some time before an alert opens. |
 | History limits | Longest selectable range, and whether to export history (for example CSV). |
 | Plant images | Users upload plant pictures (WEB-037). Still needed: where pictures are stored, accepted file types, maximum size, and whether to keep a smaller copy for the Plants page cards and the full-size picture for Plant detail. To be settled closer to finishing the code. |

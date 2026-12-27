@@ -47,8 +47,12 @@ need [parser tasks](../parser/tasks.md) PT-020 and PT-041.
 
 - [ ] **MT-010 Sign-in.** Google sign-in for approved accounts, session
   storage, and sign-out that closes subscriptions and clears protected data
-  (MOB-002). Google manages passkeys. Server discovery and the secure
-  mobile sign-in/session flow remain to be designed.
+  (MOB-002). Server discovery and the secure mobile sign-in/session flow
+  remain to be designed.
+- [ ] **MT-015 Emergency sign-in.** Keep valid sessions usable during internet
+  outages and support a pre-enrolled application passkey on the trusted local
+  network (MOB-002). Test Android with internet disconnected and enforce the
+  same account and role checks as normal sign-in.
 - [ ] **MT-011 E2E-only sign-in.** Uses the website's E2E-only sign-in
   (WT-011). Only included in builds made for the e2e environment.
 - [ ] **MT-012 Side menu.** Hamburger button in each screen's top bar; side

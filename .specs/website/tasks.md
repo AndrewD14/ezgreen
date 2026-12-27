@@ -50,10 +50,16 @@ for end-to-end tests.
 ## 2. Sign-in and layout
 
 - [ ] **WT-010 Sign-in.** Use Auth.js and its Google provider for approved
-  accounts, sessions, and sign-out (WEB-090, WEB-092). Passkeys are managed
-  by Google. Work out initial ADMIN bootstrap, onboarding, and local-network
+  accounts, sessions, and sign-out (WEB-090, WEB-092). Work out initial
+  ADMIN bootstrap, onboarding, and local-network
   HTTPS. Configure the Google OAuth client and Auth.js secrets without
   committing credentials. Account data remains behind the Controller/API.
+- [ ] **WT-016 Emergency sign-in.** Continue valid sessions without internet
+  and support separately pre-enrolled per-user emergency passkeys from the
+  trusted local network when internet is unavailable (WEB-090). Use a
+  production-suitable passkey integration, secure origin and outage checks;
+  test actual offline sign-in and rejected remote, disabled, and unapproved
+  access. Auth.js currently labels its WebAuthn provider experimental.
 - [ ] **WT-011 E2E-only sign-in.** A test-only sign-in that creates a
   session for a seeded user. It only works when the website runs in the
   e2e environment and is absent from production builds.
