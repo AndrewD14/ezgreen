@@ -205,9 +205,10 @@ then the [website tasks](../website/tasks.md) and
   near 02:00, plus `Tt`, `Ht`, and `sL` with today's sun times for each zone
   schedule set to automatic. Manual schedules are never overwritten. If
   today's times are missing, follow the fallback in PAR-031.
-  Progress: a tested schedule planner selects manual and automatic times and
-  reports missing or fallback sun times. Database loading, board initialization,
-  daily triggering, and command delivery are not yet connected.
+  Progress: a tested schedule planner loads a consistent PostgreSQL snapshot,
+  selects manual and automatic times, and reports missing or fallback sun times.
+  Board initialization, daily triggering, and command delivery are not yet
+  connected.
 - [x] **PT-056 Sun times.** Review the existing `sunTimes.ts` against
   PAR-028: keep a rolling 30 days from today, fetch only missing days, and
   retry failed days. Internet loss must not affect anything else.
@@ -275,8 +276,8 @@ before the parser is considered done:
 - [ ] **PT-093** Daily schedule logic: automatic schedules get today's sun
   times, manual schedules keep their times, and the missing-sun-times
   fallback works.
-  Progress: selection and fallback are unit-tested; the database and daily
-  delivery path remain outstanding.
+  Progress: selection, fallback, and location-specific database loading are
+  tested; the daily delivery path remains outstanding.
 - [x] **PT-094** Notification rules: change only after commit, alert after
   failure, dropped on timeout without blocking.
 

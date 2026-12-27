@@ -56,9 +56,10 @@ initialization it selects each manual schedule's stored times or today's
 sunrise/sunset for automatic schedules; if today's sun times are unavailable,
 it selects the most recent usable earlier day and reports the fallback. Daily
 updates skip manual schedules and report missing current-day sun times instead
-of falling back. Its caller must load sun times for the configured location,
-report its notices, and deliver commands only to appropriately initialized
-boards. These integrations are not implemented yet.
+of falling back. Its PostgreSQL loader reads an enabled environmental board's
+active zone schedules and sun times for the configured location in a
+repeatable-read snapshot. The caller must report notices and deliver commands
+only to appropriately initialized boards; delivery is not implemented yet.
 
 ## Data and command flows
 

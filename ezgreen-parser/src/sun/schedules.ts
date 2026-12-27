@@ -1,4 +1,6 @@
 import { formatCommand } from "../serial/commands.js";
+import type pg from "pg";
+import { localDay, type SunTimesSettings } from "./sunTimes.js";
 
 export interface ZoneSchedule
 {
@@ -20,11 +22,6 @@ export interface SchedulePlan
 {
   commands: string[];
   notices: { zone: number; type: ZoneSchedule["type"]; message: string }[];
-}
-
-function localDay(date: Date): string
-{
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
 function manualTime(time: string | null): [number, number]
@@ -99,4 +96,65 @@ export function planSchedules(
     }
   }
   return plan;
+}
+
+/** Loads one consistent configuration snapshot. This does not send commands. */
+export async function loadSchedulePlan(
+  pool: pg.Pool,
+  boardId: string,
+  location: SunTimesSettings | null,
+  now: Date,
+  purpose: "initialization" | "daily",
+): Promise<SchedulePlan>
+{
+  if(!/^[1-9]\d*$/.test(boardId)) throw new Error("Invalid board ID");
+  if(!Number.isFinite(now.getTime())) throw new Error("Invalid schedule date");
+  if(location && (!Number.isFinite(location.lat) || location.lat < -90 || location.lat > 90 ||
+    !Number.isFinite(location.lng) || location.lng < -180 || location.lng > 180))
+  {
+    throw new Error("Invalid sun-times location");
+  }
+
+  const client = await pool.connect();
+  try
+  {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const board = await client.query<{ board_type: string; enabled: boolean; maintenance_disabled: boolean; deleted_at: Date | null }>(
+      "SELECT board_type, enabled, maintenance_disabled, deleted_at FROM boards WHERE id = $1", [boardId],
+    );
+    const selected = board.rows[0];
+
+    if(!selected || selected.board_type !== "environment" || !selected.enabled || selected.maintenance_disabled || selected.deleted_at)
+    {
+      throw new Error(`Environmental board ${boardId} is unavailable`);
+    }
+
+    const schedules = await client.query<ZoneSchedule>(`
+      SELECT z.zone_number AS zone, s.schedule_type AS type, s.mode,
+             s.manual_day_start::text AS "manualDayStart", s.manual_night_start::text AS "manualNightStart"
+      FROM zones z JOIN zone_schedules s ON s.zone_id = z.id
+      WHERE z.board_id = $1 AND z.deleted_at IS NULL
+      ORDER BY z.zone_number, s.schedule_type
+    `, [boardId]);
+    const sunDays = location ? await client.query<ScheduleSunDay>(`
+      SELECT to_char(day, 'YYYY-MM-DD') AS day, sunrise, sunset
+      FROM sun_times
+      WHERE lat = $1 AND lng = $2 AND day <= $3::date AND sunrise IS NOT NULL AND sunset IS NOT NULL
+      ORDER BY day DESC LIMIT 1
+    `, [location.lat, location.lng, localDay(now)]) : { rows: [] };
+    const plan = planSchedules(schedules.rows, sunDays.rows, now, purpose);
+
+    await client.query("COMMIT");
+    return plan;
+  }
+  catch(error)
+  {
+    try { await client.query("ROLLBACK"); }
+    catch(rollbackError) { console.error("[schedule] rollback failed:", rollbackError); }
+    throw error;
+  }
+  finally
+  {
+    client.release();
+  }
 }

@@ -91,7 +91,7 @@ export function sunTimesSettingsFromEnv(env: NodeJS.ProcessEnv = process.env): S
 }
 
 /** YYYY-MM-DD in the process's local time zone. */
-function localDay(date: Date): string
+export function localDay(date: Date): string
 {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, "0");

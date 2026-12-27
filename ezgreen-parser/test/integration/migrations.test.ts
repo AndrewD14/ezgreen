@@ -11,13 +11,14 @@ import { Collector } from "../../src/collector.js";
 import { E2E_BOARDS, Simulator } from "../../src/simulator/simulator.js";
 import { EventProcessor } from "../../src/notifications/eventProcessor.js";
 import type { ParserNotification } from "../../src/notifications/client.js";
+import { loadSchedulePlan } from "../../src/sun/schedules.js";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
 
 describe.skipIf(!enabled)("database migrations", () =>
 {
   const suffix = randomUUID().replaceAll("-", "");
-  const databases = [`fresh_${suffix}_e2e`, `legacy_${suffix}_e2e`, `invalid_${suffix}_e2e`, `seed_${suffix}_e2e`];
+  const databases = [`fresh_${suffix}_e2e`, `legacy_${suffix}_e2e`, `invalid_${suffix}_e2e`, `seed_${suffix}_e2e`, `schedule_${suffix}_e2e`];
   const created: string[] = [];
   let settings: ReturnType<typeof databaseSettings>;
   let admin: pg.Client;
@@ -229,6 +230,53 @@ describe.skipIf(!enabled)("database migrations", () =>
     finally
     {
       await client.end();
+    }
+  }, 30000);
+
+  it("loads board schedules and location-specific sun times from PostgreSQL", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[4] });
+    const pool = new pg.Pool({ ...settings, database: databases[4] });
+    const now = new Date(2026, 4, 10, 2);
+    try
+    {
+      const board = await pool.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('environment', 'environment', '/dev/test', 1000000) RETURNING id");
+      const boardId: string = board.rows[0].id;
+      const zone = await pool.query("INSERT INTO zones (name, board_id, zone_number) VALUES ('active', $1, 1), ('deleted', $1, 2) RETURNING id, zone_number", [boardId]);
+      await pool.query("UPDATE zones SET deleted_at = now() WHERE zone_number = 2");
+      await pool.query(`
+        INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start)
+        VALUES ($1, 'temperature', 'automatic', '09:00', '19:00'),
+               ($1, 'humidity', 'manual', '07:15', '20:45'),
+               ($2, 'light', 'automatic', NULL, NULL)
+      `, [zone.rows.find((row) => row.zone_number === 1).id, zone.rows.find((row) => row.zone_number === 2).id]);
+      await pool.query(`
+        INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
+        VALUES ('2026-05-09', 1, 2, 'UTC', '+00:00', 'normal', $1, $2, '{}'),
+               ('2026-05-10', 1, 2, 'UTC', '+00:00', 'normal', $3, $4, '{}'),
+               ('2026-05-10', 3, 4, 'UTC', '+00:00', 'normal', $5, $6, '{}'),
+               ('2026-05-11', 1, 2, 'UTC', '+00:00', 'normal', $5, $6, '{}')
+      `, [
+        new Date(2026, 4, 9, 5, 15), new Date(2026, 4, 9, 19, 45),
+        new Date(2026, 4, 10, 6, 20), new Date(2026, 4, 10, 20, 40),
+        new Date(2026, 4, 10, 9, 0), new Date(2026, 4, 10, 18, 0),
+      ]);
+      const current = await loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "initialization");
+      expect(current).toEqual({ commands: ["Ht;1;7;15;20;45\n", "Tt;1;6;20;20;40\n"], notices: [] });
+      await pool.query("UPDATE sun_times SET sunrise = NULL WHERE day = '2026-05-10' AND lat = 1 AND lng = 2");
+      const fallback = await loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "initialization");
+      expect(fallback.commands).toEqual(["Ht;1;7;15;20;45\n", "Tt;1;5;15;19;45\n"]);
+      expect(fallback.notices[0].message).toContain("2026-05-09");
+      const daily = await loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "daily");
+      expect(daily.commands).toEqual([]);
+      expect(daily.notices).toHaveLength(1);
+      await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [boardId]);
+      await expect(loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "initialization")).rejects.toThrow("unavailable");
+      expect((await pool.query("SELECT 1 AS ok")).rows[0].ok).toBe(1);
+    }
+    finally
+    {
+      await pool.end();
     }
   }, 30000);
 
