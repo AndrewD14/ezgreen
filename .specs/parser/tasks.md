@@ -136,7 +136,7 @@ then the [website tasks](../website/tasks.md) and
 - [B] **PT-032 Zone configuration reply.** Parse `dZ`. Blocked on
   clarifying its compressed field list (Controller/API open decision
   "Protocol verification").
-- [ ] **PT-033 Line framing and unparsed lines.** Assemble lines from
+- [x] **PT-033 Line framing and unparsed lines.** Assemble lines from
   serial chunks and store unparsed lines with raw text, reason, board, port
   path, time since the previous read, and chunk size (PAR-015, PAR-026).
 

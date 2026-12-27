@@ -1,0 +1,52 @@
+import { describe, expect, it, vi } from "vitest";
+
+const serial = vi.hoisted(() => ({ ports: [] as Array<{ push(chunk: Buffer): boolean }> }));
+
+vi.mock("serialport", async () =>
+{
+  const { PassThrough } = await import("node:stream");
+  const { ReadlineParser } = await vi.importActual<typeof import("serialport")>("serialport");
+
+  class SerialPort extends PassThrough
+  {
+    isOpen = false;
+    static async list() { return [{ path: "test-port" }]; }
+    constructor()
+    {
+      super();
+      serial.ports.push(this);
+    }
+    open(callback: (error: Error | null) => void) { this.isOpen = true; callback(null); }
+    close(callback: (error: Error | null) => void) { this.isOpen = false; this.emit("close"); callback(null); }
+  }
+
+  return { SerialPort, ReadlineParser };
+});
+
+import { Collector } from "../../src/collector.js";
+import type { UnparsedRecord } from "../../src/sinks/sink.js";
+
+describe("serial line framing", () =>
+{
+  it("assembles split lines and reports the completing chunk for each unparsed line", async () =>
+  {
+    const collector = new Collector({ configs: [{ name: "board", port: "test-port", baudRate: 1000000 }] });
+    const records: UnparsedRecord[] = [];
+    collector.on("unparsed", (record) => records.push(record));
+    await collector.start();
+    try
+    {
+      const lastChunk = Buffer.from("ird;\0\r\nbad;\x07\n");
+      serial.ports.at(-1)!.push(Buffer.from("we"));
+      serial.ports.at(-1)!.push(lastChunk);
+      await vi.waitFor(() => expect(records).toHaveLength(2));
+      expect(records.map((record) => record.line)).toEqual(["weird;\0\r", "bad;\x07"]);
+      expect(records.map((record) => record.chunkBytes)).toEqual([lastChunk.length, lastChunk.length]);
+      expect(records.every((record) => record.device === "board" && record.path === "test-port" && record.gapMs >= 0)).toBe(true);
+    }
+    finally
+    {
+      await collector.stop();
+    }
+  });
+});

@@ -56,9 +56,10 @@ export class PgSink implements ReadingSink
   unparsed(record: UnparsedRecord): Promise<void>
   {
     return this.run(
-      `INSERT INTO unparsed_messages (device, path, line, reason, gap_ms, chunk_bytes, received_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [record.device, record.path, record.line, record.reason, record.gapMs, record.chunkBytes, record.receivedAt],
+      `INSERT INTO unparsed_messages (device, path, line, raw_line, reason, gap_ms, chunk_bytes, received_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [record.device, record.path, record.line.replaceAll("\0", "\\0"), Buffer.from(record.line, "utf8"),
+        record.reason.replaceAll("\0", "\\0"), record.gapMs, record.chunkBytes, record.receivedAt],
     );
   }
 

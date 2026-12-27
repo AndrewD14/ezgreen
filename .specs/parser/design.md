@@ -163,6 +163,10 @@ parser start, latest message per source, and source errors until cleared.
 Persist connect/disconnect events and malformed input with raw control
 characters, reason, timing, port path, and chunk size. Report database
 availability separately from board connection state.
+The `raw_line` bytea column stores the complete UTF-8 line, including NUL.
+The text `line` and `reason` columns represent NUL as `\0`, because
+PostgreSQL text cannot contain NUL. For a line spanning reads,
+the gap and chunk size describe the read that completed the line.
 
 Maintenance disable closes the selected serial port and prevents automatic
 reopening. Resume returns it to normal discovery. One board's maintenance

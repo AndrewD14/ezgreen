@@ -4,6 +4,7 @@ import pg from "pg";
 import { resetE2eDatabase } from "../../scripts/e2e-reset-runner.mjs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { databaseSettings, loadEnv } from "../../scripts/database.mjs";
+import { PgSink } from "../../src/sinks/pgSink.js";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
 
@@ -81,7 +82,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }]);
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP2MCU', 1000000)")).rejects.toThrow();
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-2', 'plant', '/dev/ttyP1MCU', 1000000)")).rejects.toThrow();
@@ -157,6 +158,29 @@ describe.skipIf(!enabled)("database migrations", () =>
     }
   }, 30000);
 
+  it("preserves NUL and other control characters in unparsed lines", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    const line = "bad;\0;\x07;\r";
+    try
+    {
+      await sink.unparsed({
+        device: "test-board", path: "test-port", line, reason: "invalid\0", gapMs: 42, chunkBytes: 16,
+        receivedAt: new Date("2026-01-01T00:00:00Z"),
+      });
+      const result = await pool.query("SELECT line, raw_line, reason, gap_ms, chunk_bytes FROM unparsed_messages WHERE device = 'test-board'");
+      expect(result.rows).toEqual([{
+        line: "bad;\\0;\x07;\r", raw_line: Buffer.from(line, "utf8"), reason: "invalid\\0", gap_ms: 42, chunk_bytes: 16,
+      }]);
+    }
+    finally
+    {
+      await sink.close();
+    }
+  }, 30000);
+
   it("upgrades an older schema without deleting legacy tables or error rows", async () =>
   {
     const client = await connect(databases[1]);
@@ -170,6 +194,12 @@ describe.skipIf(!enabled)("database migrations", () =>
       await client.query("INSERT INTO device_errors (device, scope, code, description) VALUES ('test', 'plant', 'P001', 'preserve')");
       await client.query("CREATE TABLE readings (value INTEGER NOT NULL); INSERT INTO readings VALUES (42)");
       await client.query("CREATE TABLE sensors (value INTEGER NOT NULL); INSERT INTO sensors VALUES (43)");
+      await client.query(`CREATE TABLE unparsed_messages (
+        id BIGSERIAL PRIMARY KEY, device TEXT NOT NULL, path TEXT NOT NULL, line TEXT NOT NULL,
+        reason TEXT NOT NULL, gap_ms INTEGER NOT NULL, chunk_bytes INTEGER NOT NULL,
+        received_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`);
+      await client.query("INSERT INTO unparsed_messages (device, path, line, reason, gap_ms, chunk_bytes) VALUES ('old-board', 'port', $1, 'invalid', 2, 4)", ["old;\x07"]);
       await client.query(`CREATE TABLE plant_sensors (
         id BIGSERIAL PRIMARY KEY, device TEXT NOT NULL, serial_bus INTEGER NOT NULL,
         board INTEGER NOT NULL, port INTEGER NOT NULL, calibration_dry REAL,
@@ -193,12 +223,14 @@ describe.skipIf(!enabled)("database migrations", () =>
       const sensors = await upgraded.query("SELECT value FROM sensors");
       const oldSensors = await upgraded.query("SELECT device FROM plant_sensors");
       const newDevices = await upgraded.query("SELECT id FROM devices");
+      const oldLine = await upgraded.query("SELECT raw_line FROM unparsed_messages");
 
       expect(errors.rows).toEqual([{ description: "preserve", target_type: null, target: null, detail: null }]);
       expect(readings.rows).toEqual([{ value: 42 }]);
       expect(sensors.rows).toEqual([{ value: 43 }]);
       expect(oldSensors.rows).toEqual([{ device: "old-board" }]);
       expect(newDevices.rows).toEqual([]);
+      expect(oldLine.rows).toEqual([{ raw_line: Buffer.from("old;\x07", "utf8") }]);
     }
     finally
     {
