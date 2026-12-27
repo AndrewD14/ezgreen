@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import pg from "pg";
+import { resetE2eDatabase } from "../../scripts/e2e-reset-runner.mjs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { databaseSettings, loadEnv } from "../../scripts/database.mjs";
 
@@ -241,5 +242,71 @@ describe.skipIf(!enabled)("database migrations", () =>
     {
       await unchanged.end();
     }
+  }, 30000);
+
+  it("resets only a separate E2E database to the same fixed fixtures", async () =>
+  {
+    const env = { ...process.env, E2E_DB_NAME: databases[0] };
+    const snapshot = async () =>
+    {
+      const client = await connect(databases[0]);
+      try
+      {
+        const result = await client.query(`SELECT
+          (SELECT json_agg(row_to_json(b) ORDER BY b.name)
+             FROM (SELECT name, board_type, port_path FROM boards) b) AS boards,
+          (SELECT json_agg(row_to_json(p) ORDER BY p.name)
+             FROM (SELECT name, device, plant, moisture_low, moisture_high FROM plants) p) AS plants,
+          (SELECT json_agg(row_to_json(u) ORDER BY u.display_name)
+             FROM (SELECT display_name, temperature_unit, notifications_enabled FROM app_users) u) AS users`);
+        return result.rows[0];
+      }
+      finally
+      {
+        await client.end();
+      }
+    };
+
+    runScript("scripts/reset-e2e-db.mjs", env);
+    const first = await snapshot();
+    expect(first.boards).toHaveLength(3);
+    expect(first.plants).toHaveLength(1);
+    expect(first.users).toHaveLength(2);
+    const client = await connect(databases[0]);
+    try
+    {
+      await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('temporary', 'plant', 'sim://temporary', 1000000)");
+    }
+    finally
+    {
+      await client.end();
+    }
+    runScript("scripts/reset-e2e-db.mjs", env);
+    expect(await snapshot()).toEqual(first);
+
+    const refused = spawnSync(process.execPath, ["scripts/reset-e2e-db.mjs"], {
+      env: { ...process.env, PGDB: databases[0], E2E_DB_NAME: databases[0] },
+      encoding: "utf8",
+    });
+    expect(refused.status).not.toBe(0);
+    expect(await snapshot()).toEqual(first);
+
+    const invalid = spawnSync(process.execPath, ["scripts/reset-e2e-db.mjs"], {
+      env: { ...process.env, E2E_DB_NAME: "not_a_test_database" },
+      encoding: "utf8",
+    });
+    expect(invalid.status).not.toBe(0);
+
+    const rollbackClient = await connect(databases[0]);
+    try
+    {
+      await expect(resetE2eDatabase(rollbackClient, databases[0], settings.database,
+        "INSERT INTO nonexistent_seed_table VALUES (1)")).rejects.toThrow();
+    }
+    finally
+    {
+      await rollbackClient.end();
+    }
+    expect(await snapshot()).toEqual(first);
   }, 30000);
 });

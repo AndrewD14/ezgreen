@@ -110,8 +110,9 @@ then the [website tasks](../website/tasks.md) and
   database name ends in `_e2e`. Add `.env.e2e.example`.
   Done when: running `db:e2e:reset` twice in a row leaves the same data, and
   running it against `ezgreen` is refused.
-  Progress: `db:e2e:create` and its setup instructions are available. Reset,
-  `.env.e2e.example`, and the fixed seed still need implementation.
+  Progress: creation, guarded transactional reset, `.env.e2e.example`, and a
+  fixed seed are implemented. Verify the seed against the simulator when
+  PT-041 is implemented.
 - [B] **PT-021 Data retention.** How long readings, diagnostics, and alert
   history are kept, and a cleanup job if anything is to be removed. No
   cleanup is built until decided. Blocked on the "Database retention"

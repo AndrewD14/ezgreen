@@ -109,6 +109,9 @@ Ordered SQL migrations run in a single transaction under an advisory lock, with
 applied versions recorded in `schema_migrations`. The initial migration creates
 the current schema and upgrades older error-table columns without dropping
 legacy tables or data.
+The E2E reset verifies an explicitly separate `_e2e` database, then recreates
+its public schema, applies migrations, and seeds fixed simulator fixtures in
+one transaction. It never resets the database named by `PGDB`.
 The `boards` registry stores a stable row ID, name, board type, configured
 port path, baud rate, enabled and maintenance-disabled flags, timestamps, and
 soft-deletion time. Names and port paths are unique among non-deleted boards;

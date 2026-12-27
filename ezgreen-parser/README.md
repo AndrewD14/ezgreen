@@ -55,9 +55,17 @@ To create a separate local test database, set `E2E_DB_NAME=ezgreen_e2e` in
 differ from `PGDB`. If the parser's PostgreSQL role cannot create databases,
 set `E2E_ADMIN_USER` and `E2E_ADMIN_PASSWORD` in `.env` to a local role that
 can create databases and assign ownership to `PGUSER`. Never commit `.env`.
-The command leaves an existing test database untouched. A reset and
-deterministic test seed will be added with the E2E harness; this command
-does not drop or reset a database.
+The create command leaves an existing test database untouched. Run
+`npm run db:e2e:reset` to **erase the test database's public schema**, apply
+the migrations, and load fixed simulator fixtures. The reset refuses a name
+without the `_e2e` suffix or one matching `PGDB`. It is transactional: a
+failed migration or seed rolls the reset back. Never put real data in that
+test database.
+
+Alternatively, copy `.env.e2e.example` to `.env.e2e`, edit it locally, and run
+`node --env-file=.env.e2e scripts/reset-e2e-db.mjs`. The normal `.env` is not
+overwritten. The seeded simulator addresses are documented in
+`sql/e2e-seed.sql`; the simulator itself remains to be implemented.
 
 Database integration tests are opt-in: set `RUN_DATABASE_INTEGRATION=1` and
 run `npm test`. They create uniquely named `_e2e` databases and drop only those
