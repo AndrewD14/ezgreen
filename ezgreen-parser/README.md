@@ -102,8 +102,9 @@ spaces. Keep it private and separate from the website secret. The parser sends
 it in `x-ezgreen-parser-secret` and refuses redirects. Failed or slow
 notifications are logged and dropped. Events carry UUIDs, reusing recovery
 journal IDs for committed records when recovery is enabled; IDs do not
-guarantee delivery. The Controller/API notification endpoint and parser
-command API still need implementation; notifications are not yet delivered.
+guarantee delivery. The Controller/API notification endpoint authenticates
+requests but returns 503 until processing is implemented; notifications are
+not yet delivered. The parser command API also remains unimplemented.
 
 The optional read-only diagnostics API is enabled with `PARSER_API_ENABLED=1`,
 `PARSER_API_PORT` (default 8782), and a random `PARSER_API_SECRET` of 32-256

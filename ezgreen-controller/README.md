@@ -13,6 +13,9 @@ The parser API URL defaults to `http://127.0.0.1:8782`; the parser command
 API itself is not implemented yet. To use live parser diagnostics, configure
 the parser's separate `PARSER_API_SECRET` in both services and enable its
 read-only API. The parser and website secrets must differ.
+`PARSER_NOTIFICATION_SECRET` configures the separate parser notification
+authentication boundary. Notification processing and live relay are not
+implemented: the endpoint returns 503 and does not accept events.
 
 Apply the parser's database migrations before using this controller. Migration
 `012` renames active `developer` and `regular` roles to `ADMIN` and `USER`

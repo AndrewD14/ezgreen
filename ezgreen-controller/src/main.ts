@@ -9,7 +9,8 @@ async function main(): Promise<void>
   const pool = createPool(config.database);
   const historyPool = createPool(config.database, 7);
   const app = await createServer(pool, config.websiteSecret, historyPool,
-    config.parserApiSecret ? { url: config.parserUrl, secret: config.parserApiSecret } : null);
+    config.parserApiSecret ? { url: config.parserUrl, secret: config.parserApiSecret } : null,
+    config.parserNotificationSecret);
   try
   {
     await app.listen({ host: config.host, port: config.port });

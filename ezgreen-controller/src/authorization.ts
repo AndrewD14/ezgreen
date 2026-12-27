@@ -23,6 +23,11 @@ function matchesSecret(received: string | null, expected: string): boolean
   return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes);
 }
 
+export function hasTrustedSecret(request: FastifyRequest, header: string, expected: string): boolean
+{
+  return matchesSecret(singleHeader(request, header), expected);
+}
+
 export function validDatabaseId(value: unknown): value is string
 {
   return typeof value === "string" && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;

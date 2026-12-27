@@ -79,8 +79,9 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   and status notifications (PAR-017) and store alerts before signaling,
   except for the database-outage emergency notice (API-035).
   Progress: the parser sends a separate notification secret and event IDs
-  stable across recovery replay; the endpoint, authentication, deduplication,
-  and event processing are not implemented.
+  stable across recovery replay. The controller authenticates and checks
+  event envelopes, but returns 503 until full payload validation,
+  deduplication, and event processing are implemented.
 - [ ] **CT-023 Topics and relay.** Map each change to its broad and narrow
   topics (the website's "Page topics" table), authorize subscriptions,
   remove them when permissions change, and relay refresh-only signals to

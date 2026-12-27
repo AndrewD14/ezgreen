@@ -4,6 +4,7 @@ export interface ControllerConfig
   port: number;
   parserUrl: URL;
   parserApiSecret: string | null;
+  parserNotificationSecret: string | null;
   websiteSecret: string;
   database: { host: string; port: number; database: string; user: string; password: string };
 }
@@ -53,6 +54,11 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ControllerC
     throw new Error("PARSER_API_SECRET must contain 32 to 256 printable ASCII characters without spaces");
   if(parserApiSecret === websiteSecret)
     throw new Error("PARSER_API_SECRET must differ from WEBSITE_SHARED_SECRET");
+  const parserNotificationSecret = env.PARSER_NOTIFICATION_SECRET || null;
+  if(parserNotificationSecret && !/^[\x21-\x7e]{32,256}$/.test(parserNotificationSecret))
+    throw new Error("PARSER_NOTIFICATION_SECRET must contain 32 to 256 printable ASCII characters without spaces");
+  if(parserNotificationSecret && (parserNotificationSecret === websiteSecret || parserNotificationSecret === parserApiSecret))
+    throw new Error("PARSER_NOTIFICATION_SECRET must differ from the website and parser API secrets");
   const databaseHost = required(env, "PGHOST");
   const localSocket = databaseHost.startsWith("/") && !databaseHost.startsWith("//") && !databaseHost.includes("\0");
   if(!["localhost", "127.0.0.1", "::1"].includes(databaseHost) && !localSocket)
@@ -64,6 +70,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ControllerC
     port: port(env.CONTROLLER_PORT ?? "8781", "CONTROLLER_PORT"),
     parserUrl,
     parserApiSecret,
+    parserNotificationSecret,
     websiteSecret,
     database: {
       host: databaseHost, port: port(env.PGPORT ?? "5432", "PGPORT"),

@@ -146,8 +146,10 @@ validate these payloads, handle duplicate or missed notifications safely,
 and return a successful HTTP status after accepting an event.
 The parser sends a separate `PARSER_NOTIFICATION_SECRET` in
 `x-ezgreen-parser-secret` and refuses redirects. The controller endpoint and
-verification of this secret are not yet implemented; the parser and website
-must use independently generated secrets.
+verification of this secret now reject invalid identities and malformed event
+envelopes, but return 503 for valid events until processing is implemented.
+They do not yet fully validate individual message payloads. Parser, parser API,
+and website secrets must be independently generated.
 Committed events reuse the parser recovery journal ID when available; other
 notifications receive a fresh ID. The future receiver must deduplicate safely
 and cannot rely on these IDs to recover dropped notifications.

@@ -3,7 +3,7 @@ import { pipeline } from "node:stream/promises";
 import fastify, { LogController } from "fastify";
 import websocket from "@fastify/websocket";
 import type pg from "pg";
-import { authorize, validDatabaseId } from "./authorization.ts";
+import { authorize, hasTrustedSecret, validDatabaseId } from "./authorization.ts";
 import { databaseFailure } from "./errors.ts";
 import { downloadHistory, recentHistoryKinds, type RecentHistoryKind } from "./history/download.ts";
 import { readParserDiagnostics } from "./parserDiagnostics.ts";
@@ -49,13 +49,54 @@ function validUtcTimestamp(value: unknown): value is string
     parsed.toISOString() === (value.length === 20 ? value.replace("Z", ".000Z") : value);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown>
+{
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validParserNotificationEnvelope(value: unknown): boolean
+{
+  if(!isRecord(value)) return false;
+  const event = value;
+  if(typeof event.eventId !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(event.eventId) ||
+    !validUtcTimestamp(event.at)) return false;
+  const only = (keys: string[]): boolean => Object.keys(event).every((key) => keys.includes(key));
+  const text = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+  if(event.type === "status")
+  {
+    if(event.component === "database")
+      return only(["eventId", "type", "component", "state", "at"]) &&
+        (event.state === "connected" || event.state === "disconnected");
+    return event.component === "board" &&
+      only(["eventId", "type", "component", "board", "state", "path", "wasConnected", "at"]) &&
+      text(event.board) && typeof event.path === "string" && typeof event.wasConnected === "boolean" &&
+      typeof event.state === "string" && ["disconnected", "connecting", "connected", "error"].includes(event.state);
+  }
+  if(event.type === "alert")
+  {
+    return only(["eventId", "type", "source", "board", "kind", "key", "message", "at", "detail"]) &&
+      (event.source === "board" || event.source === "database" || event.source === "serial") &&
+      text(event.board) && text(event.kind) && typeof event.key === "string" && text(event.message) &&
+      (event.detail === undefined || isRecord(event.detail));
+  }
+  if(event.type !== "change" || !only(["eventId", "type", "board", "kind", "key", "item", "at"]) ||
+    !text(event.board) || !text(event.kind) || typeof event.key !== "string" || !isRecord(event.item)) return false;
+  const item = event.item;
+  if(event.kind === "connection")
+    return (item.event === "connected" || item.event === "disconnected") && typeof item.path === "string";
+  if(event.kind === "unparsed") return typeof item.reason === "string" && typeof item.path === "string";
+  return item.kind === event.kind;
+}
+
 export async function createServer(
   pool: pg.Pool, websiteSecret: string, historyPool: pg.Pool = pool,
   parserDiagnostics: { url: URL; secret: string } | null = null,
+  parserNotificationSecret: string | null = null,
 )
 {
   const app = fastify({
-    logger: { redact: ["req.headers.authorization", "req.headers.x-ezgreen-secret"] },
+    logger: { redact: ["req.headers.authorization", "req.headers.x-ezgreen-secret", "req.headers.x-ezgreen-parser-secret"] },
     logController: new LogController({ disableRequestLogging: true }),
   });
   await app.register(websocket);
@@ -64,6 +105,19 @@ export async function createServer(
     finally { await pool.end(); }
   });
   app.get("/health", async () => ({ status: "ok" }));
+  app.post("/internal/parser/events", {
+    bodyLimit: 65536,
+    onRequest: async (request, reply) => {
+      if(!parserNotificationSecret)
+        return reply.code(503).send({ error: { code: "unavailable", message: "Parser notifications are not configured" } });
+      if(!hasTrustedSecret(request, "x-ezgreen-parser-secret", parserNotificationSecret))
+        return reply.code(401).send({ error: { code: "unauthorized", message: "Parser identity is required" } });
+    },
+  }, async (request, reply) => {
+    if(!validParserNotificationEnvelope(request.body))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid parser notification" } });
+    return reply.code(503).send({ error: { code: "unavailable", message: "Parser notification processing is not implemented" } });
+  });
   app.get("/internal/me", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;

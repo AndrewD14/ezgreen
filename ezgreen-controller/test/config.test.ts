@@ -16,6 +16,7 @@ describe("controller configuration", () =>
     expect(config.database.database).toBe("ezgreen_e2e");
     expect(config.parserUrl.href).toBe("http://127.0.0.1:8782/");
     expect(config.parserApiSecret).toBeNull();
+    expect(config.parserNotificationSecret).toBeNull();
   });
 
   it.each(["0.0.0.0", "localhost", "::", "192.168.1.1"])("rejects a non-supported bind host %s", (host) =>
@@ -48,6 +49,17 @@ describe("controller configuration", () =>
     expect(configFromEnv({ ...valid, PARSER_API_SECRET: secret }).parserApiSecret).toBe(secret);
     for(const value of ["short", "x".repeat(257), `${secret} `, valid.WEBSITE_SHARED_SECRET])
       expect(() => configFromEnv({ ...valid, PARSER_API_SECRET: value })).toThrow("PARSER_API_SECRET");
+  });
+
+  it("requires the notification secret to be valid and distinct from other secrets", () =>
+  {
+    const apiSecret = "parser-api-".padEnd(32, "a");
+    const notificationSecret = "parser-notification-".padEnd(32, "n");
+    expect(configFromEnv({ ...valid, PARSER_API_SECRET: apiSecret, PARSER_NOTIFICATION_SECRET: notificationSecret })
+      .parserNotificationSecret).toBe(notificationSecret);
+    for(const value of ["short", "x".repeat(257), `${notificationSecret} `, valid.WEBSITE_SHARED_SECRET, apiSecret])
+      expect(() => configFromEnv({ ...valid, PARSER_API_SECRET: apiSecret, PARSER_NOTIFICATION_SECRET: value }))
+        .toThrow("PARSER_NOTIFICATION_SECRET");
   });
 
   it("rejects nonlocal database hosts and invalid database ports", () =>
