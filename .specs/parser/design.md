@@ -91,7 +91,9 @@ notification.
 Device-information fields are stored in documented order with numeric values
 decoded, including scaled fields. The `dl` reply requires a board type to
 distinguish plant water-level information from environmental light-sensor
-information. The unresolved `dZ` field list is retained as raw fields.
+information. Most `dZ` fields are documented, but the four heating values
+are written with slashes rather than semicolon separators; until the wire
+format is confirmed, the reply is retained as raw fields.
 The shared `ezgreen-parser/protocol` export provides the command formatter
 and reply parser without starting the parser or opening a serial port.
 Command names include the board type, and formatting validates field types,
@@ -157,8 +159,9 @@ initialization; all initialization data must ultimately share one consistent
 snapshot.
 
 The `dn`/`cfgok` handshake for window boards is not established by the command
-reference and remains an open decision; no distinct completion behavior is
-assumed here.
+reference. Firmware work for a configuration-complete response is underway;
+its command and response are not yet specified. No distinct completion
+behavior is assumed here.
 
 ### Controller notifications
 
