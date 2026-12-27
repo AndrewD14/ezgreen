@@ -52,7 +52,8 @@
 | `dw;plant#;pump#\n` | Plant: int; water-pump number: int | Plant water-pump assignment |
 | `dl;sensor#;serial#;board#;port#;empty;full\n` | Sensor: int; serial bus: int; board: int; port: int; empty calibration: scaled integer; full calibration: scaled integer | Water-level sensor information |
 | `dW;pump#;serial#;board#;relay#\n` | Water pump: int; serial bus: int; board: int; relay: int | Water-pump information |
-| `cfgok\n` | None | Reply to `dn` confirming the board is configured and ready for normal data collection |
+| `ok\n` | None | Message from controller to acknowledge valid message received |
+| `cfgok\n` | None | Message from controller to acknowledge configuration is complete |
 
 ### Plant-controller error codes
 
@@ -151,8 +152,10 @@
 | `dh;s#;t;s#;b#;p#;z#;i1;i2\n` | Sensor: int; type: char; serial bus: int; board: int; port: int; zone: int; I2C address bytes: chars | Humidity/temperature sensor information |
 | `dL;L#;s#;b#;r#;z#\n` | Light: int; serial bus: int; board: int; relay: int; zone: int | Light device information |
 | `dl;s#;s#;b#;p#;z#;i1;i2\n` | Sensor: int; serial bus: int; board: int; port: int; zone: int; I2C address bytes: chars | Luminosity sensor information |
-| `dZ;z#;leh;lem;ldh;ldm;dth;dtm;nth;ntm;dhh;dhm;nhh;nhm;llt;dco;dcf;nco;ncf;dh on/dh off/nh on/nh off;stg2tdif;stg2tdel;dhv;nhv;zCa;zTa;zMa;zLm;zstg\n` | Zone: int; light enable/disable time: hour/minute; day/night temperature time: hour/minute; day/night humidity time: hour/minute; luminosity threshold: int; day/night cooling on/off values: ints; day/night heating on/off values: ints; stage-2 temperature differential/delay: ints; day/night humidity set values: ints; cooling/heating/humidity auto flags: bool; lighting mode: int; multi-stage heating flag: bool | Zone configuration and status |
-| `cfgok\n` | None | Reply to `dn` confirming the board is configured and ready for normal data collection |
+| `dZ;z#;leh;lem;ldh;ldm;dth;dtm;nth;ntm;dhh;dhm;nhh;nhm;llt;dcn;dcf;ncn;ncf;dhn;dhf;nhn;nhf;stg2tdif;stg2tdel;dhv;nhv;zCa;zTa;zMa;zLm;zstg\n` | Zone: int; light enable/disable time: hour/minute; day/night temperature time: hour/minute; day/night humidity time: hour/minute; luminosity threshold: int; day/night cooling on/off values: ints; day/night heating on/off values: ints; stage-2 temperature differential/delay: ints; day/night humidity set values: ints; cooling/heating/humidity auto flags: bool; lighting mode: int; multi-stage heating flag: bool | Zone configuration and status |
+| `ok\n`   | None | Message from controller to acknowledge valid message received |
+| `cfgok\n` | None | Message from controller to acknowledge configuration is complete |
+| `dfcfg\n` | None | Message from controller is running a default configuration |
 
 ### Environmental-controller error codes
 
@@ -222,3 +225,4 @@
 | `U102` | None | Invalid parsed data; the original message is returned |
 | `U103` | None | Invalid date while setting time; the original message is returned |
 | `U104` | None | Invalid time while setting time; the original message is returned |
+| `ok\n` | None | Message from controller to acknowledge valid message received |
