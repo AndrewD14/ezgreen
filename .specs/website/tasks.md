@@ -112,9 +112,9 @@ to use them (WEB-015).
   close temperatures; return-to-automatic setting; alarms with create,
   edit, enable, disable, and delete; developer-only Add device
   (WEB-040–049).
-- [ ] **WT-027 History.** Chosen time range, data type, and zone, plant, or
-  device filter; values held between changes and gaps for disconnections
-  (WEB-050, WEB-051). The longest selectable range and export are WT-034.
+- [ ] **WT-027 History.** Live rolling last seven days, data type and zone,
+  plant, or device filter; held values and disconnection gaps; link to Full
+  History (WEB-050, WEB-051).
 - [ ] **WT-028 Alerts.** Global indicator and alerts page with open alerts,
   alarm details, acknowledge, clear board error, and alert history
   (WEB-060–063).
@@ -134,9 +134,10 @@ to use them (WEB-015).
 - [ ] **WT-033 Notification settings.** Per-category preferences and the
   all-off switch for the signed-in user, shared with the mobile app
   (API-030).
-- [B] **WT-034 History range limit and export.** Longest selectable range
-  and an export button if wanted (CT-037). Blocked on the "History limits"
-  decision.
+- [ ] **WT-034 Full History.** Separate page for any stored time range, with
+  the same filters, charts, and tables. Keep the opening snapshot across
+  pagination and filter changes; do not subscribe to history updates or offer
+  export. Reopening refreshes the snapshot (WEB-052, CT-037).
 - [ ] **WT-035 Temperature unit.** °F or °C choice in the user's settings
   (CT-038); one shared formatting module converts every displayed
   temperature and converts entered temperatures and differentials back to
@@ -202,7 +203,8 @@ phone and computer sizes in light and dark appearance.
   "no board" and are not sent at the next initialization), error history.
 - [ ] **WT-068** ADMIN diagnostics: connection events and unparsed lines
   from a simulated garbled line.
-- [ ] **WT-069** History: held values and disconnection gaps.
+- [ ] **WT-069** History: live rolling week, held values and disconnection gaps;
+  Full History: unrestricted dates and a stable snapshot until reopened.
 
 ## Blocked decisions
 
@@ -210,7 +212,6 @@ phone and computer sizes in light and dark appearance.
 | --- | --- |
 | Plant images | WT-025 |
 | Navigation labels, icons, and grouping | WT-015 |
-| History limits and export | WT-034 |
 | Multiple zones on the dashboard | WT-036 |
 | Alarm rules (important category, delay before alerting) | CT-051; the website shows whatever alerts it produces |
 | Removing a board's devices | CT-052; WT-031 shows whatever assignments it leaves |

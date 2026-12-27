@@ -69,7 +69,8 @@ implementation.
 | Plant history | `plant` | A plant is added, deleted, restored, or renamed. |
 | Plant detail | `plant/{id}` | Only that plant's moisture, error, sensor, or settings change, or that plant is deleted or restored. |
 | Environment | `environment` | Any zone measurement, equipment state, zone setting, window state or mode, or alarm changes, or an alarm triggers or clears. |
-| History | The shown data type, narrowed by the selected zone, plant, or device | New data arrives for what is shown, only while the selected range includes now. |
+| History | The shown data type, narrowed by the selected zone, plant, or device | New data arrives for the rolling last seven days. |
+| Full History | No history subscription | History remains a snapshot from when the page was opened; the global alert indicator still follows its usual subscription. |
 | ADMIN diagnostics | To be mapped | A board's state, latest message, or stored connection configuration changes (WEB-074), a connection event or unparsed line is stored, or the database link changes. |
 | Devices | To be mapped | A board or device is added, edited, enabled, disabled, or removed, its assignment changes, or a board connects or disconnects. |
 | Config | To be mapped | Only the shown board or device changes: its settings, enabled state, latest reading, connection state, or error history. |
@@ -172,8 +173,9 @@ the chart history.
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| WEB-050 | The history page shall show temperature, humidity, luminosity, plant moisture, window state, equipment state, and alert history for a chosen time range, as charts and tables, filterable by zone, plant, or device. | A user can look back at any stored period. |
+| WEB-050 | The History page shall show the rolling last seven days of temperature, humidity, luminosity, plant moisture, window state, equipment state, and alert history as charts and tables, filterable by data type, zone, plant, or device. It shall update live and provide access to Full History. | A new matching reading appears without reloading and the window remains the latest seven days. |
 | WEB-051 | Because values are stored only when they change (PAR-023), charts and tables shall treat each value as holding until the next stored change, and shall show periods when the board was disconnected as gaps. | A sensor steady for hours shows as a flat line, not missing data; a disconnection is not drawn as a steady value. |
+| WEB-052 | A separate Full History page shall allow a user to browse any stored period with the same data and resource filters, charts, and tables. It shall show a consistent snapshot from when the page was opened, without subscribing to history changes; reopening it obtains a new snapshot. There is no maximum selectable history range and no export for now. | A user can browse records older than a week, including later pages of results, without new or changed records appearing until the page is reopened. |
 
 ## Alarms and alerts
 
@@ -263,7 +265,6 @@ differ from these requirements in ways that must not carry over:
 | Live topic mapping | Complete the mapping from stored changes to the agreed core and per-resource topics, including history and ADMIN views. |
 | Sign-in setup | Initial ADMIN bootstrap, approved-account onboarding, Google configuration, sessions, secure outage detection, passkey recovery, and HTTPS for the local network. |
 | Alarm rules | Alarms are acceptable ranges checked by the Controller/API (WEB-047). Still needed: whether alarm alerts count as important for mobile background notifications (MOB-032), and whether a reading must stay out of range for some time before an alert opens. |
-| History limits | Longest selectable range, and whether to export history (for example CSV). |
 | Plant images | Users upload plant pictures (WEB-037). Still needed: where pictures are stored, accepted file types, maximum size, and whether to keep a smaller copy for the Plants page cards and the full-size picture for Plant detail. To be settled closer to finishing the code. |
 | Multiple zones | How the dashboard combines zones: greenhouse-wide averages, per zone, or both. |
 | Navigation | Final page labels, icons, and grouping in the navbar (WEB-016). |

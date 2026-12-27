@@ -175,9 +175,19 @@ and `to` UTC timestamps select alerts overlapping the half-open interval
 `[from, to)`; optional `plantId`, `zoneId`, and `deviceId` filters match the
 alert's recorded resources. Timestamps use ISO 8601 UTC with seconds and
 optional milliseconds. All supplied filters are combined, and clients retain
-them when requesting a subsequent page. A maximum history range remains
-undecided. These PostgreSQL-backed reads do not implement the database-outage
+them when requesting a subsequent page. No maximum history range is required.
+This current endpoint does not provide the consistent opening snapshot needed
+by Full History. These PostgreSQL-backed reads do not implement the database-outage
 emergency notice; live relay remains to be implemented.
+
+History reads must support a live rolling seven-day view and a separate Full
+History snapshot fixed at page or screen opening, consistent across data types,
+filter changes, and pagination. Backdated records committed later and later
+changes to alerts must not leak into the existing snapshot. Bound each response
+without imposing a maximum historical range; do not assume an ID or event-time
+cutoff alone provides a consistent snapshot. The snapshot mechanism and its
+resource lifecycle remain to be implemented; an unavailable or expired
+snapshot must be reported rather than silently replaced. No export is planned.
 
 `POST /internal/alerts/{id}/acknowledge` records the trusted user's
 acknowledgement without closing the alert or sending a board command. Either
@@ -272,7 +282,8 @@ timeouts remain deployment decisions.
   session mechanism, local passkey lifecycle, trusted-network enforcement,
   and reliable outage detection.
 - Subscription revocation behavior after an account or role change.
-- Route and payload contracts, API versioning, and history limits.
+- Remaining route and payload contracts, API versioning, and the Full History
+  snapshot mechanism.
 - Command confirmation, reply correlation, timeout, ordering, and safe retry
   rules.
 - Remaining event/topic mapping, relay placement, and WebSocket fallback.

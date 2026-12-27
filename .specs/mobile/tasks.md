@@ -90,9 +90,8 @@ effects as the matching website page.
 - [ ] **MT-025 Environment.** Zones, equipment, schedules, windows,
   all-windows switch, return-to-automatic setting, alarms with add, edit,
   enable, disable, and delete, and developer-only Add device (MOB-014).
-- [ ] **MT-026 History.** Filters, charts, and stacked tables for phone
-  width, with held values and gaps (MOB-015). Range limit and export are
-  MT-035.
+- [ ] **MT-026 History.** Live rolling week, filters, charts, stacked tables,
+  held values and gaps; link to Full History (MOB-015).
 - [ ] **MT-027 ADMIN diagnostics.** Board states, connection events,
   and unparsed lines (MOB-016).
 - [ ] **MT-028 Devices and Config.** Collapsible categories, Add device,
@@ -100,8 +99,9 @@ effects as the matching website page.
   reading, and error history; disabled indicator on every screen
   (MOB-017).
 - [ ] **MT-029 Users.** User and role management (MOB-017, WEB-091).
-- [B] **MT-035 History range limit and export.** Same as WT-034. Blocked on
-  the "History limits" decision.
+- [ ] **MT-035 Full History.** Separate screen for any stored period; retain
+  the opening snapshot across pagination, filters, and reconnects. No history
+  subscription or export; reopening refreshes it (MOB-018, WT-034).
 - [ ] **MT-036 Temperature unit.** Same choice and conversions as WT-035,
   using the unit saved with the account (MOB-043).
 - [B] **MT-037 Several zones on the dashboard.** Same as WT-036, laid out
@@ -172,6 +172,8 @@ with the app built for the e2e environment.
   disabled indicator on Plants, remove a board.
 - [ ] **MT-067** Connection: turning off networking shows the disconnected
   state, and data catches up after it returns.
+- [ ] **MT-068** History: live rolling week and unrestricted Full History,
+  whose snapshot remains unchanged until reopened.
 
 ## Blocked decisions
 
@@ -183,7 +185,6 @@ with the app built for the e2e environment.
 | Background delivery | MT-034 |
 | Android versions and distribution | MT-040 |
 | Navigation labels, icons, and grouping | MT-014 |
-| History limits and export | MT-035 |
 | Multiple zones on the dashboard | MT-037 |
 | Alarm rules (important category, delay before alerting) | CT-051; also which alarm alerts MT-034 may deliver in the background |
 | Removing a board's devices | CT-052 |

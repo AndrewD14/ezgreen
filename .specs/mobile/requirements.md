@@ -33,7 +33,8 @@ without copying the website layout.
 | MOB-012 | Plant history | List active and deleted plants, filter by status, open plant details, and allow authorized restoration with the website's hardware conflict rules (WEB-033–034). |
 | MOB-013 | Plant detail | Show the plant's picture, name, current moisture, target range, watering status, equipment assignments, and moisture and watering history. Authorized users can change the picture and name, adjust the moisture range, turn watering on or off, add, change, or remove the moisture sensor, clear errors, and soft delete the plant, with the same effects as on the website (WEB-035–038). Deleted plants show history and eligible restore instead of active controls. Actions follow the Plant detail user actions below. |
 | MOB-014 | Environment | Show zone conditions, equipment states, window states and modes, and alarms. Provide authorized controls and configuration, including separate automatic sunrise/sunset or manual schedules for temperature, humidity, and lighting, window controls, alarm management, and returning windows to automatic at the day/night change, with the same effects as on the website (WEB-040–049). Developers also see Add device. Actions follow the Environment user actions below. |
-| MOB-015 | History | Provide the website's date and resource filters, charts, and tables. Carry measurements forward between recorded changes and show board disconnections as gaps (WEB-050–051). |
+| MOB-015 | History | Show the live rolling last seven days with data type and resource filters, charts, and mobile-friendly tables. Carry measurements forward between recorded changes and show board disconnections as gaps. Provide access to Full History (WEB-050–051). |
+| MOB-018 | Full History | Provide a separate screen for any stored period with the website's filters, charts, and tables. Keep a snapshot from when the screen was opened without subscribing to history updates; reopening refreshes it. Do not offer export (WEB-052). |
 | MOB-016 | ADMIN diagnostics | Give ADMIN users board connection status, recent connection events, and unparsed lines (WEB-070–071). |
 | MOB-017 | Devices and Config | Developers only. Provide the website's Devices list of boards and devices in collapsible categories and the Config screen for adding, viewing, editing, testing, calibrating, enabling, disabling, and removing them, with last reading and error history (WEB-072–074, WEB-080–089). Show the disabled indicator on readings everywhere in the app (WEB-089). Actions follow the Devices and Config user actions below. User and permission management follows WEB-091. |
 
@@ -175,6 +176,8 @@ Battery cost below is relative and must be confirmed by testing on a real phone.
   screen, Add opens the Add plant screen, and Remove asks for confirmation;
   canceling changes nothing, and confirming removes the plant with the same
   effect as on the website (MOB-011).
+- Verify that History updates its rolling week live, while Full History can
+  browse any stored period and retains its opening snapshot until reopened.
 - Verify each Plant detail action has the same result as on the website,
   including taking a picture with the camera and picking one from the phone,
   and that controls are absent on a deleted plant (MOB-013).

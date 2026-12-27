@@ -67,7 +67,11 @@ Screen behavior mirrors authorized website features:
     disabled, and deleted here, with delete confirmed first. Return-to-automatic
     at the day/night change is a single switch. Add device is shown only to developers and opens the
   Config screen in add mode (MOB-014).
-- History: mobile-friendly filters, chart, and record layouts.
+- History: live rolling last seven days with mobile-friendly filters, chart,
+  and record layouts; opens Full History.
+- Full History: any stored period, with the same displays and an opening
+  snapshot preserved across pagination and filter changes. No history
+  subscription or export; the global alert indicator remains live.
 - Alerts: open alerts and history; acknowledge and clear actions when
   authorized.
 - Devices (ADMIN only): boards and each device type as collapsible
@@ -122,8 +126,10 @@ item cannot be identified.
 Choose heartbeat behavior and interval from Android device measurements.
 
 On screen-off/background, release the foreground socket and page subscriptions.
-On return or reconnect, restore subscriptions and fetch visible data and
-alerts. Show stale values and lost connectivity explicitly. This lifecycle
+On return or reconnect, restore subscriptions and fetch visible live data and
+alerts. Full History keeps its existing snapshot rather than silently
+refreshing; reopening the screen starts a new snapshot. Show stale values and
+lost connectivity explicitly. This lifecycle
 keeps live refresh out of a permanent background service.
 
 ## Alerts and notification preferences

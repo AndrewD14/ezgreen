@@ -84,8 +84,11 @@ The pages are separate feature areas rather than one combined plants page:
   independent manual/automatic temperature, humidity, and lighting schedules,
   alarm management, and, for ADMIN users only, an Add device button that opens
   the Config page for adding a device.
-- **History:** type/resource/time filters, charts, and tables with held values
-  between changes and gaps during disconnects.
+- **History:** live rolling last seven days, type/resource filters, and charts
+  and tables with held values and gaps during disconnects. Links to Full History.
+- **Full History:** any stored time range with the same filters and displays,
+  kept as a snapshot from opening the page; no history subscription or export.
+  The global alert indicator remains live.
 - **Alerts:** open alerts and history, acknowledgement, and board-error
   clearing.
 - **Devices (ADMIN only):** boards and devices in collapsible categories,
@@ -263,7 +266,6 @@ requirements.
 - Regular-user page/action permissions.
 - Alert categories, alarm alert importance, and whether website alerts notify
   outside the app.
-- Longest history range and export behavior.
 - Plant image upload/storage (including a smaller copy for cards), and
   dashboard treatment of multiple zones.
 - Final navigation labels, icons, and grouping.

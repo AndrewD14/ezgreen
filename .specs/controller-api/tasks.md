@@ -110,9 +110,8 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
 - [ ] **CT-032 Environment.** Zones, equipment states, settings,
   schedules with the times in effect, windows, and alarms (WEB-040–049).
 - [ ] **CT-033 History.** Readings, equipment and window states, and alert
-  history for a time range and resource, holding values between changes
-  and marking disconnections as gaps (WEB-050–051). The longest allowed
-  range and export are CT-037.
+  history for the live rolling week and selected resource, holding values
+  between changes and marking disconnections as gaps (WEB-050–051).
 - [ ] **CT-034 Alerts.** Open alerts and alert history (WEB-060–063).
   Progress: ADMIN and USER can page through open alerts and all alert history,
   including closure and acknowledgement details, with time-range and resource
@@ -122,9 +121,10 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
 - [ ] **CT-036 Devices and Config.** Boards and devices grouped by type
   with board, port, and assignment; one board or device with its last
   reading and error history (WEB-084–088).
-- [B] **CT-037 History range limit and export.** The longest range a
-  history request may ask for, and export (for example CSV) if wanted.
-  Blocked on the "History limits" decision.
+- [ ] **CT-037 Full History snapshot.** Support any stored period with bounded
+  responses and a consistent opening snapshot across history types, pagination,
+  and filter changes. Do not silently include later commits or replace an
+  expired snapshot. No export (API-036, WEB-052).
 - [x] **CT-038 Temperature unit setting.** Store, read, and change each
   user's own °F or °C display choice; every temperature in requests and
   responses stays in °F (API-034).
@@ -251,7 +251,6 @@ End-to-end tests through the website and app are in the
 | Plant images (storage, file types, size, card copy) | CT-041 |
 | Alert list and categories | CT-060 |
 | Background delivery for mobile | CT-061 |
-| History limits and export | CT-037 |
 | Multiple zones on the dashboard | CT-039 |
 | Alarm rules (important category, delay before alerting) | CT-051 |
 | Removing a board's devices | CT-052 |
