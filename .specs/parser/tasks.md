@@ -195,6 +195,8 @@ then the [website tasks](../website/tasks.md) and
   `cfgok` before collecting data and reporting success. On failure, keep
   the board uninitialized, send an alert, and retry (PAR-022, PAR-030,
   API-033).
+  One-stage heaters additionally need firmware confirmation of the unused
+  stage-2 `aT` fields before their initialization commands can be generated.
 - [B] **PT-054 Window board initialization.** How a window board signals
   that configuration is complete. Blocked on the window-board `dn`/`cfgok`
   decision.
@@ -202,6 +204,9 @@ then the [website tasks](../website/tasks.md) and
   near 02:00, plus `Tt`, `Ht`, and `sL` with today's sun times for each zone
   schedule set to automatic. Manual schedules are never overwritten. If
   today's times are missing, follow the fallback in PAR-031.
+  Progress: a tested schedule planner selects manual and automatic times and
+  reports missing or fallback sun times. Database loading, board initialization,
+  daily triggering, and command delivery are not yet connected.
 - [x] **PT-056 Sun times.** Review the existing `sunTimes.ts` against
   PAR-028: keep a rolling 30 days from today, fetch only missing days, and
   retry failed days. Internet loss must not affect anything else.
@@ -269,6 +274,8 @@ before the parser is considered done:
 - [ ] **PT-093** Daily schedule logic: automatic schedules get today's sun
   times, manual schedules keep their times, and the missing-sun-times
   fallback works.
+  Progress: selection and fallback are unit-tested; the database and daily
+  delivery path remain outstanding.
 - [x] **PT-094** Notification rules: change only after commit, alert after
   failure, dropped on timeout without blocking.
 
@@ -302,4 +309,5 @@ End-to-end tests that cover the whole system are in the
 | Window board `dn`/`cfgok` exchange (parser open decision) | PT-054 |
 | Test-request reply matching and timeout (parser open decision "Reply correlation") | PT-072 |
 | `dZ` field list (Controller/API open decision "Protocol verification") | PT-032 |
+| Unused stage-2 `aT` fields for one-stage heaters | PT-053 for those heaters |
 | Database retention policy | PT-021 |

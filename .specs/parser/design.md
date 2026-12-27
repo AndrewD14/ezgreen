@@ -51,6 +51,15 @@ commands. It runs independently of the website and Controller/API.
    schedule times near 02:00 local time. It does not replace manually selected
    schedule times.
 
+The schedule planner produces protocol commands without sending them. On
+initialization it selects each manual schedule's stored times or today's
+sunrise/sunset for automatic schedules; if today's sun times are unavailable,
+it selects the most recent usable earlier day and reports the fallback. Daily
+updates skip manual schedules and report missing current-day sun times instead
+of falling back. Its caller must load sun times for the configured location,
+report its notices, and deliver commands only to appropriately initialized
+boards. These integrations are not implemented yet.
+
 ## Data and command flows
 
 ### Board input
