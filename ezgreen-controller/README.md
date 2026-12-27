@@ -83,9 +83,11 @@ snapshot.
 `GET /internal/admin/diagnostics/connections` and
 `GET /internal/admin/diagnostics/unparsed` and
 `GET /internal/admin/diagnostics/errors` require ADMIN and return
-`{ "items": [...] }` with at most 50 recent records, newest timestamp first
-and newest ID first for ties. An optional `board` query parameter exactly
-matches the board name recorded with the event. Connection records include
+`{ "items": [...], "nextBefore": ... }` with at most 50 records, newest
+timestamp first and newest ID first for ties. Pass `nextBefore` as `before`
+for the next page, keeping the same `board` filter; null means no next page.
+The cursor must still exist and match the filter. An optional `board` query
+parameter exactly matches the board name recorded with the event. Connection records include
 the serial path, event, and time; unparsed records include the serial path,
 display line, the stored `raw_line` bytes as `rawLineBase64`, reason, gap,
 chunk size, and receipt time. The parser currently encodes its decoded line

@@ -196,17 +196,14 @@ export async function createServer(
     }
   });
   const diagnostics = [
-    { path: "connections", sql: `SELECT id, device AS board, path, event, at
-      FROM connection_events WHERE ($1::text IS NULL OR device = $1)
-      ORDER BY at DESC, id DESC LIMIT 50` },
-    { path: "unparsed", sql: `SELECT id, device AS board, path, line, replace(encode(raw_line, 'base64'), chr(10), '') AS "rawLineBase64",
-      reason, gap_ms AS "gapMs", chunk_bytes AS "chunkBytes", received_at AS "receivedAt"
-      FROM unparsed_messages WHERE ($1::text IS NULL OR device = $1)
-      ORDER BY received_at DESC, id DESC LIMIT 50` },
-    { path: "errors", sql: `SELECT id, device AS board, scope, code, description, plant, pump,
-      target_type AS "targetType", target, detail, received_at AS "receivedAt", cleared_at AS "clearedAt"
-      FROM device_errors WHERE ($1::text IS NULL OR device = $1)
-      ORDER BY received_at DESC, id DESC LIMIT 50` },
+    { path: "connections", table: "connection_events", time: "at",
+      columns: "id, device AS board, path, event, at" },
+    { path: "unparsed", table: "unparsed_messages", time: "received_at",
+      columns: `id, device AS board, path, line, replace(encode(raw_line, 'base64'), chr(10), '') AS "rawLineBase64",
+        reason, gap_ms AS "gapMs", chunk_bytes AS "chunkBytes", received_at AS "receivedAt"` },
+    { path: "errors", table: "device_errors", time: "received_at",
+      columns: `id, device AS board, scope, code, description, plant, pump,
+        target_type AS "targetType", target, detail, received_at AS "receivedAt", cleared_at AS "clearedAt"` },
   ] as const;
   for(const diagnostic of diagnostics)
   {
@@ -215,13 +212,32 @@ export async function createServer(
       if(userId === null) return reply;
       const query = request.query;
       if(!query || typeof query !== "object" || Array.isArray(query) ||
-        Object.keys(query).some((key) => key !== "board") ||
-        (query.board !== undefined && (typeof query.board !== "string" || !query.board.trim() || query.board.includes("\0"))))
+        Object.keys(query).some((key) => key !== "board" && key !== "before") ||
+        (query.board !== undefined && (typeof query.board !== "string" || !query.board.trim() || query.board.includes("\0"))) ||
+        (query.before !== undefined && !validDatabaseId(query.before)))
         return reply.code(400).send({ error: { code: "validation", message: "Invalid diagnostics filter" } });
       try
       {
-        const { rows } = await pool.query(diagnostic.sql, [query.board ?? null]);
-        return { items: rows };
+        const { rows } = await pool.query<{ id: string | null; validCursor: boolean } & Record<string, unknown>>(`
+          WITH cursor_row AS (
+            SELECT ${diagnostic.time}, id FROM ${diagnostic.table}
+            WHERE id = $2::bigint AND ($1::text IS NULL OR device = $1)
+          ), validation AS (
+            SELECT $2::bigint IS NULL OR EXISTS (SELECT 1 FROM cursor_row) AS valid
+          )
+          SELECT page.*, validation.valid AS "validCursor"
+          FROM validation LEFT JOIN LATERAL (
+            SELECT ${diagnostic.columns} FROM ${diagnostic.table}
+            WHERE ($1::text IS NULL OR device = $1)
+              AND ($2::bigint IS NULL OR (${diagnostic.time}, id) < (SELECT ${diagnostic.time}, id FROM cursor_row))
+            ORDER BY ${diagnostic.time} DESC, id DESC LIMIT 51
+          ) page ON true
+        `, [query.board ?? null, query.before ?? null]);
+        if(rows[0]?.validCursor !== true)
+          return reply.code(400).send({ error: { code: "validation", message: "Invalid diagnostics cursor" } });
+        const items = rows.filter((row) => row.id !== null).slice(0, 50).map(({ validCursor: _validCursor, ...item }) => item);
+        const last = items.at(-1);
+        return { items, nextBefore: rows.length > 50 && last ? last.id : null };
       }
       catch(error)
       {

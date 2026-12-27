@@ -221,11 +221,13 @@ plant-list and plant-detail refresh signals.
 ## ADMIN diagnostics
 
 `GET /internal/admin/diagnostics/connections`, `/unparsed`, and `/errors` require ADMIN
-and return up to 50 records ordered by event time descending, then ID
+and return pages of up to 50 records ordered by event time descending, then ID
 descending. An optional exact `board` filter matches the recorded board name,
 not a historical board ID. Connection events include serial paths; unparsed
 lines include display text and stored line bytes as base64 alongside their
-reason, gap, chunk size, and receipt time. Stored bytes are UTF-8 of the
+reason, gap, chunk size, and receipt time. A `nextBefore` ID locates the next
+page using the cursor record's full database timestamp; it must exist and
+match the optional board filter. Stored bytes are UTF-8 of the
 parser's decoded line, not necessarily original serial bytes.
 Error records contain stored clear timestamps, but null does not confirm an
 error is still active; clearing is not implemented. This recent view does not

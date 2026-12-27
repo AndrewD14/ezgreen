@@ -145,6 +145,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         expect((await app.inject({ method: "GET", url, headers: userHeaders })).statusCode).toBe(403);
         expect((await app.inject({ method: "GET", url: `${url}?board=a&board=b`, headers: adminHeaders })).statusCode).toBe(400);
         expect((await app.inject({ method: "GET", url: `${url}?unknown=x`, headers: adminHeaders })).statusCode).toBe(400);
+        expect((await app.inject({ method: "GET", url: `${url}?before=0`, headers: adminHeaders })).statusCode).toBe(400);
+        expect((await app.inject({ method: "GET", url: `${url}?before=9223372036854775807`, headers: adminHeaders })).statusCode).toBe(400);
       }
       const connections = await app.inject({
         method: "GET", url: "/internal/admin/diagnostics/connections?board=diagnostic-board", headers: adminHeaders,
@@ -153,6 +155,12 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(connections.json().items[0]).toEqual(expect.objectContaining({
         board: "diagnostic-board", path: "serial-path", event: "connected", at: "2020-01-01T00:55:00.000Z",
       }));
+      const connectionPage = await app.inject({ method: "GET", headers: adminHeaders,
+        url: `/internal/admin/diagnostics/connections?board=diagnostic-board&before=${connections.json().nextBefore}` });
+      expect(connectionPage.json().items).toHaveLength(5);
+      expect(connectionPage.json().nextBefore).toBeNull();
+      expect((await app.inject({ method: "GET", headers: adminHeaders,
+        url: `/internal/admin/diagnostics/connections?board=other-board&before=${connections.json().nextBefore}` })).statusCode).toBe(400);
       const allConnections = await app.inject({
         method: "GET", url: "/internal/admin/diagnostics/connections", headers: adminHeaders,
       });
@@ -164,6 +172,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         board: "diagnostic-board", path: "serial-path", line: "bad", rawLineBase64: "YgBhZA==",
         reason: "invalid", gapMs: 2, chunkBytes: 4, receivedAt: "2020-01-02T00:00:00.000Z",
       })]);
+      expect((await app.inject({ method: "GET", headers: adminHeaders,
+        url: `/internal/admin/diagnostics/unparsed?before=${unparsed.json().items[0].id}` })).json())
+        .toEqual({ items: [], nextBefore: null });
       expect((await app.inject({
         method: "GET", url: "/internal/admin/diagnostics/unparsed?board=other-board", headers: adminHeaders,
       })).json().items).toEqual([]);
@@ -181,6 +192,18 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(allErrors.json().items[0]).toEqual(expect.objectContaining({
         board: "other-board", targetType: "fan", target: 3, detail: "detail", clearedAt: "2020-01-04T00:00:00.000Z",
       }));
+      await pool.query(`INSERT INTO device_errors (device, scope, code, description, received_at)
+        SELECT 'tie-board', 'board', 'U100', 'timeout',
+          '2020-01-01T00:00:00Z'::timestamptz + n * interval '1 microsecond'
+        FROM generate_series(1, 55) n`);
+      const expectedOrder = (await pool.query("SELECT id FROM device_errors WHERE device = 'tie-board' ORDER BY received_at DESC, id DESC")).rows
+        .map((row) => row.id);
+      const firstErrors = (await app.inject({ method: "GET", headers: adminHeaders,
+        url: "/internal/admin/diagnostics/errors?board=tie-board" })).json();
+      const secondErrors = (await app.inject({ method: "GET", headers: adminHeaders,
+        url: `/internal/admin/diagnostics/errors?board=tie-board&before=${firstErrors.nextBefore}` })).json();
+      expect([...firstErrors.items, ...secondErrors.items].map((row: { id: string }) => row.id)).toEqual(expectedOrder);
+      expect(secondErrors.nextBefore).toBeNull();
       await pool.query("UPDATE user_roles SET deleted_at = now() WHERE user_id = $1", [id("developer")]);
       expect((await app.inject({
         method: "GET", url: "/internal/admin/diagnostics/connections", headers: adminHeaders,
@@ -420,10 +443,10 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         kind: "error", key: "error:P007", message: detail.description, detail, at };
       expect((await send({ ...event, detail: { ...detail, target: "fan" } })).statusCode).toBe(400);
       expect((await send({ ...event, at: "2026-01-04T00:00:00.000Z" })).statusCode).toBe(409);
-      expect((await pool.query("SELECT count(*)::integer AS count FROM parser_notification_receipts")).rows[0].count).toBe(0);
+      expect((await pool.query("SELECT count(*)::integer AS count FROM parser_notification_receipts WHERE payload->>'board' = 'alert-board'")).rows[0].count).toBe(0);
       expect((await send(event)).statusCode).toBe(200);
       await vi.waitFor(() => expect(messages).toHaveLength(3));
-      const alerts = await pool.query("SELECT id, board_id, message FROM alerts WHERE parser_error_source IS NOT NULL");
+      const alerts = await pool.query("SELECT id, board_id, message FROM alerts WHERE parser_error_source->>'board' = 'alert-board'");
       expect(alerts.rows).toEqual([{ id: expect.any(String), board_id: board, message: "alert-board: Sensor disconnected" }]);
       expect(messages).toEqual(expect.arrayContaining([
         { type: "refresh", topic: "alert", resourceId: alerts.rows[0].id },
@@ -448,18 +471,18 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const results = await Promise.all([send(repeat), send(other), send({ ...other, eventId: randomUUID() })]);
       expect(results.map((result) => result.statusCode)).toEqual([200, 200, 200]);
       await vi.waitFor(() => expect(messages).toHaveLength(6));
-      expect((await pool.query("SELECT count(*)::integer AS count FROM alerts WHERE parser_error_source IS NOT NULL")).rows[0].count).toBe(2);
+      expect((await pool.query("SELECT count(*)::integer AS count FROM alerts WHERE parser_error_source->>'board' = 'alert-board'")).rows[0].count).toBe(2);
       expect((await pool.query("SELECT count(*)::integer AS count FROM device_errors WHERE device = 'alert-board'")).rows[0].count).toBe(3);
-      expect((await pool.query("SELECT count(*)::integer AS count FROM parser_notification_receipts")).rows[0].count).toBe(4);
+      expect((await pool.query("SELECT count(*)::integer AS count FROM parser_notification_receipts WHERE payload->>'board' = 'alert-board'")).rows[0].count).toBe(4);
       await pool.query("UPDATE alerts SET closed_at = '2026-01-03T00:01:00Z' WHERE id = $1", [alerts.rows[0].id]);
       expect((await send({ ...event, eventId: randomUUID() })).statusCode).toBe(200);
-      expect((await pool.query("SELECT count(*)::integer AS count FROM alerts WHERE parser_error_source IS NOT NULL AND closed_at IS NULL")).rows[0].count).toBe(1);
+      expect((await pool.query("SELECT count(*)::integer AS count FROM alerts WHERE parser_error_source->>'board' = 'alert-board' AND closed_at IS NULL")).rows[0].count).toBe(1);
       const newAt = "2026-01-03T00:02:00.000Z";
       await pool.query(`INSERT INTO device_errors (device, scope, code, description, plant, received_at)
         VALUES ('alert-board', 'plant', 'P007', 'Sensor disconnected', 1, $1)`, [newAt]);
       expect((await send({ ...event, eventId: randomUUID(), at: newAt })).statusCode).toBe(200);
       await vi.waitFor(() => expect(messages).toHaveLength(9));
-      expect((await pool.query("SELECT count(*)::integer AS count FROM alerts WHERE parser_error_source IS NOT NULL AND closed_at IS NULL")).rows[0].count).toBe(2);
+      expect((await pool.query("SELECT count(*)::integer AS count FROM alerts WHERE parser_error_source->>'board' = 'alert-board' AND closed_at IS NULL")).rows[0].count).toBe(2);
       await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
         VALUES ('alert-environment', 'environment', 'alert-environment-port', 1000000)`);
       await pool.query(`INSERT INTO device_errors (device, scope, code, description, target_type, target, received_at)
