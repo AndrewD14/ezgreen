@@ -72,7 +72,9 @@ simulator connections in production or when the environment is unspecified.
 Build and run the simulator with `npm run build` and `npm run simulator`.
 Set `SIMULATOR_ENABLED=1` and `NODE_ENV=development` or `test` first.
 The default control API is `http://127.0.0.1:17600`. `GET /boards` lists
-boards; `POST /boards/{name}/action` accepts JSON actions:
+boards; `GET /boards/{name}/commands` returns up to the last 1,024 commands,
+their connection numbers, and a count of older dropped entries.
+`POST /boards/{name}/action` accepts JSON actions:
 `{"action":"send","line":"P007;1"}`, `{"action":"disconnect"}`,
 `{"action":"silent","enabled":true}`, and
 `{"action":"skipCfgok","enabled":true}`. Board names in URLs must be

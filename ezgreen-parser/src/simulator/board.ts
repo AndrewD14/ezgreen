@@ -10,6 +10,12 @@ export interface SimulatedBoardConfig
   port: number;
 }
 
+export interface RecordedCommand
+{
+  connection: number;
+  line: string;
+}
+
 export class SimulatorStateError extends Error {}
 
 interface SimulatedPlant
@@ -61,6 +67,9 @@ function stringArg(command: ParsedCommand, index: number): string
 export class SimulatedBoard
 {
   private readonly server: Server;
+  private readonly commands: RecordedCommand[] = [];
+  private connections = 0;
+  private droppedCommands = 0;
   private socket: Socket | null = null;
   private reader: Interface | null = null;
   private timer: NodeJS.Timeout | null = null;
@@ -123,6 +132,11 @@ export class SimulatedBoard
   setSilent(value: boolean): void { this.silent = value; }
   setSkipCfgok(value: boolean): void { this.skipCfgok = value; }
 
+  commandHistory(): { commands: RecordedCommand[]; dropped: number }
+  {
+    return { commands: this.commands.map((command) => ({ ...command })), dropped: this.droppedCommands };
+  }
+
   disconnect(): void
   {
     if(!this.socket || this.socket.destroyed) throw new SimulatorStateError("Board is not connected");
@@ -145,6 +159,7 @@ export class SimulatedBoard
       return;
     }
     this.socket = socket;
+    this.connections++;
     this.configured = false;
     this.plants.clear();
     this.waterSensors.clear();
@@ -174,6 +189,12 @@ export class SimulatedBoard
 
   private handleLine(line: string): void
   {
+    if(this.commands.length === 1024)
+    {
+      this.commands.shift();
+      this.droppedCommands++;
+    }
+    this.commands.push({ connection: this.connections, line });
     const command = parseCommand(this.config.type, line);
 
     if(!command)

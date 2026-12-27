@@ -49,6 +49,21 @@ describe("board simulator", () =>
       second.socket.write("ap;1;1;1;1;1.2;3.1;40;70\ndn\n");
       await vi.waitFor(() => expect(second.lines.some((line) => line.startsWith("pm;1;"))).toBe(true));
       expect(second.lines).not.toContain("cfgok");
+      const historyUrl = `http://127.0.0.1:${simulator.port}/boards/plant/commands`;
+      const history = await (await fetch(historyUrl)).json();
+      expect(history).toEqual({ commands: [
+        { connection: 1, line: "ap;1;1;1;1;1.2;3.1;40;70" }, { connection: 1, line: "dn" },
+        { connection: 2, line: "ap;1;1;1;1;1.2;3.1;40;70" }, { connection: 2, line: "dn" },
+      ], dropped: 0 });
+      expect((await fetch(`http://127.0.0.1:${simulator.port}/boards/missing/commands`)).status).toBe(404);
+      second.socket.write("sp;1\n".repeat(1024));
+      await vi.waitFor(async () => {
+        const capped = await (await fetch(historyUrl)).json();
+        expect(capped.dropped).toBe(4);
+        expect(capped.commands).toHaveLength(1024);
+        expect(capped.commands.every((command: { connection: number; line: string }) =>
+          command.connection === 2 && command.line === "sp;1")).toBe(true);
+      });
     }
     finally
     {
