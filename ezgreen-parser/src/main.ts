@@ -7,6 +7,7 @@ import { PgSink } from "./sinks/pgSink.js";
 import type { ReadingSink } from "./sinks/sink.js";
 import { WsSink } from "./sinks/wsSink.js";
 import { SunTimesUpdater, sunTimesSettingsFromEnv } from "./sun/sunTimes.js";
+import { simulatorEnabledFromEnv } from "./serial/simulatorTransport.js";
 
 const DEFAULT_WS_PORT = 8765;
 
@@ -67,7 +68,7 @@ async function main(): Promise<void>
   loadEnv();
 
   const discoveryIntervalMs = Number(process.env.DISCOVERY_INTERVAL_MS) || undefined;
-  const collector = new Collector({ discoveryIntervalMs });
+  const collector = new Collector({ discoveryIntervalMs, simulatorEnabled: simulatorEnabledFromEnv() });
 
   // Order matters: the row must be in Postgres before the WS invalidate tells the site to re-read.
   const sinks: ReadingSink[] = [];

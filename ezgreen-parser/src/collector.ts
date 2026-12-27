@@ -41,6 +41,7 @@ export interface CollectorEvents
 export interface CollectorOptions
 {
   configs?: SerialDeviceConfig[];
+  simulatorEnabled?: boolean;
   /** How often to re-scan ports and (re)open configured devices. */
   discoveryIntervalMs?: number;
 }
@@ -60,6 +61,7 @@ export class Collector extends EventEmitter<CollectorEvents>
 {
   private readonly configs: SerialDeviceConfig[];
   private readonly discoveryIntervalMs: number;
+  private readonly simulatorEnabled: boolean;
   private readonly devices = new Map<string, SerialDevice>();
   private readonly latestByDevice = new Map<string, Map<string, ReadingRecord>>();
   private readonly everConnected = new Set<string>();
@@ -74,6 +76,7 @@ export class Collector extends EventEmitter<CollectorEvents>
 
     this.configs = options.configs ?? deviceConfigs;
     this.discoveryIntervalMs = options.discoveryIntervalMs ?? 5000;
+    this.simulatorEnabled = options.simulatorEnabled ?? false;
     this.setMaxListeners(0);
   }
 
@@ -158,13 +161,30 @@ export class Collector extends EventEmitter<CollectorEvents>
   {
     if(!this.running) return;
 
-    const ports = await listPorts();
+    let ports: PortInfo[] | null = [];
+
+    if(this.configs.some((config) => !config.port.startsWith("sim://")))
+    {
+      try
+      {
+        ports = await listPorts();
+      }
+      catch(error)
+      {
+        ports = null;
+        this.emit("deviceError", {
+          device: "serial-discovery", path: "",
+          error: error instanceof Error ? error : new Error(String(error)),
+        });
+      }
+    }
 
     for(const config of this.configs)
     {
       if(!this.running) return;
 
       const existing = this.devices.get(config.name);
+      if(!config.port.startsWith("sim://") && !ports) continue;
       const resolvedPath = resolvePath(config, ports);
 
       if(!resolvedPath)
@@ -200,7 +220,7 @@ export class Collector extends EventEmitter<CollectorEvents>
 
   private async openDevice(config: SerialDeviceConfig): Promise<void>
   {
-    const device = new SerialDevice(config);
+    const device = new SerialDevice(config, this.simulatorEnabled);
 
     this.devices.set(config.name, device);
 
@@ -311,8 +331,10 @@ export class Collector extends EventEmitter<CollectorEvents>
   }
 }
 
-function resolvePath(config: SerialDeviceConfig, ports: PortInfo[]): string | null
+function resolvePath(config: SerialDeviceConfig, ports: PortInfo[] | null): string | null
 {
+  if(config.port.startsWith("sim://")) return config.port;
+  if(!ports) return null;
   if(config.serialNumber)
   {
     const bySerial = ports.find((p) => p.serialNumber === config.serialNumber);

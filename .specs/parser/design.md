@@ -81,6 +81,9 @@ The shared `ezgreen-parser/protocol` export provides the command formatter
 and reply parser without starting the parser or opening a serial port.
 Command names include the board type, and formatting validates field types,
 documented ranges, and the calendar date before appending the newline.
+`sim://` transports connect only to loopback TCP addresses and require
+`SIMULATOR_ENABLED=1` plus `NODE_ENV=development` or `test`; production
+and unspecified environments refuse simulator connections.
 
 ### Board initialization
 

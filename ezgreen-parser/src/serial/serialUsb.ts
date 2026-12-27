@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
+import type { Duplex } from "node:stream";
 import { ReadlineParser, SerialPort } from "serialport";
 import { CommandSequencer } from "./commandSequencer.js";
+import { SimulatorTransport } from "./simulatorTransport.js";
 import type { BoardType } from "./boardType.js";
 export type { BoardType } from "./boardType.js";
 
@@ -42,6 +44,14 @@ export interface ChunkInfo
   bytes: number;
 }
 
+interface BoardTransport extends Duplex
+{
+  readonly isOpen: boolean;
+  open(callback: (error?: Error | null) => void): void;
+  close(callback: (error?: Error | null) => void): void;
+  drain(callback: (error?: Error | null) => void): void;
+}
+
 export function listPorts(): Promise<PortInfo[]>
 {
   return SerialPort.list();
@@ -53,7 +63,7 @@ export class SerialDevice extends EventEmitter<SerialDeviceEvents>
   readonly path: string;
   readonly baudRate: number;
   private readonly delimiter: string;
-  private port: SerialPort | null = null;
+  private port: BoardTransport | null = null;
   private parser: ReadlineParser | null = null;
   private opening: Promise<void> | null = null;
   private readonly commands = new CommandSequencer();
@@ -61,7 +71,7 @@ export class SerialDevice extends EventEmitter<SerialDeviceEvents>
   private lastChunkAt = 0;
   private _lastChunk: ChunkInfo = { gapMs: 0, bytes: 0 };
 
-  constructor(config: SerialDeviceConfig)
+  constructor(config: SerialDeviceConfig, private readonly simulatorEnabled = false)
   {
     super();
     this.name = config.name;
@@ -95,9 +105,20 @@ export class SerialDevice extends EventEmitter<SerialDeviceEvents>
     this.setStatus("connecting");
 
     this.opening = new Promise<void>((resolve, reject) => {
-      const port = new SerialPort(
-        { path: this.path, baudRate: this.baudRate, autoOpen: false },
-      );
+      let port: BoardTransport;
+
+      try
+      {
+        port = this.path.startsWith("sim://")
+          ? new SimulatorTransport(this.path, this.simulatorEnabled)
+          : new SerialPort({ path: this.path, baudRate: this.baudRate, autoOpen: false });
+      }
+      catch(error)
+      {
+        this.setStatus("error");
+        reject(error);
+        return;
+      }
 
       port.on("error", (err: Error) => {
         this.setStatus("error");

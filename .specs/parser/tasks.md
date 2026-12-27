@@ -146,7 +146,7 @@ then the [website tasks](../website/tasks.md) and
 
 ## 4. Board simulator
 
-- [ ] **PT-040 Serial transport switch.** Put the serial port behind a
+- [x] **PT-040 Serial transport switch.** Put the serial port behind a
   transport interface. A board whose port path starts with `sim://` uses a
   local TCP connection to the simulator instead of a real port. This is
   only allowed when the simulator switch is on (PT-003), never in

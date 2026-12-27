@@ -67,6 +67,9 @@ Alternatively, copy `.env.e2e.example` to `.env.e2e`, edit it locally, and run
 `node --env-file=.env.e2e scripts/reset-e2e-db.mjs`. The normal `.env` is not
 overwritten. The seeded simulator addresses are documented in
 `sql/e2e-seed.sql`; the simulator itself remains to be implemented.
+The parser accepts `sim://127.0.0.1:PORT` (or loopback IPv6) only with
+`SIMULATOR_ENABLED=1` and `NODE_ENV=development` or `test`; it refuses
+simulator connections in production or when the environment is unspecified.
 
 Database integration tests are opt-in: set `RUN_DATABASE_INTEGRATION=1` and
 run `npm test`. They create uniquely named `_e2e` databases and drop only those
