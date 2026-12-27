@@ -137,8 +137,9 @@ do not carry authoritative readings; clients re-fetch via normal routes.
 
 The internal endpoint is `POST /internal/parser/events`, on the loopback
 Controller/API listener (default parser URL `http://127.0.0.1:8781/internal/parser/events`).
-Events use the parser contract in [parser design](../parser/design.md):
-`change` carries `board`, `kind`, `key`, `item`, and `at`; `alert` carries
+Events use the parser contract in [parser design](../parser/design.md), with
+an `eventId` UUID on each notification: `change` carries `board`, `kind`,
+`key`, `item`, and `at`; `alert` carries
 `source`, `board`, `kind`, `key`, `message`, `at`, and optional board-error
 `detail`; `status` carries a board or database state. The endpoint must
 validate these payloads, handle duplicate or missed notifications safely,
@@ -147,6 +148,9 @@ The parser sends a separate `PARSER_NOTIFICATION_SECRET` in
 `x-ezgreen-parser-secret` and refuses redirects. The controller endpoint and
 verification of this secret are not yet implemented; the parser and website
 must use independently generated secrets.
+Committed events reuse the parser recovery journal ID when available; other
+notifications receive a fresh ID. The future receiver must deduplicate safely
+and cannot rely on these IDs to recover dropped notifications.
 
 The core topic names are `dashboard`, `plant`, `environment`, and `alert`,
 with resource-specific topics such as `plant/{id}`. Plant changes signal

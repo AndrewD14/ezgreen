@@ -83,6 +83,18 @@ describe("notification processing", () =>
     expect(send.mock.calls.some(([event]) => event.type === "status" && event.state === "disconnected")).toBe(false);
   });
 
+  it("preserves the recovery event ID on repeated committed notifications", async () =>
+  {
+    const send = vi.fn();
+    const processor = new EventProcessor(database(() => true), { send });
+    const id = "93a4c484-3ec9-4a40-a3bc-756464d473e2";
+    await processor.reading(reading, id);
+    await processor.reading(reading, id);
+    const changes = send.mock.calls.map(([event]) => event).filter((event) => event.type === "change");
+    expect(changes).toHaveLength(2);
+    expect(changes.map((event) => event.eventId)).toEqual([id, id]);
+  });
+
   it("drops timed-out notifications without waiting or retrying", async () =>
   {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -91,7 +103,10 @@ describe("notification processing", () =>
     }));
     vi.stubGlobal("fetch", request);
     const client = new NotificationClient("http://127.0.0.1:8781/internal/parser/events", notificationSecret, 25);
-    const event: ParserNotification = { type: "status", component: "database", state: "disconnected", at: "2026-01-01T00:00:00Z" };
+    const event: ParserNotification = {
+      type: "status", component: "database", state: "disconnected", at: "2026-01-01T00:00:00Z",
+      eventId: "93a4c484-3ec9-4a40-a3bc-756464d473e2",
+    };
 
     expect(client.send(event)).toBeUndefined();
     await vi.waitFor(() => expect(log).toHaveBeenCalled());
@@ -99,6 +114,7 @@ describe("notification processing", () =>
     expect(request.mock.calls[0][1]).toMatchObject({
       headers: { "x-ezgreen-parser-secret": notificationSecret },
       redirect: "error",
+      body: JSON.stringify(event),
     });
     expect(() => new NotificationClient("http://192.0.2.1:8781/internal/parser/events", notificationSecret)).toThrow("loopback");
     expect(() => new NotificationClient("http://127.0.0.1:8781/internal/parser/events", undefined)).toThrow("PARSER_NOTIFICATION_SECRET");
@@ -128,7 +144,9 @@ describe("notification processing", () =>
     {
       const event: ParserNotification = { type: "status", component: "database", state: "connected", at: "2026-01-01T00:00:00Z" };
       new NotificationClient(`http://127.0.0.1:${address.port}/internal/parser/events`, notificationSecret).send(event);
-      await vi.waitFor(() => expect(received).toEqual(event));
+      await vi.waitFor(() => expect(received).toEqual({
+        ...event, eventId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+      }));
       expect(receivedSecret).toBe(notificationSecret);
     }
     finally

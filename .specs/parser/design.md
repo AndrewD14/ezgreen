@@ -159,6 +159,10 @@ write. Board-reported errors are `alert` events with `source: "board"` and the
 parsed error in `detail`. A failed write sends an `alert` with
 `source: "database"` instead of a change; serial failures use `source: "serial"`.
 Alerts also include `board`, `kind`, `key`, `message`, and `at`.
+Every posted notification has an `eventId` UUID. With recovery enabled,
+notifications for committed readings, unparsed messages, and connection
+events reuse their journal event ID on replay; other notifications get a new
+ID for each send. This supports deduplication but does not guarantee delivery.
 `status` events identify either `component: "board"` with board state, path,
 and `wasConnected`, or `component: "database"` with connected/disconnected
 state. Notifications are fire-and-forget with a one-second timeout, logged and

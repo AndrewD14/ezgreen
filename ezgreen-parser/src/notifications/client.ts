@@ -1,11 +1,13 @@
+import { randomUUID } from "node:crypto";
 import type { ParsedMessage } from "../serial/serialProtocol.js";
 import type { SerialDeviceStatus } from "../serial/serialUsb.js";
 
-export type ParserNotification =
+export type ParserNotification = (
   | { type: "change"; board: string; kind: string; key: string; item: ParsedMessage | { reason: string; path: string } | { event: "connected" | "disconnected"; path: string }; at: string }
   | { type: "alert"; source: "board" | "database" | "serial"; board: string; message: string; kind: string; key: string; at: string; detail?: ParsedMessage }
   | { type: "status"; component: "board"; board: string; state: SerialDeviceStatus; path: string; wasConnected: boolean; at: string }
-  | { type: "status"; component: "database"; state: "connected" | "disconnected"; at: string };
+  | { type: "status"; component: "database"; state: "connected" | "disconnected"; at: string }
+) & { eventId?: string };
 
 export interface NotificationPublisher
 {
@@ -41,7 +43,7 @@ export class NotificationClient implements NotificationPublisher
     void fetch(this.url, {
       method: "POST",
       headers: { "content-type": "application/json", "x-ezgreen-parser-secret": this.secret },
-      body: JSON.stringify(event),
+      body: JSON.stringify({ ...event, eventId: event.eventId ?? randomUUID() }),
       redirect: "error",
       signal: AbortSignal.timeout(this.timeoutMs),
     }).then(async (response) => {

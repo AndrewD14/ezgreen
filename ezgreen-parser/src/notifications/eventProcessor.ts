@@ -51,13 +51,13 @@ export class EventProcessor
     {
       this.notifications.send({
         type: "alert", source: "board", board: record.device, kind: record.kind, key: record.key,
-        message: record.message.description, detail: record.message, at,
+        message: record.message.description, detail: record.message, at, eventId,
       });
     }
     else
     {
       this.notifications.send({
-        type: "change", board: record.device, kind: record.kind, key: record.key, item: record.message, at,
+        type: "change", board: record.device, kind: record.kind, key: record.key, item: record.message, at, eventId,
       });
     }
     await this.consoleSink?.reading(record);
@@ -71,7 +71,7 @@ export class EventProcessor
     if(stored === null) return false;
     this.notifications.send({
       type: "change", board: record.device, kind: "unparsed", key: "diagnostic",
-      item: { reason: record.reason, path: record.path }, at: record.receivedAt.toISOString(),
+      item: { reason: record.reason, path: record.path }, at: record.receivedAt.toISOString(), eventId,
     });
     await this.consoleSink?.unparsed(record);
     return true;
@@ -84,7 +84,7 @@ export class EventProcessor
     if(stored === null) return false;
     this.notifications.send({
       type: "change", board: record.device, kind: "connection", key: record.event,
-      item: { event: record.event, path: record.path }, at: record.at.toISOString(),
+      item: { event: record.event, path: record.path }, at: record.at.toISOString(), eventId,
     });
     await this.consoleSink?.connection(record);
     return true;
