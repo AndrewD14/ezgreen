@@ -73,7 +73,7 @@ Supports the developer troubleshooting page (previously the `testsite-old` Monit
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| PAR-028 | The parser shall fetch sunrise and sunset times for the greenhouse location from api.sunrise-sunset.org and store them, keeping a rolling 30 days starting today stored. It shall check once a day, fetch only days not already stored, and retry days that fail. This is the only permitted outbound internet use; the rest of the system shall keep working without internet. | A new database gets the next 30 days on first start-up, and each day the newest day is added. Losing internet access does not stop data collection or commands; only sun-time fetching stops, and missing days are fetched once access returns. |
+| PAR-028 | The parser shall fetch sunrise and sunset times for the greenhouse location from api.sunrise-sunset.org and store them, keeping a rolling 30 days starting today stored. It shall check once a day, fetch only days not already stored, and retry days that fail. Google sign-in is a separate permitted internet use (API-021). Parser collection and board operation shall keep working without internet; user access during an outage remains to be decided. | A new database gets the next 30 days on first start-up, and each day the newest day is added. Losing internet access does not stop data collection or board operation; sun-time fetching resumes when access returns. |
 | PAR-029 | Wherever sun times are shown, the website shall display the attribution link required by sunrise-sunset.org. | Every view using sun times links to sunrise-sunset.org. |
 
 ## Current behavior gaps

@@ -23,7 +23,7 @@ client (API-003).
 | WEB-003 | The website server shall get all data and perform all actions through the Controller/API over localhost. It shall not connect to PostgreSQL or the parser directly. |
 | WEB-004 | Browsers shall receive live refresh signals over a WebSocket connection to the website server, which relays the Controller/API's topic signals (API-025, API-026). Signals only tell the page to re-fetch; data is always fetched through the normal routes. |
 | WEB-005 | Every page shall work on phones and computers. |
-| WEB-006 | Developers shall have administrator access to everything. Regular users shall view data and perform approved actions, with permissions defined per page and feature (API-010). The server enforces permissions (API-022) regardless of what the website renders. |
+| WEB-006 | ADMIN users shall have access to everything, including pages and controls formerly described as developer-only. USER users shall see and use normal application pages and controls, including plants, windows, and alarms, but not ADMIN pages or operations (API-010). The server enforces permissions (API-022) regardless of what the website renders. |
 | WEB-007 | Wherever sun times are shown, the page shall display the attribution link required by sunrise-sunset.org (PAR-029). |
 | WEB-008 | Light and dark appearance shall follow the device's setting. |
 | WEB-009 | Every delete from the website shall be a soft delete (API-029): the record is removed from active use, but the database row and its history are retained. The website shall not offer permanent deletion, including to administrators. Where a page offers restoring deleted records (such as WEB-034), restoring clears the deleted mark and returns the record to active use. |
@@ -51,23 +51,28 @@ client (API-003).
 
 ### Page topics
 
-Guideline: a page subscribes to exactly what it displays. A change signals the
-broad topic and the matching narrow topic, so list and detail views both update.
-Topic names are illustrative; final names are an open decision.
+Use core topics `dashboard`, `plant`, `environment`, and `alert`, plus narrow
+resource topics such as `plant/{id}`. A plant change signals `plant` and the
+matching `plant/{id}`. The broad signal identifies the plant when known, so a
+list can re-fetch and update that card while preserving the other cards' data
+and page state. If the affected item cannot be identified, refresh the list.
+Signals are invalidations, not authoritative readings. The remaining
+event-to-topic mapping for history and ADMIN views must be finalized during
+implementation.
 
 | Page | Subscribes to | Refreshes when |
 | --- | --- | --- |
-| Every page | `alerts` | An alert opens, clears, or is acknowledged (WEB-060). |
-| Dashboard | `zones/temperature`, `zones/humidity`, `plants`, `boards` | A zone temperature or humidity is stored (WEB-020), a plant's moisture or error changes (WEB-023), or a board connects or disconnects. |
-| Plants | `plants` | Any plant's moisture, error, sensor, or settings change, or a plant is added, deleted, or restored. |
-| Add plant | `hardware` | Registered hardware changes or a sensor becomes available or assigned, so the choices stay current. |
-| Plant history | `plants` | A plant is added, deleted, restored, or renamed. |
-| Plant detail | `plants/{id}` | Only that plant's moisture, error, sensor, or settings change, or that plant is deleted or restored. |
-| Environment | `zones`, `windows`, `alarms` | Any zone measurement, equipment state, zone setting, window state or mode, or alarm changes, or an alarm triggers or clears. |
+| Every page | `alert` | An alert opens, clears, or is acknowledged (WEB-060). |
+| Dashboard | `dashboard` | A zone temperature or humidity is stored (WEB-020), a plant's moisture or error changes (WEB-023), or a board connects or disconnects. |
+| Plants | `plant` | Any plant's moisture, error, sensor, or settings change, or a plant is added, deleted, or restored. |
+| Add plant | To be mapped | Registered hardware changes or a sensor becomes available or assigned, so the choices stay current. |
+| Plant history | `plant` | A plant is added, deleted, restored, or renamed. |
+| Plant detail | `plant/{id}` | Only that plant's moisture, error, sensor, or settings change, or that plant is deleted or restored. |
+| Environment | `environment` | Any zone measurement, equipment state, zone setting, window state or mode, or alarm changes, or an alarm triggers or clears. |
 | History | The shown data type, narrowed by the selected zone, plant, or device | New data arrives for what is shown, only while the selected range includes now. |
-| Developer diagnostics | `boards`, `diagnostics` | A board's state, latest message, or stored connection configuration changes (WEB-074), a connection event or unparsed line is stored, or the database link changes. |
-| Devices | `boards`, `hardware` | A board or device is added, edited, enabled, disabled, or removed, its assignment changes, or a board connects or disconnects. |
-| Config | `boards/{id}` or `hardware/{id}` | Only the shown board or device changes: its settings, enabled state, latest reading, connection state, or error history. |
+| ADMIN diagnostics | To be mapped | A board's state, latest message, or stored connection configuration changes (WEB-074), a connection event or unparsed line is stored, or the database link changes. |
+| Devices | To be mapped | A board or device is added, edited, enabled, disabled, or removed, its assignment changes, or a board connects or disconnects. |
+| Config | To be mapped | Only the shown board or device changes: its settings, enabled state, latest reading, connection state, or error history. |
 
 ## Dashboard
 
@@ -179,9 +184,9 @@ the chart history.
 | WEB-062 | Alarms are managed on the Environment page (WEB-047). Alerts opened by alarms shall show which alarm and measurement triggered them, the reading, and the alarm's range. | An alert from a zone 1 temperature alarm shows the zone, the reading, and the acceptable range. |
 | WEB-063 | Alert and alarm history shall be kept and viewable (WEB-050). | A user can see what went wrong last night after it has cleared. |
 
-## Developer diagnostics
+## ADMIN diagnostics
 
-Replaces the `testsite-old` Monitor page. Developers only.
+Replaces the `testsite-old` Monitor page. ADMIN only.
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
@@ -193,7 +198,7 @@ Replaces the `testsite-old` Monitor page. Developers only.
 
 ## Devices and Config
 
-Two pages, developers only (WEB-006, WEB-015). Regular users never see links to
+Two ADMIN pages (WEB-006, WEB-015). USER accounts never see links to
 them, and direct requests are rejected. Both cover boards as well as devices,
 so a board can be disabled for swapping or removed from the same place.
 
@@ -237,8 +242,8 @@ so a board can be disabled for swapping or removed from the same place.
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| WEB-090 | Every page except sign-in shall require a signed-in user. | Opening any page without signing in leads to sign-in. |
-| WEB-091 | Administrators shall be able to create, disable, and remove users and assign their roles and permissions. | A permission change takes effect on the user's next request (API-022), including their live topic subscriptions. |
+| WEB-090 | Every page except sign-in shall require a signed-in user. Sign-in uses Google and allows only accounts approved or invited by an ADMIN. Google manages any passkeys used for that account; the application does not register separate passkeys. | Opening a protected page without signing in leads to sign-in; an unapproved Google account is denied. |
+| WEB-091 | ADMIN users shall be able to approve or invite, disable, and remove users and assign the ADMIN or USER role. | A role or account change takes effect on the user's next request (API-022), including their live topic subscriptions. |
 | WEB-092 | Users shall be able to sign out. | After signing out, pages and live updates are no longer available on that device. |
 
 ## Reference material
@@ -255,9 +260,8 @@ differ from these requirements in ways that must not carry over:
 
 | Topic | Decision still needed |
 | --- | --- |
-| Topic names | Final topic names and the full mapping from each stored change to its topics (shared with API "Live refresh"). |
-| Sign-in method | How users sign in and how sessions work (shared with API open decision "Authentication"). |
-| Permission matrix | Which pages and actions regular users may use, per WEB requirement. |
+| Live topic mapping | Complete the mapping from stored changes to the agreed core and per-resource topics, including history and ADMIN views. |
+| Google sign-in setup | Initial ADMIN bootstrap, approved-account onboarding, Google configuration, sessions, and HTTPS for the local network. |
 | Alarm rules | Alarms are acceptable ranges checked by the Controller/API (WEB-047). Still needed: whether alarm alerts count as important for mobile background notifications (MOB-032), and whether a reading must stay out of range for some time before an alert opens. |
 | History limits | Longest selectable range, and whether to export history (for example CSV). |
 | Plant images | Users upload plant pictures (WEB-037). Still needed: where pictures are stored, accepted file types, maximum size, and whether to keep a smaller copy for the Plants page cards and the full-size picture for Plant detail. To be settled closer to finishing the code. |

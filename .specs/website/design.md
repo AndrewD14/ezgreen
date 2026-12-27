@@ -30,17 +30,25 @@ and Controller/API authorization. Omit unauthorized navigation, content, and
 controls from the response; never rely on hidden or disabled UI for security.
 Direct page, route, action, and topic access must still be rejected server-side.
 
-Sign-in and session behavior depends on the still-open authentication decision.
-Signing out invalidates the session and closes that browser tab's live
-connection/subscriptions.
+Users sign in with Google; only accounts approved or invited by an ADMIN may
+use the application. Google manages any passkeys; the application does not
+register its own. Initial ADMIN bootstrap, approved-account onboarding,
+session implementation, and local-network HTTPS remain to be designed.
+Google sign-in requires internet access. Signing out invalidates the session
+and closes that browser tab's live connection/subscriptions.
+
+ADMIN can access all pages and actions. USER can access normal pages and
+controls, including plants, windows, and alarms, but not ADMIN pages or
+operations. Former developer-only functionality is ADMIN-only and its
+navigation uses ADMIN terminology.
 
 ## Navigation and page composition
 
 All signed-in pages share one layout with a navbar (WEB-016). At computer
 widths it is a horizontal bar across the top: app name on the left, page
 links in the middle, and the alert indicator and account menu (with sign-out)
-on the right. Developer-only pages (Devices, Developer diagnostics) and user
-management are grouped under one menu at the end so the main links stay short.
+on the right. ADMIN-only pages (Devices, ADMIN diagnostics) and user
+management are grouped under an ADMIN menu at the end so the main links stay short.
 At phone widths the links collapse behind a menu button that opens a panel
 over the page; the alert indicator stays visible beside the button. The
 navbar is rendered on the server from the user's permissions, so links the
@@ -62,17 +70,17 @@ The pages are separate feature areas rather than one combined plants page:
   controls.
 - **Environment:** zone readings, equipment and window state, controls,
   independent manual/automatic temperature, humidity, and lighting schedules,
-  alarm management, and, for developers only, an Add device button that opens
+  alarm management, and, for ADMIN users only, an Add device button that opens
   the Config page for adding a device.
 - **History:** type/resource/time filters, charts, and tables with held values
   between changes and gaps during disconnects.
 - **Alerts:** open alerts and history, acknowledgement, and board-error
   clearing.
-- **Devices (developers only):** boards and devices in collapsible categories,
+- **Devices (ADMIN only):** boards and devices in collapsible categories,
   with Add device; each entry opens Config.
-- **Config (developers only):** add or view/edit one board or device, with
+- **Config (ADMIN only):** add or view/edit one board or device, with
   Test, last reading, enable/disable, remove, calibration, and error history.
-- **Developer diagnostics:** connection events and unparsed lines.
+- **ADMIN diagnostics:** connection events and unparsed lines.
 - **User management:** restricted area for users and permissions.
 
 Exact navigation labels, icons, and grouping remain open. The user-facing
@@ -194,8 +202,12 @@ near-simultaneous invalidation signals for the same view to avoid redundant
 fetches. The socket relays Controller/API topics and must never bypass normal
 authorization or data routes.
 
-Topic names, permission revocation behavior for existing sockets, and event
-mapping are open decisions shared with API design.
+The main topics are `dashboard`, `plant`, `environment`, and `alert`, with
+`plant/{id}` for plant detail. When the broad `plant` signal identifies a
+plant, update only that plant's card using normal routes and retain the other
+cards' data and page state. Re-fetch the list if the affected item is unknown.
+Remaining event mapping and permission revocation behavior for existing
+sockets are shared with API design.
 
 ## Data presentation and actions
 

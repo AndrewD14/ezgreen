@@ -17,7 +17,7 @@ of initial scope (API-009).
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
 | MOB-001 | The app shall use the website server's client-facing routes on the local network (API-003, API-005). It shall not connect directly to the internal Controller/API, parser, or PostgreSQL. | A phone on the greenhouse network can use the app through the website server alone. |
-| MOB-002 | The app shall require sign-in, support sign-out, omit navigation and controls the user cannot access, and use the same server-side permissions and validation as the website (API-010, API-012, API-022). Signing out shall close live subscriptions and remove the previous account's protected data from the app's views. | A regular user cannot reach developer tools by opening a direct link or making a request. Signing out leaves no protected screen or subscription available. |
+| MOB-002 | The app shall use Google sign-in for approved accounts, support sign-out, omit navigation and controls the user cannot access, and use the same ADMIN and USER permissions as the website (API-010, API-012, API-022). Passkeys are managed by Google, not registered separately in this app. Signing out shall close live subscriptions and remove the previous account's protected data from the app's views. | A USER cannot reach ADMIN tools by opening a direct link or making a request. Signing out leaves no protected screen or subscription available. |
 | MOB-003 | All in-app deletes shall be confirmed soft deletes, including for administrators (API-029). Restore shall follow the same permissions and conflict rules as on the website. | Deleting a plant removes it from the active list, preserves its history, and leaves it eligible for restore. There is no permanent delete action. |
 
 ## Screens and feature parity
@@ -34,7 +34,7 @@ without copying the website layout.
 | MOB-013 | Plant detail | Show the plant's picture, name, current moisture, target range, watering status, equipment assignments, and moisture and watering history. Authorized users can change the picture and name, adjust the moisture range, turn watering on or off, add, change, or remove the moisture sensor, clear errors, and soft delete the plant, with the same effects as on the website (WEB-035–038). Deleted plants show history and eligible restore instead of active controls. Actions follow the Plant detail user actions below. |
 | MOB-014 | Environment | Show zone conditions, equipment states, window states and modes, and alarms. Provide authorized controls and configuration, including separate automatic sunrise/sunset or manual schedules for temperature, humidity, and lighting, window controls, alarm management, and returning windows to automatic at the day/night change, with the same effects as on the website (WEB-040–049). Developers also see Add device. Actions follow the Environment user actions below. |
 | MOB-015 | History | Provide the website's date and resource filters, charts, and tables. Carry measurements forward between recorded changes and show board disconnections as gaps (WEB-050–051). |
-| MOB-016 | Developer diagnostics | Give developers board connection status, recent connection events, and unparsed lines (WEB-070–071). |
+| MOB-016 | ADMIN diagnostics | Give ADMIN users board connection status, recent connection events, and unparsed lines (WEB-070–071). |
 | MOB-017 | Devices and Config | Developers only. Provide the website's Devices list of boards and devices in collapsible categories and the Config screen for adding, viewing, editing, testing, calibrating, enabling, disabling, and removing them, with last reading and error history (WEB-072–074, WEB-080–089). Show the disabled indicator on readings everywhere in the app (WEB-089). Actions follow the Devices and Config user actions below. User and permission management follows WEB-091. |
 
 ### Dashboard user actions
@@ -122,8 +122,9 @@ Developers only. Same results as the website (WEB-084–089).
 | MOB-033 | Each user shall be able to choose which alert categories notify them, and shall be able to turn off all notifications at once. A category that is turned off shall never produce a notification popup, banner, sound, or vibration, whether the app is open, in the background, or closed; its alerts only appear on the Alerts screen and in alert history when the user visits them. With all notifications turned off, the app shall not notify the user at all. The categories are not yet defined (see open decisions). Preferences are per user account: they shall be stored on the server and apply on every phone that account signs in to. Only alert categories the user is authorized to see shall be offered. Each category shall use its own Android notification channel, so the Android system settings show the same categories. Turning a category or all notifications off in Android settings shall be respected the same way, and the app shall show it as off and explain how to turn it back on. | A user who turns off a category gets no popup for its alerts on any phone signed in to their account, with the app open or closed, but finds those alerts on the Alerts screen. A user who turns off all notifications is never notified, including for important error alerts. A regular user is not offered categories they cannot see. |
 
 Background delivery of important alerts is required (MOB-032); which mechanism
-delivers it is an open decision. Ordinary cloud push would require revisiting the
-current local-only, no-cloud constraint (API-001, API-005). On Android, a force
+delivers it is an open decision. Google sign-in does not approve cloud push;
+background delivery and remote access remain separate decisions (API-001,
+API-005). On Android, a force
 stop already blocks push messages and scheduled work for the app until it is
 opened again, which matches MOB-032.
 
@@ -149,9 +150,9 @@ opened again, which matches MOB-032.
 | Topic | Decision still needed |
 | --- | --- |
 | Alert list and categories | Every alert the system raises, the category each belongs to (for example error versus informational, where a heater turning on or switching to stage 2 is informational), and which categories are important enough to notify while the app is closed (MOB-032). Shared with the website alarm rules decision. |
-| Background delivery | Which mechanism delivers important alerts while the app is closed, whether it must work only on the local network or also away from it, acceptable delay, and behavior when the phone cannot reach the server. No cloud service or remote access is assumed. Candidate options are listed below. |
+| Background delivery | Which mechanism delivers important alerts while the app is closed, whether it must work only on the local network or also away from it, acceptable delay, and behavior when the phone cannot reach the server. Google sign-in does not imply approval of cloud push or remote access. Candidate options are listed below. |
 | Android versions and distribution | Minimum supported Android version and how users install and update the app. |
-| Server setup and sign-in | How the app finds or is configured with the greenhouse server and how it signs in (shared with the Controller/API authentication decision). |
+| Server setup and sign-in | How the app finds or is configured with the greenhouse server, securely completes Google sign-in, and manages its session. |
 
 ### Background notification options
 

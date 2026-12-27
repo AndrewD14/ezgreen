@@ -15,7 +15,7 @@ to read greenhouse data and request permitted actions.
 
 | ID | Requirement |
 | --- | --- |
-| API-001 | All server services and PostgreSQL shall run locally on the same physical server, a GMKtec NucBox K5 mini PC (AMD Ryzen 7 7735HS). No cloud service shall be required. The only permitted outbound internet use is fetching sun times (PAR-028), and the system shall keep working without it. |
+| API-001 | All server services and PostgreSQL shall run locally on the same physical server, a GMKtec NucBox K5 mini PC (AMD Ryzen 7 7735HS). Internet access is permitted for sun times (PAR-028) and Google sign-in (API-021); Google is an external authentication dependency. Sensor collection and board operations shall not depend on Google being reachable. User access during an internet outage requires a separate decision. |
 | API-002 | The Controller/API shall be accessible only through localhost on that server. |
 | API-003 | The website server shall provide client-facing routes for browsers and the future mobile client, forwarding requests to the internal Controller/API. |
 | API-004 | Client devices shall not connect directly to PostgreSQL or the parser's internal interface. |
@@ -24,7 +24,7 @@ to read greenhouse data and request permitted actions.
 | API-007 | PostgreSQL shall hold persisted greenhouse data. Its schema and database management scripts shall reside in `ezgreen-parser`. |
 | API-008 | Website implementation, including its client-facing server routes, shall reside in `ezgreen-web`. The parser shall reside in `ezgreen-parser`. The Controller/API shall reside in `ezgreen-controller` as its own Node.js and TypeScript service. |
 | API-009 | The website shall support phones and computers. The [mobile app](../mobile/requirements.md) shall initially target Android. React Native is the proposed app framework; iOS and background alert delivery remain separate decisions. |
-| API-010 | Developers shall have administrator access to all application capabilities. Regular users shall view data and perform approved client actions; their permissions shall be defined per page and functionality. |
+| API-010 | The application shall have two roles: ADMIN and USER. ADMIN can use all application capabilities, including ADMIN pages and user management. USER can view and use normal application pages and controls, including managing plants, windows, and alarms, but cannot access ADMIN pages or their operations. Former developer-only functionality is ADMIN-only. |
 | API-011 | The supported board operations shall be derived from [GreenhouseCommands.md](../GreenhouseCommands.md). Protocol coverage does not automatically grant regular users access to an operation. |
 | API-029 | Every delete requested by the website or mobile app shall be a soft delete. The Controller/API shall mark the record as deleted, exclude it from active use, and retain its row and historical data. This applies to all roles, including administrators. No application endpoint shall perform a hard delete; permanent removal requires cleanup directly in PostgreSQL. Removing an item from active board configuration, where applicable, does not delete its database records. Restoring a soft-deleted record shall clear its deleted mark, return it to active use with its retained history, and re-send any board configuration it requires; it shall be rejected if it would conflict with an active record (for example, hardware already assigned to another plant). |
 
@@ -32,7 +32,7 @@ to read greenhouse data and request permitted actions.
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| API-021 | PostgreSQL shall store user identities and role assignments regardless of the authentication method. The Controller/API shall receive the authenticated user's internal ID from the website server, not from an ID supplied in a client request. | Changing a user ID in browser or mobile request data cannot impersonate another user. |
+| API-021 | PostgreSQL shall store user identities and role assignments. Users sign in with Google; only accounts approved or invited by an ADMIN may access the application. Passkeys, when used, are managed through the user's Google account, not separately by this app. The Controller/API shall receive the authenticated user's internal ID from the website server, not from an ID supplied in a client request. | Changing a user ID in browser or mobile request data cannot impersonate another user; an unapproved Google account cannot access protected data. |
 | API-022 | The Controller/API shall look up the user's assigned roles in PostgreSQL before authorizing a protected operation or topic subscription. It shall ignore client-supplied roles and deny access if the identity or permissions cannot be verified. | Editing a role on the client, using an unknown account, or losing access to PostgreSQL does not grant permission to read protected data, subscribe, or send a command. A subsequent request uses the current database roles. |
 
 ## Access boundary
@@ -100,7 +100,7 @@ These requirements are recommendations awaiting review.
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| API-031 | The Controller/API shall store alarms (WEB-047) in PostgreSQL and check every enabled alarm for a measurement each time the parser reports a newly stored reading of that measurement. When a reading is outside an alarm's range and the alarm has no open alert, it shall store a new alert and signal the `alerts` topic and any mobile notification (API-030). When a reading is back inside the range, it shall close that alert. Disabling or deleting an alarm shall close its open alert. Editing an alarm shall re-check it against the latest stored reading, closing or opening its alert to match; if its measurement changed, any open alert for the old measurement shall close first. Alarms are never sent to a board. | An out-of-range zone temperature opens exactly one alert, even across many further out-of-range readings, and the next in-range reading closes it. Alarm checks work whether or not any client is connected. |
+| API-031 | The Controller/API shall store alarms (WEB-047) in PostgreSQL and check every enabled alarm for a measurement each time the parser reports a newly stored reading of that measurement. When a reading is outside an alarm's range and the alarm has no open alert, it shall store a new alert and signal the `alert` topic and any mobile notification (API-030). When a reading is back inside the range, it shall close that alert. Disabling or deleting an alarm shall close its open alert. Editing an alarm shall re-check it against the latest stored reading, closing or opening its alert to match; if its measurement changed, any open alert for the old measurement shall close first. Alarms are never sent to a board. | An out-of-range zone temperature opens exactly one alert, even across many further out-of-range readings, and the next in-range reading closes it. Alarm checks work whether or not any client is connected. |
 | API-032 | When returning windows to automatic is turned on (WEB-049), at each day/night change of the window board's zone temperature schedule, the Controller/API shall store every manual window as automatic and ask the parser to send `am;c;o;1` and `am;c;c;1` for each such window, followed by `sa`. Results shall be logged and failures raised as alerts. If the window board is not connected, the stored automatic mode is sent when it next initializes (PAR-030). | With the setting on, a manual window is automatic within a minute after sunset. A disconnected window board receives automatic mode when it reconnects. |
 
 ## Board-operation coverage
@@ -121,12 +121,12 @@ permission and confirmation policy before being exposed to clients.
 
 | Topic | Decision still needed |
 | --- | --- |
-| Authentication | Login/session method, how authenticated identities map to local user IDs, and future remote access. LAN or localhost access is not itself a user identity. |
-| Authorization | Per-feature permissions, including serial maintenance, equipment control, and plant creation; how existing subscriptions are revoked when access changes. |
+| Authentication | Google sign-in is selected and restricted to approved accounts. Session implementation and user access during internet outages, initial ADMIN bootstrap, Google setup and identity mapping, LAN HTTPS, and future remote access remain to be worked out. LAN or localhost access is not itself a user identity. |
+| Authorization | ADMIN and USER capabilities are defined in API-010. Implementation details for revoking existing subscriptions when access changes remain to be worked out. |
 | Process layout | Concurrency limits for the target server (database pool size, maximum client connections) and whether any CPU-heavy work needs worker threads. |
 | API contracts | Routes, request/response shapes, versioning, and history limits. |
 | Serial maintenance | Handling commands already in flight, whether disablement survives parser or server restarts, and how a replacement board is matched to the configuration. |
-| Live refresh | WebSocket feasibility and fallback, topic names and event mapping, and notification latency and coalescing. |
+| Live refresh | The core topics are dashboard, plant, environment, alert, and per-resource topics such as plant/{id}. Finish the mapping for every event and view, WebSocket fallback, latency, and coalescing. |
 | Command completion | Which firmware replies confirm each action, how replies correlate with requests, and timeout behavior. |
 | Retry and concurrency | Duplicate submissions, ordering, simultaneous actions, and whether any commands may be queued or retried. Do not assume retries are safe. |
 | Configuration consistency | Database/board source-of-truth rules and recovery after partial failure or server restart. |

@@ -49,8 +49,9 @@ for end-to-end tests.
 
 ## 2. Sign-in and layout
 
-- [B] **WT-010 Sign-in.** Sign-in page, sessions, and sign-out (WEB-090,
-  WEB-092). Blocked on the "Sign-in method" decision.
+- [ ] **WT-010 Sign-in.** Google sign-in for approved accounts, sessions,
+  and sign-out (WEB-090, WEB-092). Passkeys are managed by Google. Work out
+  initial ADMIN bootstrap, onboarding, and local-network HTTPS.
 - [ ] **WT-011 E2E-only sign-in.** A test-only sign-in that creates a
   session for a seeded user. It only works when the website runs in the
   e2e environment and is absent from production builds.
@@ -108,7 +109,7 @@ to use them (WEB-015).
 - [ ] **WT-028 Alerts.** Global indicator and alerts page with open alerts,
   alarm details, acknowledge, clear board error, and alert history
   (WEB-060–063).
-- [ ] **WT-029 Developer diagnostics.** Board states, latest messages,
+- [ ] **WT-029 ADMIN diagnostics.** Board states, latest messages,
   database link, connection events, and unparsed lines filterable by board
   (WEB-070, WEB-071).
 - [ ] **WT-030 Devices.** Collapsible categories for boards and each device
@@ -190,7 +191,7 @@ phone and computer sizes in light and dark appearance.
   assigned moisture sensor, calibrate, disable and enable a device and a
   board (disabled indicators on other pages), remove a board (devices show
   "no board" and are not sent at the next initialization), error history.
-- [ ] **WT-068** Developer diagnostics: connection events and unparsed lines
+- [ ] **WT-068** ADMIN diagnostics: connection events and unparsed lines
   from a simulated garbled line.
 - [ ] **WT-069** History: held values and disconnection gaps.
 
@@ -198,9 +199,7 @@ phone and computer sizes in light and dark appearance.
 
 | Decision | Blocks |
 | --- | --- |
-| Sign-in method | WT-010 (E2E uses WT-011 meanwhile) |
 | Plant images | WT-025 |
-| Permission matrix for regular users | Which controls regular users see (CT-013) |
 | Navigation labels, icons, and grouping | WT-015 |
 | History limits and export | WT-034 |
 | Multiple zones on the dashboard | WT-036 |

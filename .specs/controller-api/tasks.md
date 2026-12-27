@@ -48,17 +48,15 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   signed-in user's internal ID. Ignore any user ID or role sent by a client
   (API-021).
 - [ ] **CT-012 Permission checks.** Load the user's roles from PostgreSQL
-  on every protected request and subscription. Developers can do
-  everything; deny when roles cannot be loaded (API-010, API-022). The
-  check is one shared function so the permission list can be filled in
-  later.
-  Progress: the developer-only `/internal/me` route and shared authorization
-  function reload active roles on every request and fail closed. Future routes
-  and topic subscriptions must use the same checks.
-- [B] **CT-013 Regular-user permissions.** Which pages and actions regular
-  users may use. Blocked on the "Permission matrix" decision. No regular-user
-  action has been approved yet (WEB-006, API-010), so none is granted until
-  this is decided; developers have full access.
+  on every protected request and subscription. ADMIN can do everything;
+  USER can use normal pages and controls but not ADMIN operations. Deny when
+  roles cannot be loaded (API-010, API-022).
+  Progress: the current implementation checks the legacy `developer` role
+  and fails closed. It must be updated to ADMIN and USER, preserving existing
+  assignments, and applied to every route and subscription.
+- [ ] **CT-013 USER permissions.** Implement the approved USER access to
+  normal pages and actions, including plants, windows, alarms, and the user's
+  own preferences. Deny ADMIN pages and operations (WEB-006, API-010).
 
 ## 3. Parser link and live refresh
 
@@ -109,8 +107,8 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
 - [ ] **CT-038 Temperature unit setting.** Store, read, and change each
   user's own °F or °C display choice; every temperature in requests and
   responses stays in °F (API-034).
-  Progress: authenticated developers can read and change their own preference.
-  Regular-user access remains blocked on the permission matrix (CT-013).
+  Progress: the legacy developer role can read and change its own preference.
+  Update authorization for both ADMIN and USER (CT-012 and CT-013).
 - [B] **CT-039 Several zones on the dashboard.** How the dashboard read
   combines zones: greenhouse-wide averages, per zone, or both. Blocked on
   the "Multiple zones" decision.
@@ -221,7 +219,6 @@ End-to-end tests through the website and app are in the
 
 | Decision | Blocks |
 | --- | --- |
-| Permission matrix for regular users | CT-013 |
 | Plant images (storage, file types, size, card copy) | CT-041 |
 | Alert list and categories | CT-060 |
 | Background delivery for mobile | CT-061 |

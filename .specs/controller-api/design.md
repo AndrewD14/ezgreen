@@ -55,8 +55,11 @@ client-supplied versions of these headers and set them from its own session.
 The controller rejects missing, duplicate, or invalid headers and ignores
 user IDs and roles supplied in query parameters or request bodies.
 `GET /internal/me` returns the trusted ID only when the enabled, non-deleted
-user currently has an active developer role. Permission lookup failures deny
-access. Regular users are denied until their permission matrix is approved.
+user currently has an active `developer` role. This is the current implementation,
+not the newly selected role model: it must be changed to ADMIN and USER, with
+ADMIN-only operations restricted and normal operations available to both.
+Existing role assignments must be preserved safely during that change.
+Permission lookup failures deny access.
 Error responses use `{ "error": { "code": "...", "message": "..." } }`
 without internal database details. Subscription authorization is not yet
 implemented.
@@ -114,11 +117,18 @@ Events use the parser contract in [parser design](../parser/design.md):
 validate these payloads, handle duplicate or missed notifications safely,
 and return a successful HTTP status after accepting an event.
 
+The core topic names are `dashboard`, `plant`, `environment`, and `alert`,
+with resource-specific topics such as `plant/{id}`. Plant changes signal
+both `plant` and the matching `plant/{id}`; the broad invalidation carries the
+affected plant ID when known. Clients fetch the changed item through normal
+routes and retain other list data and page state. History and ADMIN-view
+mapping remains to be finalized.
+
 Subscriptions are authorized when created and must be ended or re-evaluated
 when permissions change. On reconnect, clients re-fetch current state rather
 than depending on replay of missed signals.
 
-Final topic names, event-to-topic mapping, WebSocket ownership details, and
+The remaining event-to-topic mapping, WebSocket ownership details, and
 coalescing are still open.
 
 ## Alerts and mobile notifications
@@ -135,8 +145,8 @@ delivery path and follows all three constraints:
    self-restarting background service.
 
 Notification delivery mechanism and offline/remote behavior are unresolved.
-The current deployment remains local-network-first with no cloud dependency
-unless separately approved.
+The deployment remains local-network-first. Google is approved for sign-in;
+cloud background notification delivery remains a separate decision.
 
 ## Temperature unit (API-034)
 
@@ -149,9 +159,9 @@ Controller/API never converts.
 The trusted website server uses `GET /internal/me/temperature-unit` to read
 the current account's preference and `PUT` on the same path with
 `{"unit":"F"}` or `{"unit":"C"}` to change it. Both use the trusted
-identity headers and currently require the developer role. A supplied body
-user ID is ignored; the authenticated identity determines the account.
-Regular-user access remains subject to the permission matrix decision.
+identity headers and currently require the legacy developer role. A supplied
+body user ID is ignored; the authenticated identity determines the account.
+The implementation must grant this operation to both ADMIN and USER.
 
 ## Alarms (API-031)
 
@@ -204,12 +214,13 @@ timeouts remain deployment decisions.
 
 ## Unresolved design decisions
 
-- Authentication/session mechanism and trusted identity propagation.
-- Per-feature permission matrix and subscription revocation behavior.
+- Google identity mapping, initial ADMIN bootstrap, session mechanism, and
+  approved-account onboarding.
+- Subscription revocation behavior after an account or role change.
 - Route and payload contracts, API versioning, and history limits.
 - Command confirmation, reply correlation, timeout, ordering, and safe retry
   rules.
-- Topic names, authorization model, relay placement, and WebSocket fallback.
+- Remaining event/topic mapping, relay placement, and WebSocket fallback.
 - Alert taxonomy, important categories, background delivery mechanism, delay,
   and whether alerts should work away from the LAN.
 - Database transaction strategy for persisted configuration and board sync.

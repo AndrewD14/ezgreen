@@ -34,7 +34,7 @@ Navigation uses a side menu (MOB-042). Each screen has a top bar with a
 hamburger button, the screen title, and the alert indicator. Tapping the
 hamburger slides the side menu in from the left over a dimmed screen; it
 lists the screens the user may open (Dashboard, Plants, Plant history,
-Environment, History, Alerts, then developer screens and user management for
+Environment, History, Alerts, then ADMIN screens and user management for
 authorized users), marks the current screen, and ends with sign-out. Choosing
 a screen, tapping the dimmed area, swiping the menu closed, or pressing Back
 closes it, leaving it fully hidden. Exact labels and icons remain open.
@@ -70,7 +70,7 @@ Screen behavior mirrors authorized website features:
 - History: mobile-friendly filters, chart, and record layouts.
 - Alerts: open alerts and history; acknowledge and clear actions when
   authorized.
-- Devices (developers only): boards and each device type as collapsible
+- Devices (ADMIN only): boards and each device type as collapsible
   sections, with Add device; tapping an entry opens Config. Config shows add
   inputs or the stored values, Test, last reading, enable/disable, remove
   (confirmed first), calibration, and an error history list, using the same
@@ -78,7 +78,7 @@ Screen behavior mirrors authorized website features:
   design's "Devices and Config"). Heater setup includes stage count and
   second-stage wiring when applicable. Readings flagged disabled by the server show
   a disabled indicator on every screen (MOB-017).
-- Developer diagnostics and user management: available only to authorized users.
+- ADMIN diagnostics and user management: available only to ADMIN users.
 
 Use stacked cards/rows for wide tables, compact but readable charts, clear
 loading/error/stale states, and explicit confirmation for destructive actions.
@@ -92,8 +92,10 @@ sending.
 
 ## Session, API, and local state
 
-Keep the authenticated session in platform-appropriate secure storage; exact
-session technology awaits the shared authentication decision. Attach identity
+Use Google sign-in for approved accounts, with passkeys managed through Google
+rather than registered separately in the app. Keep the authenticated session
+in platform-appropriate secure storage; exact session technology remains to be
+designed. Attach identity
 only through the server-recognized session, never a client-supplied user ID or
 role.
 
@@ -108,6 +110,10 @@ While foregrounded, reuse a single WebSocket connection to the website server.
 The current screen subscribes only to its displayed data plus alerts. Signals
 invalidate cached screen data and trigger normal route fetches; short bursts
 for one view are coalesced. Avoid periodic polling while the socket works.
+Use `dashboard`, `plant`, `environment`, and `alert` plus narrow topics such
+as `plant/{id}`. When a plant list signal identifies one plant, update that
+card and retain other cached cards and screen state; re-fetch the list if the
+item cannot be identified.
 Choose heartbeat behavior and interval from Android device measurements.
 
 On screen-off/background, release the foreground socket and page subscriptions.
@@ -142,7 +148,7 @@ notification is expected until the user opens the app again. On the next open,
 the app fetches missed alerts from server history.
 
 The background delivery technology is unresolved. Firebase Cloud Messaging
-uses Google's cloud and conflicts with the no-cloud constraint; self-hosted
+uses Google's cloud and requires a separate decision from Google sign-in; self-hosted
 push requires a reachable server and additional phone/server setup; a
 permanent app-owned socket is not recommended; periodic WorkManager checks
 trade latency for lower activity. The final choice depends on whether alerts

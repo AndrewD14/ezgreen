@@ -29,7 +29,7 @@ need [parser tasks](../parser/tasks.md) PT-020 and PT-041.
   Testing Library.
 - [ ] **MT-003 Server address.** A setting for the website server address
   on the local network, stored on the phone. The final way to find or
-  configure the server is part of the blocked sign-in decision (MT-011).
+  configure the server remains to be decided.
 - [ ] **MT-004 API client.** Calls the website server's client-facing
   routes with the session, and turns results and errors into the same
   result kinds as the website (MOB-001, MOB-022).
@@ -45,9 +45,10 @@ need [parser tasks](../parser/tasks.md) PT-020 and PT-041.
 
 ## 2. Sign-in and navigation
 
-- [B] **MT-010 Sign-in.** Sign-in screen, session storage, and sign-out that
-  closes subscriptions and clears protected data (MOB-002). Blocked on the
-  "Server setup and sign-in" decision.
+- [ ] **MT-010 Sign-in.** Google sign-in for approved accounts, session
+  storage, and sign-out that closes subscriptions and clears protected data
+  (MOB-002). Google manages passkeys. Server discovery and the secure
+  mobile sign-in/session flow remain to be designed.
 - [ ] **MT-011 E2E-only sign-in.** Uses the website's E2E-only sign-in
   (WT-011). Only included in builds made for the e2e environment.
 - [ ] **MT-012 Side menu.** Hamburger button in each screen's top bar; side
@@ -88,7 +89,7 @@ effects as the matching website page.
 - [ ] **MT-026 History.** Filters, charts, and stacked tables for phone
   width, with held values and gaps (MOB-015). Range limit and export are
   MT-035.
-- [ ] **MT-027 Developer diagnostics.** Board states, connection events,
+- [ ] **MT-027 ADMIN diagnostics.** Board states, connection events,
   and unparsed lines (MOB-016).
 - [ ] **MT-028 Devices and Config.** Collapsible categories, Add device,
   Config with save, Test, enable, disable, remove, calibration, last
@@ -153,7 +154,7 @@ with the app built for the e2e environment.
   install the e2e build on an emulator pointed at it, run Maestro flows, and
   stop everything.
 - [ ] **MT-061** Side menu navigation and a regular user not seeing
-  developer screens.
+  ADMIN screens.
 - [ ] **MT-062** Dashboard chart swipe and buttons.
 - [ ] **MT-063** Plants: add, open, rename, range, watering, sensor change
   and remove, clear error, delete, and restore.
@@ -171,12 +172,11 @@ with the app built for the e2e environment.
 
 | Decision | Blocks |
 | --- | --- |
-| Server setup and sign-in | MT-010 (E2E uses MT-011 meanwhile); final form of MT-003 |
+| Server discovery | Final form of MT-003; required by MT-010 |
 | Plant images | Upload in MT-024 |
 | Alert list and categories | MT-033 |
 | Background delivery | MT-034 |
 | Android versions and distribution | MT-040 |
-| Permission matrix for regular users | Which controls regular users see (CT-013) |
 | Navigation labels, icons, and grouping | MT-014 |
 | History limits and export | MT-035 |
 | Multiple zones on the dashboard | MT-037 |
