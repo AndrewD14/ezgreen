@@ -23,6 +23,16 @@ interface SimulatedPlant
   high: number;
 }
 
+interface SimulatedSensor
+{
+  zone: number;
+  serialBus: number;
+  board: number;
+  port: number;
+  model: string;
+  address: [string, string] | null;
+}
+
 function numberArg(command: ParsedCommand, index: number): number
 {
   const value = command.args[index];
@@ -57,8 +67,8 @@ export class SimulatedBoard
   private readonly plants = new Map<number, SimulatedPlant>();
   private readonly waterSensors = new Set<number>();
   private readonly zones = new Set<number>();
-  private readonly climateSensors = new Set<number>();
-  private readonly lightSensors = new Set<number>();
+  private readonly climateSensors = new Map<number, SimulatedSensor>();
+  private readonly lightSensors = new Map<number, SimulatedSensor>();
   private readonly equipment = new Map<string, number[]>();
   private readonly automatic = new Map<string, boolean>();
   private readonly windows = new Map<string, string>([["f", "c"], ["s", "c"], ["t", "c"]]);
@@ -260,6 +270,23 @@ export class SimulatedBoard
       {
         const kind = stringArg(command, 0);
         const id = numberArg(command, 1);
+        if(kind === "h" || kind === "l")
+        {
+          const sensor = (kind === "h" ? this.climateSensors : this.lightSensors).get(id);
+
+          if(!sensor) this.output(`${kind === "h" ? "E013" : "E016"};${id}`);
+          else if(!sensor.address)
+          {
+            console.warn(`[sim:${this.config.name}] unsupported device information for sensor without I2C address`);
+            this.output(`U101;${line}`);
+          }
+          else
+          {
+            const model = kind === "h" ? `;${sensor.model}` : "";
+            this.output(`d${kind};${id}${model};${sensor.serialBus};${sensor.board};${sensor.port};${sensor.zone};${sensor.address.join(";")}`);
+          }
+          break;
+        }
         const missing: Record<string, string> = { F: "E004", H: "E010", L: "E019", T: "E007" };
         const fields = this.equipment.get(`${kind}:${id}`);
 
@@ -274,9 +301,24 @@ export class SimulatedBoard
       }
       case "environment.addDht22":
       case "environment.addCht832x":
-      case "environment.addSht45": this.climateSensors.add(numberArg(command, 0)); break;
+      case "environment.addSht45":
+      {
+        const id = numberArg(command, 0);
+        const model = command.name === "environment.addDht22" ? "d" : command.name === "environment.addCht832x" ? "c" : "s";
+
+        if(this.climateSensors.has(id)) this.output(`E015;${id}`);
+        else this.climateSensors.set(id, this.sensorConfig(command, model));
+        break;
+      }
       case "environment.removeHumiditySensor": this.climateSensors.delete(numberArg(command, 0)); break;
-      case "environment.addLuminositySensor": this.lightSensors.add(numberArg(command, 0)); break;
+      case "environment.addLuminositySensor":
+      {
+        const id = numberArg(command, 0);
+
+        if(this.lightSensors.has(id)) this.output(`E018;${id}`);
+        else this.lightSensors.set(id, this.sensorConfig(command, "l"));
+        break;
+      }
       case "environment.removeLuminositySensor": this.lightSensors.delete(numberArg(command, 0)); break;
       case "environment.readHumidity":
         this.sensorReading("gh", numberArg(command, 0), this.climateSensors, "E013", 5500, time);
@@ -330,6 +372,15 @@ export class SimulatedBoard
     };
   }
 
+  private sensorConfig(command: ParsedCommand, model: string): SimulatedSensor
+  {
+    return {
+      zone: numberArg(command, 1), serialBus: numberArg(command, 2), board: numberArg(command, 3),
+      port: numberArg(command, 4), model,
+      address: model === "d" ? null : [stringArg(command, 5), stringArg(command, 6)],
+    };
+  }
+
   private plantReading(id: number, time: number): void
   {
     this.output(this.plants.has(id) ? `pm;${id};225;0;${time}` : `P001;${id}`);
@@ -340,7 +391,7 @@ export class SimulatedBoard
     this.output(this.waterSensors.has(id) ? `gw;${id};725;${time}` : `P002;${id}`);
   }
 
-  private sensorReading(prefix: string, id: number, sensors: Set<number>, error: string, value: number, time: number): void
+  private sensorReading(prefix: string, id: number, sensors: ReadonlyMap<number, SimulatedSensor>, error: string, value: number, time: number): void
   {
     this.output(sensors.has(id) ? `${prefix};${id};${value};${time}` : `${error};${id}`);
   }

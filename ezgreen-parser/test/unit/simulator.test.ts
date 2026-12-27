@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { createConnection, type Socket } from "node:net";
 import { createInterface, type Interface } from "node:readline";
 import { describe, expect, it, vi } from "vitest";
+import { parseMessage } from "../../src/serial/serialProtocol.js";
 import { Simulator } from "../../src/simulator/simulator.js";
 
 describe("board simulator", () =>
@@ -145,6 +146,42 @@ describe("board simulator", () =>
     }
     finally
     {
+      reader.close();
+      socket.destroy();
+      await simulator.stop();
+    }
+  });
+
+  it("reports I2C sensor information and keeps DHT22's undocumented address fields unsupported", async () =>
+  {
+    const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 1000);
+    await simulator.start();
+    const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const lines: string[] = [];
+    const reader = createInterface({ input: socket });
+    reader.on("line", (line) => lines.push(line));
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try
+    {
+      await once(socket, "connect");
+      socket.write("ah;1;s;2;3;4;5;4;4\nal;2;2;3;4;6;2;3\nah;3;d;2;3;4;7\nah;1;s;2;3;4;5;4;4\ndi;h;1\ndi;l;2\ndi;h;3\n");
+      await vi.waitFor(() => {
+        expect(lines).toContain("E015;1");
+        expect(lines).toContain("dh;1;s;3;4;5;2;4;4");
+        expect(lines).toContain("dl;2;3;4;6;2;2;3");
+        expect(lines).toContain("U101;di;h;3");
+      });
+      expect(parseMessage(lines.find((line) => line.startsWith("dh;"))!, "environment").kind).toBe("deviceInfo");
+      expect(parseMessage(lines.find((line) => line.startsWith("dl;"))!, "environment").kind).toBe("deviceInfo");
+      socket.write("rd;h;1\nrd;l;2\ndi;h;1\ndi;l;2\n");
+      await vi.waitFor(() => {
+        expect(lines).toContain("E013;1");
+        expect(lines).toContain("E016;2");
+      });
+    }
+    finally
+    {
+      warning.mockRestore();
       reader.close();
       socket.destroy();
       await simulator.stop();

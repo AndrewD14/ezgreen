@@ -170,7 +170,7 @@ then the [website tasks](../website/tasks.md) and
   Done when: the parser connects to simulated boards and stores their
   readings, and a test can make a board send `P007` on demand.
   Progress: the loopback simulator, control API, periodic readings, selected
-  configuration and test commands, plant and environmental equipment
+  configuration and test commands, plant, environmental equipment, and I2C sensor
   device-information replies, and error injection are implemented and tested.
   Remaining commands and device-information types explicitly report unsupported;
   full configuration handling remains.
