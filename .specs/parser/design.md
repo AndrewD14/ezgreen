@@ -131,6 +131,11 @@ a pump to serve multiple plants. Active plants cannot share a plant number on
 a board.
 The existing device-name field remains for the old parser until it is migrated;
 the board ID is authoritative for the new registry.
+`window_boards` records each window controller's zone and
+return-to-automatic setting. `window_settings` records each position's
+independent opening and closing modes and temperature thresholds; open
+temperature must exceed close temperature. `window_position_readings` keeps
+reported positions with board and receive timestamps.
 The parser continues serial work for other boards through one board's failures.
 When PostgreSQL is unavailable, the parser exposes the database-link failure,
 does not claim writes succeeded, and sends an alert to the Controller/API when

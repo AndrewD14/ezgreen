@@ -85,7 +85,7 @@ then the [website tasks](../website/tasks.md) and
   light threshold, reading intervals, automatic flags), and the
   temperature, humidity, and light schedules with mode and manual times
   (WEB-043–046, PAR-031).
-- [ ] **PT-015 Windows.** Window settings (automatic opening and closing
+- [x] **PT-015 Windows.** Window settings (automatic opening and closing
   per window, open and close temperatures, zone), the return-to-automatic
   setting, and window positions (WEB-041, WEB-042, WEB-049).
 - [ ] **PT-016 Equipment state and device replies.** Tables for fan,

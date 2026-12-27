@@ -80,7 +80,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }]);
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP2MCU', 1000000)")).rejects.toThrow();
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-2', 'plant', '/dev/ttyP1MCU', 1000000)")).rejects.toThrow();
@@ -123,6 +123,13 @@ describe.skipIf(!enabled)("database migrations", () =>
       await client.query("INSERT INTO plant_water_pumps (plant_id, pump_device_id) VALUES ($1, $3), ($2, $3)", [plant.rows[0].id, replacement.rows[0].id, pump.rows[0].id]);
       const assignments = await client.query("SELECT COUNT(*)::int AS count FROM plant_water_pumps WHERE pump_device_id = $1", [pump.rows[0].id]);
       expect(assignments.rows[0].count).toBe(2);
+      const windowBoard = await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('window', 'window', '/dev/ttyWinMCU', 1000000) RETURNING id");
+      await client.query("INSERT INTO window_boards (board_id, zone_id, return_to_automatic) VALUES ($1, $2, true)", [windowBoard.rows[0].id, zone.rows[0].id]);
+      await client.query("INSERT INTO window_settings (board_id, position, automatic_open, automatic_close, open_temperature, close_temperature) VALUES ($1, 'front', true, true, 80, 70)", [windowBoard.rows[0].id]);
+      await expect(client.query("UPDATE window_settings SET open_temperature = 65 WHERE board_id = $1 AND position = 'front'", [windowBoard.rows[0].id])).rejects.toThrow();
+      await expect(client.query("INSERT INTO window_settings (board_id, position, automatic_open, automatic_close) VALUES ($1, 'front', true, true)", [windowBoard.rows[0].id])).rejects.toThrow();
+      await client.query("INSERT INTO window_position_readings (board_id, position, state, device_time) VALUES ($1, 'front', 'open', 1700000000)", [windowBoard.rows[0].id]);
+      await expect(client.query("INSERT INTO window_position_readings (board_id, position, state, device_time) VALUES ($1, 'front', 'moving', 1700000000)", [windowBoard.rows[0].id])).rejects.toThrow();
     }
     finally
     {
