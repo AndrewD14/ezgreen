@@ -80,7 +80,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }]);
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP2MCU', 1000000)")).rejects.toThrow();
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-2', 'plant', '/dev/ttyP1MCU', 1000000)")).rejects.toThrow();
@@ -135,6 +135,15 @@ describe.skipIf(!enabled)("database migrations", () =>
       await expect(client.query("INSERT INTO equipment_state_readings (board_id, zone_number, equipment, state, device_time) VALUES ($1, 1, 'heater', 'on', 1700000000)", [currentBoard.rows[0].id])).rejects.toThrow();
       await client.query("INSERT INTO water_level_readings (board_id, sensor_number, value, device_time) VALUES ($1, 1, 4.5, 1700000000)", [currentBoard.rows[0].id]);
       await client.query("INSERT INTO device_information_replies (board_id, reply_type, source_number, fields, raw_line) VALUES ($1, 'dp', 1, '[20, 80]'::jsonb, 'dp;1;20;80')", [currentBoard.rows[0].id]);
+      const user = await client.query("INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled) VALUES ('tester', true, 'C', false) RETURNING id");
+      await client.query("INSERT INTO notification_preferences (user_id, category, enabled) VALUES ($1, 'test', false)", [user.rows[0].id]);
+      await expect(client.query("INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled) VALUES ('bad', true, 'K', false)")).rejects.toThrow();
+      const alarm = await client.query("INSERT INTO alarms (name, measurement, zone_id, low_value, high_value, enabled) VALUES ('temperature', 'temperature', $1, 50, 90, true) RETURNING id", [zone.rows[0].id]);
+      await expect(client.query("INSERT INTO alarms (name, measurement, zone_id, low_value, high_value, enabled) VALUES ('invalid', 'temperature', $1, 90, 50, true)", [zone.rows[0].id])).rejects.toThrow();
+      await client.query("INSERT INTO alerts (kind, message, alarm_id) VALUES ('alarm', 'out of range', $1)", [alarm.rows[0].id]);
+      await expect(client.query("INSERT INTO alerts (kind, message, alarm_id) VALUES ('alarm', 'duplicate', $1)", [alarm.rows[0].id])).rejects.toThrow();
+      await client.query("UPDATE alerts SET closed_at = now(), closing_reason = 'returned' WHERE alarm_id = $1", [alarm.rows[0].id]);
+      await client.query("INSERT INTO alerts (kind, message, alarm_id) VALUES ('alarm', 'new excursion', $1)", [alarm.rows[0].id]);
     }
     finally
     {

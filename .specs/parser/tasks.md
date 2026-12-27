@@ -91,7 +91,7 @@ then the [website tasks](../website/tasks.md) and
 - [x] **PT-016 Equipment state and device replies.** Tables for fan,
   heater stage, humidifier, light, and window states, water levels, and
   device information replies (PAR-016).
-- [ ] **PT-017 Application tables.** Users, roles and permissions,
+- [x] **PT-017 Application tables.** Users, roles and permissions,
   alerts (with category, status, acknowledgement, and closing reason),
   alarms, notification preferences, and each user's temperature display
   unit (API-021, API-030, API-031, API-034,

@@ -139,6 +139,10 @@ reported positions with board and receive timestamps.
 Equipment and water-level readings retain board and receive timestamps; device
 information replies retain their parsed fields, raw line, and receive time.
 Window automatic-mode replies have their own reading table.
+Application tables store users, role and permission assignments, temperature
+unit and notification preferences, alarms, and alerts. Category values and
+authentication remain undecided; the schema does not invent them. Alarm
+alerts have at most one open row per alarm while retaining closed history.
 The parser continues serial work for other boards through one board's failures.
 When PostgreSQL is unavailable, the parser exposes the database-link failure,
 does not claim writes succeeded, and sends an alert to the Controller/API when
