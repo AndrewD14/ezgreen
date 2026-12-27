@@ -75,7 +75,7 @@ effects as the matching website page.
 
 - [ ] **MT-020 Dashboard.** Current values above charts; swipeable chart
   history with Previous/Next fallback that does not block vertical
-  scrolling; sun times; attention summary (MOB-010). Built for one zone;
+  scrolling; sun times; attention summary (MOB-010). Implement initially for one zone;
   several zones are MT-037.
 - [ ] **MT-021 Plants and Add plant.** Cards, open detail, remove with
   confirmation, Add plant screen (MOB-011).

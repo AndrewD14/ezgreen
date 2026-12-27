@@ -90,7 +90,8 @@ to use them (WEB-015).
   charts; 30 days of day and night averages in seven-day windows with
   chart scrolling (Previous/Next buttons if scrolling is not practical);
   fallback days marked; today's sun times and the current time; attention
-  summary (WEB-020–023). Built for one zone; several zones are WT-036.
+  summary (WEB-020–023). Implement initially for one zone; several zones are
+  WT-036.
 - [ ] **WT-021 Plants.** Cards with picture, name, board and plant number,
   moisture, last updated, and flags; title or picture opens Plant detail;
   Remove with confirmation; Add opens Add plant (WEB-030, WEB-031, WEB-039).

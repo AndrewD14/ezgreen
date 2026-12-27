@@ -102,8 +102,8 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
 
 - [ ] **CT-030 Dashboard.** Current temperature and humidity, 30 days of
   day and night averages split by sun times (06:00–18:00 fallback, marked),
-  today's sun times, and the attention summary (WEB-020–023). Built and
-  tested for one zone; how several zones are combined is CT-039.
+  today's sun times, and the attention summary (WEB-020–023). The dashboard
+  read is not implemented; how several zones are combined is CT-039.
 - [ ] **CT-031 Plants.** Active plant list, plant history list with
   filters, plant detail with 30-day moisture and daily summary, and the
   plant flags in WEB-031 (WEB-030–036).
