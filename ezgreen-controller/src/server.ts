@@ -201,6 +201,45 @@ export async function createServer(pool: pg.Pool, websiteSecret: string, history
       return reply;
     }
   });
+  app.get("/internal/plants/config", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    try
+    {
+      const { rows } = await pool.query(`
+        SELECT p.id, p.name, p.image_url AS "imageUrl", p.board_id AS "boardId", b.name AS "boardName",
+          p.device AS "recordedBoard", p.plant AS "plantNumber", p.moisture_low AS "moistureLow",
+          p.moisture_high AS "moistureHigh", p.watering_enabled AS "wateringEnabled",
+          p.pot_size AS "potSize", p.plant_type AS "plantType", p.plant_sensor_id AS "legacySensorId",
+          b.id IS NULL OR b.deleted_at IS NOT NULL OR NOT COALESCE(b.enabled, false)
+            OR COALESCE(b.maintenance_disabled, false) AS "boardDisabled",
+          NULL AS "connectionState",
+          CASE WHEN s.id IS NULL THEN NULL ELSE json_build_object(
+            'id', s.id::text, 'name', s.name, 'boardId', s.board_id::text, 'enabled', s.enabled,
+            'calibrationLow', s.calibration_low, 'calibrationHigh', s.calibration_high
+          ) END AS sensor,
+          CASE WHEN v.id IS NULL THEN NULL ELSE json_build_object(
+            'id', v.id::text, 'name', v.name, 'boardId', v.board_id::text, 'enabled', v.enabled
+          ) END AS valve,
+          CASE WHEN pump.id IS NULL THEN NULL ELSE json_build_object(
+            'id', pump.id::text, 'name', pump.name, 'boardId', pump.board_id::text, 'enabled', pump.enabled
+          ) END AS pump
+        FROM plants p
+        LEFT JOIN boards b ON b.id = p.board_id
+        LEFT JOIN devices s ON s.assigned_plant_id = p.id AND s.device_type = 'moisture_sensor' AND s.deleted_at IS NULL
+        LEFT JOIN devices v ON v.assigned_plant_id = p.id AND v.device_type = 'valve' AND v.deleted_at IS NULL
+        LEFT JOIN plant_water_pumps pw ON pw.plant_id = p.id AND pw.deleted_at IS NULL
+        LEFT JOIN devices pump ON pump.id = pw.pump_device_id AND pump.deleted_at IS NULL
+        WHERE p.deleted_at IS NULL ORDER BY p.id
+      `);
+      return { items: rows };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
   app.get<{ Querystring: Record<string, unknown> }>("/internal/plants/history", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;

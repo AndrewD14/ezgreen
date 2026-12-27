@@ -93,6 +93,15 @@ missing boards are flagged and `connectionState` is null (unknown). Current
 readings, reported equipment/window states, scheduled actions, and live
 refresh are not implemented by this route.
 
+`GET /internal/plants/config` returns stored active plant configuration and
+current registry sensor, valve, and pump assignments to ADMIN and USER. The
+device `enabled` fields are stored settings, not effective or confirmed board
+state. `boardDisabled` reflects board configuration and `connectionState` is
+unknown. `legacySensorId` is a separate legacy assignment; a null registry
+sensor does not establish that no legacy sensor exists. `imageUrl` is only a
+stored reference, not an image-serving endpoint. Current moisture, error and
+staleness flags, board confirmation, and live refresh are not provided.
+
 `GET /internal/history/full` requires the trusted identity headers and permits
 both ADMIN and USER. It streams one consistent PostgreSQL snapshot as UTF-8
 newline-delimited JSON, with `Cache-Control: no-store`. Each line is one record:

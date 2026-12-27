@@ -412,6 +412,72 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally { await app.close(); }
   }, 30000);
 
+  it("reads active plant configuration without claiming current board or sensor state", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    try
+    {
+      const users = await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('plant-config-user', true, 'F', false), ('plant-config-admin', true, 'F', false) RETURNING id, display_name`);
+      const user = users.rows.find((row) => row.display_name === "plant-config-user").id;
+      const admin = users.rows.find((row) => row.display_name === "plant-config-admin").id;
+      for(const [id, code] of [[user, "USER"], [admin, "ADMIN"]])
+      {
+        const found = await pool.query("SELECT id FROM roles WHERE code = $1 AND deleted_at IS NULL", [code]);
+        const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ($1) RETURNING id", [code])).rows[0].id;
+        await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [id, role]);
+      }
+      const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate, enabled)
+        VALUES ('plant-config-board', 'plant', 'plant-config-port', 1000000, false) RETURNING id`)).rows[0].id;
+      const plants = await pool.query(`INSERT INTO plants
+        (name, device, plant, board_id, moisture_low, moisture_high, watering_enabled, deleted_at)
+        VALUES ('plant-config-active', 'plant-config-board', 1, $1, 20, 70, true, NULL),
+          ('plant-config-without-board', 'plant-config-missing', 1, NULL, NULL, NULL, false, NULL),
+          ('plant-config-removed', 'plant-config-board', 2, $1, 20, 70, true, now())
+        RETURNING id, name`, [board]);
+      const plant = (name: string) => plants.rows.find((row) => row.name === name).id;
+      const legacySensor = (await pool.query(`INSERT INTO plant_sensors (device, serial_bus, board, port)
+        VALUES ('plant-config-missing', 1, 1, 1) RETURNING id`)).rows[0].id;
+      await pool.query("UPDATE plants SET plant_sensor_id = $1 WHERE id = $2",
+        [legacySensor, plant("plant-config-without-board")]);
+      const devices = await pool.query(`INSERT INTO devices
+        (name, device_type, board_id, assigned_plant_id, enabled, calibration_low, calibration_high)
+        VALUES ('plant-config-sensor', 'moisture_sensor', $1, $2, false, 1, 2),
+          ('plant-config-valve', 'valve', $1, $2, true, NULL, NULL),
+          ('plant-config-pump', 'water_pump', $1, NULL, true, NULL, NULL)
+        RETURNING id, name`, [board, plant("plant-config-active")]);
+      const device = (name: string) => devices.rows.find((row) => row.name === name).id;
+      await pool.query("INSERT INTO plant_water_pumps (plant_id, pump_device_id) VALUES ($1, $2)",
+        [plant("plant-config-active"), device("plant-config-pump")]);
+      const url = "/internal/plants/config";
+      expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const response = await app.inject({ method: "GET", url, headers });
+      expect(response.statusCode).toBe(200);
+      const items = response.json().items;
+      expect(items.find((item) => item.id === plant("plant-config-active"))).toEqual(expect.objectContaining({
+        name: "plant-config-active", boardId: board, boardName: "plant-config-board", recordedBoard: "plant-config-board",
+        plantNumber: 1, moistureLow: 20, moistureHigh: 70, wateringEnabled: true,
+        boardDisabled: true, connectionState: null, legacySensorId: null,
+        sensor: { id: device("plant-config-sensor"), name: "plant-config-sensor", boardId: board,
+          enabled: false, calibrationLow: 1, calibrationHigh: 2 },
+        valve: { id: device("plant-config-valve"), name: "plant-config-valve", boardId: board, enabled: true },
+        pump: { id: device("plant-config-pump"), name: "plant-config-pump", boardId: board, enabled: true },
+      }));
+      expect(items.find((item) => item.id === plant("plant-config-without-board"))).toEqual(expect.objectContaining({
+        boardId: null, boardDisabled: true, connectionState: null, legacySensorId: legacySensor,
+        sensor: null, valve: null, pump: null,
+      }));
+      expect(items.some((item) => item.id === plant("plant-config-removed"))).toBe(false);
+      expect((await app.inject({ method: "GET", url, headers: { ...headers, "x-ezgreen-user-id": admin } })).statusCode).toBe(200);
+      await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
+      expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);
+    }
+    finally { await app.close(); }
+  }, 30000);
+
   it("reads stored environment configuration for both roles without presenting it as live state", async () =>
   {
     const pool = createPool({ ...settings, database });

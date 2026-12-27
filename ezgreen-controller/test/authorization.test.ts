@@ -99,6 +99,11 @@ describe("trusted identity and roles", () =>
       const environment = await app.inject({ method: "GET", url: "/internal/environment/config", headers: trusted });
       expect(environment.statusCode).toBe(503);
       expect(environment.body).not.toContain("private environment detail");
+      query.mockResolvedValueOnce({ rows: [{ allowed: true }] })
+        .mockRejectedValueOnce(new Error("private plant config detail"));
+      const plantConfig = await app.inject({ method: "GET", url: "/internal/plants/config", headers: trusted });
+      expect(plantConfig.statusCode).toBe(503);
+      expect(plantConfig.body).not.toContain("private plant config detail");
     }
     finally
     {

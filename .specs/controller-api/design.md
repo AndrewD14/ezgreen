@@ -168,6 +168,14 @@ coalescing are still open.
 
 ## Plant history list
 
+`GET /internal/plants/config` allows ADMIN and USER to read stored active
+plant settings and registry sensor, valve, and pump assignments in one
+snapshot. A legacy sensor ID is reported separately from the registry sensor.
+Device enabled flags are configured values, not confirmation of effective
+operation. The response includes no current moisture, error or staleness
+flags, or live board state; `connectionState` is unknown. A stored image URL
+is a reference only and does not implement image upload or serving.
+
 `GET /internal/plants/history` allows ADMIN and USER to list current and
 soft-deleted plants. It accepts `status=all|active|deleted` (default `all`)
 and `before` for ID-descending pages of at most 50, returning `items` and
