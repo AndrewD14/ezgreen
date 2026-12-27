@@ -23,7 +23,7 @@
 | `cs;w;s#;b#;p#;id\n` | Serial bus: int; board: int; port: int; calibration ID: int | Calibrate a water-level sensor |
 | `ce;p#\n` | Plant: int | Clear a plant error |
 | `di;d;#\n` | Device type: `p` plant, `s` plant sensor, `v` water valve, `V` assigned water pump, `w` water-level sensor, or `W` water pump; device number: int | Request device information |
-| `dn\n` || Done message sent to let controller know configuration is complete |
+| `dn\n` | None | Tells the board that the parser has finished sending configuration and the board can begin normal operation |
 | `ip\n` | None | Initialize a new plant configuration. This removes all plants currently stored in Arduino memory |
 | `pe;p#;s\n` | Plant: int; state: `1` = enable, `0` = disable | Enable or disable plant watering |
 | `pt;#\n` | Interval: int seconds | Set the interval between plant-moisture readings |
@@ -104,7 +104,7 @@
 | `cH;z#;s\n` | Zone: int; stage: `0` = off, `1` = stage 1, `2` = stage 2 | Manually control zone heating |
 | `cM;z#;s\n` | Zone: int; state: `1` = on, `0` = off | Manually control zone humidifiers |
 | `di;d;#\n` | Device type: `F`, `H`, `h`, `L`, `l`, `T`, or `z`; device number: int | Request device or zone information |
-| `dn\n` | | Done message sent to let controller know configuration is complete |
+| `dn\n` | None | Tells the board that the parser has finished sending configuration and the board can begin normal operation |
 | `ec;z#;s\n` | Zone: int; state: `1` = enable, `0` = disable | Enable or disable automatic zone cooling |
 | `eh;z#;s\n` | Zone: int; state: `1` = enable, `0` = disable | Enable or disable automatic zone heating |
 | `eH;z#;s\n` | Zone: int; state: `1` = enable, `0` = disable | Enable or disable automatic zone humidity |

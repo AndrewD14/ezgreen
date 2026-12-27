@@ -1,0 +1,21 @@
+[Unit]
+Description=EZGreen greenhouse parser
+After=network.target
+
+[Service]
+Type=simple
+User=ezgreen
+Group=ezgreen
+WorkingDirectory=/opt/ezgreen/ezgreen-parser
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/ezgreen/parser.env
+ExecStart=/usr/bin/node /opt/ezgreen/ezgreen-parser/dist/main.js
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

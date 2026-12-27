@@ -8,6 +8,7 @@
 # env files
 .env*
 !.env.example
+!.env.e2e.example
 
 # logs
 npm-debug.log*

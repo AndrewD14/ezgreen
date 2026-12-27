@@ -1,6 +1,8 @@
 // Parses replies from the greenhouse Arduinos ("Greenhouse Serial Message Formatting").
 // Outgoing commands are not handled here.
 
+import type { BoardType } from "./boardType.js";
+
 export type OnOff = "on" | "off";
 export type WindowPosition = "front" | "side" | "top";
 export type WindowState = "open" | "closed";
@@ -13,7 +15,13 @@ export type DeviceInfoType =
   | "humidityTempSensor"
   | "light"
   | "luminositySensor"
-  | "zone";
+  | "zone"
+  | "plantSettings"
+  | "plantSensor"
+  | "plantValve"
+  | "plantPumpAssignment"
+  | "waterLevelSensor"
+  | "waterPump";
 
 export type ParsedMessage =
   | { kind: "plantMoisture"; plant: number; value: number; wateringAttempt: number; timestamp: number }
@@ -28,7 +36,8 @@ export type ParsedMessage =
   | { kind: "zoneHeat"; zone: number; state: OnOff; stage: number | null; timestamp: number }
   | { kind: "zoneHumidifier"; zone: number; state: OnOff; timestamp: number }
   | { kind: "windowState"; position: WindowPosition; state: WindowState; timestamp: number }
-  | { kind: "deviceInfo"; device: DeviceInfoType; id: number; fields: string[] }
+  | { kind: "windowAutomatic"; frontOpen: boolean; frontClose: boolean; sideOpen: boolean; sideClose: boolean; topOpen: boolean; topClose: boolean; timestamp: number }
+  | { kind: "deviceInfo"; device: DeviceInfoType; id: number; fields: (string | number)[] }
   | { kind: "ready" }
   | ErrorMessage
   | { kind: "unknown"; reason: string };
@@ -142,18 +151,33 @@ const ERROR_TABLES: Record<string, { scope: ErrorScope; table: Record<string, Er
   U: { scope: "board", table: BOARD_ERRORS },
 };
 
-const DEVICE_INFO_PREFIX: Record<string, DeviceInfoType> = {
-  dF: "fan",
-  dT: "heater",
-  dH: "humidifier",
-  dh: "humidityTempSensor",
-  dL: "light",
-  dl: "luminositySensor",
-  dZ: "zone",
+type InfoField = "integer" | "scaled" | "char";
+
+const DEVICE_INFO: Record<string, { device: DeviceInfoType; fields: InfoField[] }> = {
+  dp: { device: "plantSettings", fields: ["scaled", "scaled"] },
+  ds: { device: "plantSensor", fields: ["integer", "integer", "integer", "scaled", "scaled"] },
+  dv: { device: "plantValve", fields: ["integer", "integer", "integer", "integer", "integer"] },
+  dw: { device: "plantPumpAssignment", fields: ["integer"] },
+  dW: { device: "waterPump", fields: ["integer", "integer", "integer"] },
+  dF: { device: "fan", fields: ["integer", "integer", "integer", "integer"] },
+  dT: { device: "heater", fields: ["integer", "integer", "integer", "integer", "integer", "integer", "integer", "integer"] },
+  dH: { device: "humidifier", fields: ["integer", "integer", "integer", "integer"] },
+  dh: { device: "humidityTempSensor", fields: ["char", "integer", "integer", "integer", "integer", "char", "char"] },
+  dL: { device: "light", fields: ["integer", "integer", "integer", "integer"] },
+};
+
+const WATER_LEVEL_INFO: { device: DeviceInfoType; fields: InfoField[] } = {
+  device: "waterLevelSensor", fields: ["integer", "integer", "integer", "scaled", "scaled"],
+};
+const LUMINOSITY_INFO: { device: DeviceInfoType; fields: InfoField[] } = {
+  device: "luminositySensor", fields: ["integer", "integer", "integer", "integer", "char", "char"],
 };
 
 const WINDOW_POSITION: Record<string, WindowPosition> = { f: "front", s: "side", t: "top" };
 const WINDOW_STATE: Record<string, WindowState> = { o: "open", c: "closed" };
+const READING_FIELD_COUNTS: Record<string, number> = {
+  pm: 5, gw: 4, gh: 4, gl: 4, gt: 4, gZ: 4, gH: 4, gL: 4, zF: 4, zH: 4,
+};
 
 class FieldError extends Error {}
 
@@ -163,9 +187,10 @@ function int(fields: string[], index: number, label: string): number
 
   if(raw === undefined || raw === "") throw new FieldError(`missing ${label}`);
 
+  if(!/^-?\d+$/.test(raw)) throw new FieldError(`${label} is not an integer: "${raw}"`);
   const n = Number(raw);
 
-  if(!Number.isInteger(n)) throw new FieldError(`${label} is not an integer: "${raw}"`);
+  if(!Number.isSafeInteger(n)) throw new FieldError(`${label} is outside the safe integer range: "${raw}"`);
 
   return n;
 }
@@ -185,10 +210,19 @@ function onOff(fields: string[], index: number, label: string): OnOff
   throw new FieldError(`${label} must be on/off: "${raw}"`);
 }
 
+function boolean(fields: string[], index: number, label: string): boolean
+{
+  const raw = fields[index];
+
+  if(raw === "1" || raw === "true") return true;
+  if(raw === "0" || raw === "false") return false;
+  throw new FieldError(`${label} must be 0/1 or false/true: "${raw}"`);
+}
+
 function lookup<T>(table: Record<string, T>, fields: string[], index: number, label: string): T
 {
   const raw = fields[index];
-  const value = raw === undefined ? undefined : table[raw];
+  const value = raw === undefined || !Object.hasOwn(table, raw) ? undefined : table[raw];
 
   if(value === undefined) throw new FieldError(`invalid ${label}: "${raw}"`);
 
@@ -211,19 +245,22 @@ function parseError(code: string, fields: string[]): ParsedMessage
     detail: null,
   };
 
-  // Unknown codes and U### echoes keep whatever followed the code as text.
-  if(!known || known.params.length === 0)
+  // Unknown codes and U101–U104 echoes keep whatever followed the code as text.
+  if(!known || ["U101", "U102", "U103", "U104"].includes(code))
   {
     message.detail = fields.length > 1 ? fields.slice(1).join(";") : null;
 
     return message;
   }
 
+  if(fields.length !== known.params.length + 1)
+  {
+    throw new FieldError(`expected ${known.params.length} parameter(s), got ${fields.length - 1}`);
+  }
+
   known.params.forEach((param, i) =>
   {
     const index = i + 1;
-
-    if(fields[index] === undefined || fields[index] === "") return;
 
     const value = int(fields, index, param);
 
@@ -239,11 +276,41 @@ function parseError(code: string, fields: string[]): ParsedMessage
   return message;
 }
 
-function parseFields(prefix: string, f: string[]): ParsedMessage
+function parseDeviceInfo(prefix: string, f: string[], boardType?: BoardType): ParsedMessage | null
 {
+  if(prefix === "dZ") return { kind: "deviceInfo", device: "zone", id: int(f, 1, "id"), fields: f.slice(2) };
+  let info = Object.hasOwn(DEVICE_INFO, prefix) ? DEVICE_INFO[prefix] : undefined;
+
+  if(prefix === "dl")
+  {
+    if(boardType === "plant") info = WATER_LEVEL_INFO;
+    else if(boardType === "environment") info = LUMINOSITY_INFO;
+    else throw new FieldError("board type is required to interpret dl");
+  }
+
+  if(!info) return null;
+  if(f.length !== info.fields.length + 2) throw new FieldError(`expected ${info.fields.length} information field(s)`);
+  const fields = info.fields.map((type, index) => {
+    const field = index + 2;
+    const label = `field ${index + 1}`;
+
+    if(type === "integer") return int(f, field, label);
+    if(type === "scaled") return scaled(f, field, label);
+    if(!/^[\x20-\x7e]$/.test(f[field])) throw new FieldError(`${label} must be a printable character`);
+    return f[field];
+  });
+  return { kind: "deviceInfo", device: info.device, id: int(f, 1, "id"), fields };
+}
+
+function parseFields(prefix: string, f: string[], boardType?: BoardType): ParsedMessage
+{
+  const expected = Object.hasOwn(READING_FIELD_COUNTS, prefix) ? READING_FIELD_COUNTS[prefix] : undefined;
+
+  if(expected !== undefined && f.length !== expected) throw new FieldError(`expected ${expected - 1} field(s)`);
   switch(prefix)
   {
-    case "dn":
+    case "cfgok":
+      if(f.length !== 1) throw new FieldError("unexpected acknowledgement fields");
       return { kind: "ready" };
 
     case "pm":
@@ -285,18 +352,41 @@ function parseFields(prefix: string, f: string[]): ParsedMessage
     case "zT":
     {
       // zT;zone;off;timestamp  |  zT;zone;stage;on;timestamp
-      if(f[2] === "off") return { kind: "zoneHeat", zone: int(f, 1, "zone"), state: "off", stage: null, timestamp: int(f, 3, "timestamp") };
+      if(f[2] === "off")
+      {
+        if(f.length !== 4) throw new FieldError("expected heat-off fields");
+        return { kind: "zoneHeat", zone: int(f, 1, "zone"), state: "off", stage: null, timestamp: int(f, 3, "timestamp") };
+      }
+
+      if(f.length !== 5 || f[3] !== "on") throw new FieldError("expected heat-on fields");
+      const stage = int(f, 2, "stage");
+
+      if(stage !== 1 && stage !== 2) throw new FieldError("stage must be 1 or 2");
 
       return {
         kind: "zoneHeat",
         zone: int(f, 1, "zone"),
-        state: onOff(f, 3, "state"),
-        stage: int(f, 2, "stage"),
+        state: "on",
+        stage,
         timestamp: int(f, 4, "timestamp"),
       };
     }
 
     case "wc":
+      if(f.length === 8)
+      {
+        return {
+          kind: "windowAutomatic",
+          frontOpen: boolean(f, 1, "frontOpen"),
+          frontClose: boolean(f, 2, "frontClose"),
+          sideOpen: boolean(f, 3, "sideOpen"),
+          sideClose: boolean(f, 4, "sideClose"),
+          topOpen: boolean(f, 5, "topOpen"),
+          topClose: boolean(f, 6, "topClose"),
+          timestamp: int(f, 7, "timestamp"),
+        };
+      }
+      if(f.length !== 4) throw new FieldError("expected window position or automatic configuration fields");
       return {
         kind: "windowState",
         position: lookup(WINDOW_POSITION, f, 1, "position"),
@@ -306,9 +396,9 @@ function parseFields(prefix: string, f: string[]): ParsedMessage
 
     default:
     {
-      const device = DEVICE_INFO_PREFIX[prefix];
+      const info = parseDeviceInfo(prefix, f, boardType);
 
-      if(device) return { kind: "deviceInfo", device, id: int(f, 1, "id"), fields: f.slice(2) };
+      if(info) return info;
 
       return { kind: "unknown", reason: `unrecognized prefix "${prefix}"` };
     }
@@ -332,6 +422,7 @@ export function messageKey(message: ParsedMessage): string
     case "zoneHeat":
     case "zoneHumidifier": return `${message.kind}:${message.zone}`;
     case "windowState": return `${message.kind}:${message.position}`;
+    case "windowAutomatic": return message.kind;
     case "deviceInfo": return `${message.kind}:${message.device}:${message.id}`;
     case "error": return `${message.kind}:${message.code}`;
     case "ready":
@@ -339,8 +430,10 @@ export function messageKey(message: ParsedMessage): string
   }
 }
 
-export function parseMessage(line: string): ParsedMessage
+export function parseMessage(line: string, boardType?: BoardType): ParsedMessage
 {
+  if(line.includes("\0")) return { kind: "unknown", reason: "NUL character in message" };
+
   // Some replies are documented wrapped in parens or with ':' after the prefix; normalize both.
   const normalized = line.trim().replace(/^\((.*)\)$/, "$1").replace(/^([A-Za-z]{2}):/, "$1;");
 
@@ -356,7 +449,7 @@ export function parseMessage(line: string): ParsedMessage
   {
     if(/^[PEWU]\d{3}$/.test(prefix)) return parseError(prefix, fields);
 
-    return parseFields(prefix, fields);
+    return parseFields(prefix, fields, boardType);
   }
   catch(err)
   {
