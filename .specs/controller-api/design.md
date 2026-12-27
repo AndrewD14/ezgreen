@@ -339,6 +339,12 @@ and disconnection alerts remain unimplemented; concurrent clearing must be
 coordinated with error processing. The parser may drop notifications; missed
 reports are not yet reconciled into alerts.
 
+When reconciliation is first enabled, begin generating board-error alerts
+from new reports; leave older reports in diagnostic history rather than
+assuming uncleared reports are still active. If the controller misses an
+entire disconnection and reconnection, do not backfill an alert for that
+outage; alert if the board is still disconnected when reconciliation runs.
+
 Persist alerts independently from notification delivery. Connected clients
 receive authorized alert refresh signals. The database-outage notice described
 above is the exception while persistence is unavailable. A mobile

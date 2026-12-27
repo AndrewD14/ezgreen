@@ -83,7 +83,9 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   reports, groups identical sources into one open alert, and transactionally
   deduplicates notification IDs. Missed-event reconciliation, other event
   handling, and error clearing remain. A disconnection alert must close when
-  the serial connection returns; this is not implemented.
+  the serial connection returns; this is not implemented. Reconciliation starts
+  with new board errors and only raises a missed disconnection if the board is
+  still offline.
 - [ ] **CT-023 Topics and relay.** Map each change to its broad and narrow
   topics (the website's "Page topics" table), authorize subscriptions,
   remove them when permissions change, and relay refresh-only signals to
