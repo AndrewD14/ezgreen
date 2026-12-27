@@ -33,6 +33,19 @@ export function validDatabaseId(value: unknown): value is string
   return typeof value === "string" && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
 }
 
+export async function hasRole(pool: pg.Pool, userId: string, requiredRole: "ADMIN" | "USER"): Promise<boolean>
+{
+  const result = await pool.query<{ allowed: boolean }>(`
+    SELECT EXISTS (
+      SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+      WHERE ur.user_id = u.id AND ur.deleted_at IS NULL
+        AND r.deleted_at IS NULL AND (r.code = 'ADMIN' OR ($2 = 'USER' AND r.code = 'USER'))
+    ) AS allowed
+    FROM app_users u WHERE u.id = $1::bigint AND u.enabled AND u.deleted_at IS NULL
+  `, [userId, requiredRole]);
+  return result.rows[0]?.allowed === true;
+}
+
 export async function authorize(
   request: FastifyRequest,
   reply: FastifyReply,
@@ -51,15 +64,7 @@ export async function authorize(
   let allowed: boolean;
   try
   {
-    const result = await pool.query<{ allowed: boolean }>(`
-      SELECT EXISTS (
-        SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
-        WHERE ur.user_id = u.id AND ur.deleted_at IS NULL
-          AND r.deleted_at IS NULL AND (r.code = 'ADMIN' OR ($2 = 'USER' AND r.code = 'USER'))
-      ) AS allowed
-      FROM app_users u WHERE u.id = $1::bigint AND u.enabled AND u.deleted_at IS NULL
-    `, [userId, requiredRole]);
-    allowed = result.rows[0]?.allowed === true;
+    allowed = await hasRole(pool, userId, requiredRole);
   }
   catch(error)
   {

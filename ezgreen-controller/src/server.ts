@@ -7,6 +7,12 @@ import { authorize, hasTrustedSecret, validDatabaseId } from "./authorization.ts
 import { databaseFailure } from "./errors.ts";
 import { downloadHistory, recentHistoryKinds, type RecentHistoryKind } from "./history/download.ts";
 import { readParserDiagnostics } from "./parserDiagnostics.ts";
+import { TopicHub } from "./topics.ts";
+
+declare module "fastify"
+{
+  interface FastifyInstance { topicHub: TopicHub }
+}
 
 interface OpenAlert
 {
@@ -99,12 +105,30 @@ export async function createServer(
     logger: { redact: ["req.headers.authorization", "req.headers.x-ezgreen-secret", "req.headers.x-ezgreen-parser-secret"] },
     logController: new LogController({ disableRequestLogging: true }),
   });
-  await app.register(websocket);
+  await app.register(websocket, { options: { maxPayload: 8192 } });
+  const topicHub = new TopicHub(pool, (message) => app.log.warn(message));
+  app.decorate("topicHub", topicHub);
   app.addHook("onClose", async () => {
+    topicHub.close();
     try { if(historyPool !== pool) await historyPool.end(); }
     finally { await pool.end(); }
   });
   app.get("/health", async () => ({ status: "ok" }));
+  app.get("/internal/subscriptions", {
+    websocket: true,
+    preValidation: async (request, reply) => {
+      const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+      if(userId === null) return reply;
+    },
+  }, (socket, request) => {
+    const userId = request.headers["x-ezgreen-user-id"];
+    if(!validDatabaseId(userId))
+    {
+      socket.close(1008, "Invalid identity");
+      return;
+    }
+    topicHub.attach(socket, userId);
+  });
   app.post("/internal/parser/events", {
     bodyLimit: 65536,
     onRequest: async (request, reply) => {

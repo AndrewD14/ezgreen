@@ -52,8 +52,8 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   USER can use normal pages and controls but not ADMIN operations. Deny when
   roles cannot be loaded (API-010, API-022).
   Progress: the shared role check supports ADMIN and USER and fails closed.
-  Diagnostics and inventory require ADMIN; future routes and subscriptions
-  must apply the appropriate check.
+  Diagnostics and inventory require ADMIN; core subscriptions recheck USER
+  access. Future routes and subscriptions must apply the appropriate check.
 - [ ] **CT-013 USER permissions.** Implement the approved USER access to
   normal pages and actions, including plants, windows, alarms, and the user's
   own preferences. Deny ADMIN pages and operations (WEB-006, API-010).
@@ -87,6 +87,10 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   remove them when permissions change, and relay refresh-only signals to
   the website server over a WebSocket (API-025, API-026). Record final
   topic names in [design.md](design.md).
+  Progress: the internal WebSocket supports authorized core topics, subscribe,
+  unsubscribe, permission rechecks, and refresh delivery. No parser event or
+  application mutation is connected to it yet; event mapping, website
+  forwarding, remaining topics, and reconnect refresh remain.
 - [ ] **CT-024 Board initialization status.** Expose each board's
   initialization and connection state from the parser (API-017).
 - [ ] **CT-025 Database outage recovery.** Send one emergency outage notice

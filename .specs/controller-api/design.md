@@ -65,8 +65,7 @@ ADMIN for restricted operations. A database migration renames active legacy
 it stops if a corresponding ADMIN or USER role already exists.
 Permission lookup failures deny access.
 Error responses use `{ "error": { "code": "...", "message": "..." } }`
-without internal database details. Subscription authorization is not yet
-implemented.
+without internal database details.
 
 ## Request path
 
@@ -164,6 +163,29 @@ mapping remains to be finalized.
 Subscriptions are authorized when created and must be ended or re-evaluated
 when permissions change. On reconnect, clients re-fetch current state rather
 than depending on replay of missed signals.
+
+The trusted website server can open a loopback WebSocket at
+`/internal/subscriptions` using the same secret and internal user ID headers as
+protected HTTP requests. It must not expose those headers to clients. Send
+`{"type":"subscribe","topics":["plant","plant/123"]}` or `unsubscribe`;
+acknowledgements are `subscribed` or `unsubscribed` with the affected topics.
+The implemented topics are `dashboard`, `plant`, `environment`, `alert`, and
+`plant/{id}`. Invalid requests receive an `error` with code `validation`.
+There are at most 64 topics per connection and 8 KiB per message.
+
+The controller checks the current USER or ADMIN role at connection,
+subscription, before each refresh, and approximately every five seconds;
+revocation closes the subscription. Refreshes have
+`{"type":"refresh","topic":"plant","resourceId":"123"}` when an affected
+resource is known. A detected database connection outage sends
+`{"type":"database_unavailable"}` once to each existing connection until
+authorization succeeds again. Authorization failures prevent new
+subscriptions and refresh delivery. Reconnecting clients must re-fetch; no
+missed refresh replay is provided.
+
+This WebSocket is only an internal server-to-server channel. The website and
+mobile forwarding, parser-event and mutation producers, and topic mapping are
+not yet wired, so ordinary changes do not currently produce refreshes.
 
 The remaining event-to-topic mapping, WebSocket ownership details, and
 coalescing are still open.

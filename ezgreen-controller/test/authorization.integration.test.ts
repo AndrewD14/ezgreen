@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import { get } from "node:http";
 import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import pg from "pg";
+import WebSocket from "ws";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { databaseSettings } from "../../ezgreen-parser/scripts/database.mjs";
 import { createPool } from "../src/db.ts";
@@ -346,6 +348,33 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     {
       await app.close();
     }
+  }, 30000);
+
+  it("rechecks PostgreSQL roles before sending a subscribed refresh", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('subscription-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`,
+        { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["plant/1"] }));
+      expect(JSON.parse((await subscribed)[0].toString())).toEqual({ type: "subscribed", topics: ["plant/1"] });
+      await pool.query("UPDATE user_roles SET deleted_at = now() WHERE user_id = $1 AND role_id = $2", [user, role]);
+      const closed = once(socket, "close");
+      await app.topicHub.publish(["plant/1"], "1");
+      expect((await closed)[0]).toBe(1008);
+    }
+    finally { await app.close(); }
   }, 30000);
 
   it("provides an ADMIN-only inventory with disabled, missing-board and shared-pump assignments", async () =>

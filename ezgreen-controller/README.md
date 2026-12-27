@@ -17,6 +17,15 @@ read-only API. The parser and website secrets must differ.
 authentication boundary. Notification processing and live relay are not
 implemented: the endpoint returns 503 and does not accept events.
 
+The trusted website server can open `/internal/subscriptions` as a WebSocket
+with its normal identity headers, then send `subscribe` or `unsubscribe`
+messages with a `topics` array. The implemented topics are `dashboard`,
+`plant`, `environment`, `alert`, and `plant/{id}`. Roles are rechecked at
+subscription, before delivery, and periodically. Reconnects require a fresh
+data fetch. The website and mobile forwarding and event-to-topic mapping are
+not implemented, so ordinary changes do not yet trigger refreshes. See
+`.specs/controller-api/design.md` for the internal message shapes.
+
 Apply the parser's database migrations before using this controller. Migration
 `012` renames active `developer` and `regular` roles to `ADMIN` and `USER`
 without changing role IDs or assignments. It stops if the corresponding new
