@@ -81,11 +81,13 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   Progress: the parser sends a separate notification secret and event IDs
   stable across recovery replay. The controller validates committed board-error
   reports, groups identical sources into one open alert, and transactionally
-  deduplicates notification IDs. Missed-event reconciliation, other event
-  handling, and error clearing remain. With parser diagnostics enabled, a
+  deduplicates notification IDs. A database monitor reconciles new stored
+  board errors after a migration baseline, records malformed reports for
+  ADMIN diagnostics, and does not reopen already-cleared reports. Other event
+  handling and error clearing remain. With parser diagnostics enabled, a
   periodic monitor opens alerts for boards still disconnected and closes them
   on reconnection. It cannot determine live status while diagnostics are
-  unavailable. Reconciliation of board errors must start with new reports.
+  unavailable. Board-error refresh signals remain best-effort.
 - [ ] **CT-023 Topics and relay.** Map each change to its broad and narrow
   topics (the website's "Page topics" table), authorize subscriptions,
   remove them when permissions change, and relay refresh-only signals to

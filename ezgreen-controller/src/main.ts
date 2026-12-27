@@ -2,6 +2,7 @@ import { configFromEnv, loadEnv } from "./config.ts";
 import { createPool } from "./db.ts";
 import { createServer } from "./server.ts";
 import { ConnectionAlertMonitor } from "./connectionAlerts.ts";
+import { BoardErrorMonitor, InvalidBoardErrorReport } from "./boardErrorReconciliation.ts";
 
 async function main(): Promise<void>
 {
@@ -18,10 +19,17 @@ async function main(): Promise<void>
     : null;
   if(connectionAlerts) app.addHook("onClose", async () => { await connectionAlerts.close(); });
   else app.log.warn("Connection alert reconciliation is disabled because parser diagnostics are not configured");
+  const boardErrors = new BoardErrorMonitor(pool, app.topicHub,
+    (error) => app.log.error({
+      code: error instanceof Error ? error.name : "UNKNOWN",
+      ...(error instanceof InvalidBoardErrorReport ? { errorId: error.errorId } : {}),
+    }, "Board-error reconciliation failed"));
+  app.addHook("onClose", async () => { await boardErrors.close(); });
   try
   {
     await app.listen({ host: config.host, port: config.port });
     connectionAlerts?.start();
+    boardErrors.start();
   }
   catch(error)
   {

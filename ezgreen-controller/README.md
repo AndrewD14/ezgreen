@@ -16,8 +16,11 @@ read-only API. The parser and website secrets must differ.
 `PARSER_NOTIFICATION_SECRET` configures the separate parser notification
 authentication boundary. Committed board-error reports can create grouped
 alerts and signal `alert` and applicable broad page topics. Other parser events
-still return 503. The parser drops failed notifications, so missed errors are
-not yet reconciled and board-error alerts are not reliable. Error clearing is
+still return 503. The parser drops failed notifications. A separate database
+monitor reconciles post-baseline stored board errors in batches of up to 50
+about every five seconds, independently of parser diagnostics. It skips cleared
+reports, records malformed reports for ADMIN diagnostics and logs them, and
+retries database failures. Refresh delivery is best-effort; error clearing is
 not implemented.
 
 When parser diagnostics are configured and enabled, the controller checks
@@ -47,7 +50,9 @@ Apply the parser's database migrations before using this controller. Migration
 without changing role IDs or assignments. It stops if the corresponding new
 role already exists, so conflicting assignments can be reviewed before retrying.
 Migration `014` adds board-alert grouping and notification receipts; `015`
-adds disconnection-alert state.
+adds disconnection-alert state. Migration `016` sets a locked baseline so
+existing error reports remain diagnostic history, and adds reconciliation
+receipts for new reports.
 
 ```text
 npm install
@@ -105,10 +110,10 @@ recorded board names, so renaming or reusing a
 name can affect filtering; they do not track board IDs historically. Current
 board state, latest source messages, and parser database status are not yet
 available from these persisted-data routes.
-Error reports include their stored source, code, details, receipt time, and
-stored clear time. A null clear time does not confirm that an error remains
-active; board-error clear handling is not implemented. This is a recent
-50-record view, not complete error-history pagination.
+Error reports include their stored source, code, details, receipt time, stored
+clear time, and `reconciliationFailure` (null unless reconciliation rejected
+the report). A null clear time does not confirm that an error remains active;
+board-error clear handling is not implemented.
 
 `GET /internal/admin/diagnostics/live` requires ADMIN and fetches the parser's
 current diagnostics snapshot. It requires the parser API secret and returns

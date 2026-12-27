@@ -1,6 +1,7 @@
 import type pg from "pg";
 import { readParserDiagnostics, type ParserSnapshot } from "./parserDiagnostics.ts";
 import type { TopicHub } from "./topics.ts";
+import { PeriodicTask } from "./periodicTask.ts";
 
 export async function reconcileConnectionAlerts(pool: pg.Pool, snapshot: ParserSnapshot): Promise<boolean>
 {
@@ -35,13 +36,10 @@ export async function reconcileConnectionAlerts(pool: pg.Pool, snapshot: ParserS
 
 export class ConnectionAlertMonitor
 {
-  private timer: NodeJS.Timeout | null = null;
-  private active: Promise<void> | null = null;
-  private stopped = false;
+  private readonly task: PeriodicTask;
   private readonly pool: pg.Pool;
   private readonly topics: TopicHub;
   private readonly parser: { url: URL; secret: string };
-  private readonly report: (error: unknown) => void;
 
   constructor(
     pool: pg.Pool, topics: TopicHub, parser: { url: URL; secret: string }, report: (error: unknown) => void,
@@ -50,28 +48,11 @@ export class ConnectionAlertMonitor
     this.pool = pool;
     this.topics = topics;
     this.parser = parser;
-    this.report = report;
+    this.task = new PeriodicTask(() => this.check(), report);
   }
 
-  start(): void
-  {
-    if(this.timer || this.stopped) throw new Error("Connection alert monitor cannot be started");
-    const request = (): void => {
-      if(this.active) return;
-      this.active = this.check().catch(this.report).finally(() => { this.active = null; });
-    };
-    request();
-    this.timer = setInterval(request, 5000);
-    this.timer.unref();
-  }
-
-  async close(): Promise<void>
-  {
-    this.stopped = true;
-    if(this.timer) clearInterval(this.timer);
-    this.timer = null;
-    await this.active;
-  }
+  start(): void { this.task.start(); }
+  close(): Promise<void> { return this.task.close(); }
 
   private async check(): Promise<void>
   {

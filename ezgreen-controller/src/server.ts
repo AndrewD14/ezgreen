@@ -8,7 +8,7 @@ import { databaseFailure } from "./errors.ts";
 import { downloadHistory, recentHistoryKinds, type RecentHistoryKind } from "./history/download.ts";
 import { readParserDiagnostics } from "./parserDiagnostics.ts";
 import { TopicHub } from "./topics.ts";
-import { BoardErrorNotStored, boardAlert, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
+import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
 import type { BoardErrorSource } from "./parserBoardAlert.ts";
 
 declare module "fastify"
@@ -152,8 +152,7 @@ export async function createServer(
         const alertId = await storeBoardAlert(pool, event);
         if(alertId)
         {
-          const affected = event.detail.scope === "plant" ? ["plant", "dashboard"]
-            : event.detail.scope === "environment" || event.detail.scope === "window" ? ["environment"] : [];
+          const affected = boardAlertTopics(event.detail.scope);
           void Promise.all([
             topicHub.publish(["alert"], alertId),
             ...(affected.length ? [topicHub.publish(affected)] : []),
@@ -203,7 +202,9 @@ export async function createServer(
         reason, gap_ms AS "gapMs", chunk_bytes AS "chunkBytes", received_at AS "receivedAt"` },
     { path: "errors", table: "device_errors", time: "received_at",
       columns: `id, device AS board, scope, code, description, plant, pump,
-        target_type AS "targetType", target, detail, received_at AS "receivedAt", cleared_at AS "clearedAt"` },
+        target_type AS "targetType", target, detail, received_at AS "receivedAt", cleared_at AS "clearedAt",
+        (SELECT r.failure FROM parser_error_reconciliation_receipts r WHERE r.error_id = device_errors.id)
+          AS "reconciliationFailure"` },
   ] as const;
   for(const diagnostic of diagnostics)
   {

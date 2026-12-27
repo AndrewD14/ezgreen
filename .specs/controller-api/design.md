@@ -153,7 +153,8 @@ API, and website secrets must be independently generated.
 Committed events reuse the parser recovery journal ID when available; other
 notifications receive a fresh ID. Board-error receipts deduplicate IDs in
 the alert transaction and reject reuse with different content. These IDs do
-not recover dropped notifications; reconciliation remains necessary.
+not recover dropped notifications; the board-error database monitor reconciles
+eligible stored reports independently.
 
 The core topic names are `dashboard`, `plant`, `environment`, and `alert`,
 with resource-specific topics such as `plant/{id}`. Plant changes signal
@@ -336,14 +337,26 @@ one for a report dated before its recorded closure. A new plant error signals
 `alert` and `environment`. Narrow plant-error topics remain unimplemented
 because historical board assignments are not reliably identifiable. Error
 clearing remains unimplemented; concurrent clearing must be coordinated with
-error processing. The parser may drop notifications; missed board-error reports
-are not yet reconciled into alerts.
+error processing.
 
 When reconciliation is first enabled, begin generating board-error alerts
 from new reports; leave older reports in diagnostic history rather than
 assuming uncleared reports are still active. If the controller misses an
 entire disconnection and reconnection, do not backfill an alert for that
 outage; alert if the board is still disconnected when reconciliation runs.
+
+Migration `016` locks error writes while recording the existing maximum ID as
+the initial baseline. The controller scans post-baseline reports independently
+of parser diagnostics, in batches of at most 50 approximately every five
+seconds. It locks each selected row and commits its reconciliation receipt and
+any grouped alert together. Per-report receipts, rather than a moving cursor,
+allow lower-ID transactions that commit late to be processed. Reports already
+marked cleared do not open alerts. Invalid reports get a persistent failure
+receipt, appear in ADMIN diagnostics, and are logged without preventing later
+reports from being processed; they require operator intervention. Database
+failures are logged and retried on later checks. Newly opened alerts emit the
+same best-effort topic refreshes as the notification handler. Database scanning
+can become more expensive as retained reports and receipts grow.
 
 When parser diagnostics are configured, a monitor checks them approximately
 every five seconds. It opens a disconnection alert only when the live snapshot

@@ -20,6 +20,7 @@ import { NotificationClient } from "../../ezgreen-parser/src/notifications/clien
 import { PgSink } from "../../ezgreen-parser/src/sinks/pgSink.ts";
 import { messageKey, parseMessage } from "../../ezgreen-parser/src/serial/serialProtocol.ts";
 import { ConnectionAlertMonitor, reconcileConnectionAlerts } from "../src/connectionAlerts.ts";
+import { BoardErrorMonitor, InvalidBoardErrorReport, reconcileBoardErrors } from "../src/boardErrorReconciliation.ts";
 import type { ParserSnapshot } from "../src/parserDiagnostics.ts";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
@@ -472,6 +473,122 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       if(monitor) await monitor.close();
       await app.close();
       if(parser.listening) await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+    }
+  }, 30000);
+
+  it("reconciles post-baseline board errors without losing delayed commits or starving on invalid rows", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const app = await createServer(pool, secret, pool, null, parserSecret);
+    const delayed = await pool.connect();
+    let delayedOpen = false;
+    let monitor: BoardErrorMonitor | null = null;
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('reconciliation-admin', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'ADMIN' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('ADMIN') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      await pool.query(`INSERT INTO device_errors (device, scope, code, description)
+        VALUES ('recon-old', 'plant', 'P007', 'old report')`);
+      await pool.query(`UPDATE parser_error_reconciliation_state SET baseline_id =
+        (SELECT COALESCE(max(id), 0) FROM device_errors) WHERE singleton`);
+
+      await delayed.query("BEGIN");
+      delayedOpen = true;
+      const late = (await delayed.query(`INSERT INTO device_errors (device, scope, code, description)
+        VALUES ('recon-late', 'plant', 'P007', 'late commit') RETURNING id`)).rows[0].id;
+      const inserted = await pool.query(`INSERT INTO device_errors
+        (device, scope, code, description, cleared_at)
+        VALUES ('recon-new', 'plant', 'P007', 'new report', NULL),
+          ('recon-invalid', 'plant', 'BAD', 'invalid report', NULL),
+          ('recon-cleared', 'plant', 'P007', 'cleared report', now())
+        RETURNING id, device`);
+      const id = (device: string): string => inserted.rows.find((row) => row.device === device).id;
+      const source = { board: "recon-precision", scope: "plant", code: "P007",
+        plant: null, pump: null, target: null, targetId: null };
+      await pool.query(`INSERT INTO alerts (kind, message, opened_at, closed_at, parser_error_source)
+        VALUES ('board', 'earlier error', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00.123400Z', $1::jsonb)`,
+      [JSON.stringify(source)]);
+      await pool.query(`INSERT INTO device_errors (device, scope, code, description, received_at)
+        VALUES ('recon-precision', 'plant', 'P007', 'newer error', '2026-01-02T00:00:00.123456Z')`);
+      const at = "2026-01-02T03:04:05.000Z";
+      await pool.query(`INSERT INTO device_errors (device, scope, code, description, received_at)
+        VALUES ('recon-notified', 'plant', 'P007', 'already notified', $1)`, [at]);
+      const payload = {
+        eventId: randomUUID(), type: "alert", source: "board", board: "recon-notified",
+        kind: "error", key: "error:P007", message: "already notified", at,
+        detail: { kind: "error", scope: "plant", code: "P007", description: "already notified",
+          plant: null, pump: null, target: null, targetId: null, detail: null },
+      };
+      expect((await app.inject({ method: "POST", url: "/internal/parser/events",
+        headers: { "x-ezgreen-parser-secret": parserSecret }, payload })).statusCode).toBe(200);
+
+      await pool.query(`ALTER TABLE parser_error_reconciliation_receipts
+        ADD CONSTRAINT test_reconciliation_failure CHECK (failure IS NULL)`);
+      await expect(reconcileBoardErrors(pool)).rejects.toThrow();
+      expect((await pool.query(`SELECT count(*)::integer AS count FROM alerts
+        WHERE parser_error_source->>'board' = 'recon-new'`)).rows[0].count).toBe(0);
+      expect((await pool.query("SELECT count(*)::integer AS count FROM parser_error_reconciliation_receipts")).rows[0].count).toBe(0);
+      await pool.query("ALTER TABLE parser_error_reconciliation_receipts DROP CONSTRAINT test_reconciliation_failure");
+
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const socket = new WebSocket(`${address}/internal/subscriptions`, { headers });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["alert", "plant", "dashboard"] }));
+      await subscribed;
+      const messages: object[] = [];
+      socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      const failures: unknown[] = [];
+      monitor = new BoardErrorMonitor(pool, app.topicHub, (error) => failures.push(error));
+      monitor.start();
+      await vi.waitFor(() => expect(messages).toHaveLength(3));
+      await monitor.close();
+      expect(messages).toEqual(expect.arrayContaining([
+        { type: "refresh", topic: "alert" }, { type: "refresh", topic: "plant" },
+        { type: "refresh", topic: "dashboard" },
+      ]));
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toBeInstanceOf(InvalidBoardErrorReport);
+      expect((failures[0] as InvalidBoardErrorReport).errorId).toBe(id("recon-invalid"));
+      const diagnostic = await app.inject({
+        method: "GET", url: "/internal/admin/diagnostics/errors?board=recon-invalid", headers,
+      });
+      expect(diagnostic.json().items[0].reconciliationFailure).toBe("Invalid board error report");
+      const rows = await pool.query(`SELECT parser_error_source->>'board' AS board FROM alerts
+        WHERE parser_error_source->>'board' LIKE 'recon-%' AND closed_at IS NULL ORDER BY board`);
+      expect(rows.rows).toEqual([{ board: "recon-new" }, { board: "recon-notified" }, { board: "recon-precision" }]);
+      expect((await pool.query(`SELECT error_id, failure FROM parser_error_reconciliation_receipts
+        WHERE error_id = ANY($1::bigint[]) ORDER BY error_id`,
+      [[id("recon-new"), id("recon-invalid"), id("recon-cleared")]])).rows).toEqual([
+        { error_id: id("recon-new"), failure: null },
+        { error_id: id("recon-invalid"), failure: "Invalid board error report" },
+        { error_id: id("recon-cleared"), failure: null },
+      ]);
+
+      await delayed.query("COMMIT");
+      delayedOpen = false;
+      await pool.query(`INSERT INTO device_errors (device, scope, code, description)
+        VALUES ('recon-duplicate', 'plant', 'P007', 'repeat'), ('recon-duplicate', 'plant', 'P007', 'repeat')`);
+      const results = await Promise.all([reconcileBoardErrors(pool), reconcileBoardErrors(pool)]);
+      expect(results.flatMap((result) => result.failures)).toEqual([]);
+      expect(results.flatMap((result) => result.topics)).toContain("alert");
+      expect((await pool.query("SELECT error_id FROM parser_error_reconciliation_receipts WHERE error_id = $1", [late])).rowCount).toBe(1);
+      expect((await pool.query(`SELECT count(*)::integer AS count FROM alerts
+        WHERE parser_error_source->>'board' = 'recon-duplicate' AND closed_at IS NULL`)).rows[0].count).toBe(1);
+      expect(await reconcileBoardErrors(pool)).toEqual({ topics: [], failures: [] });
+    }
+    finally
+    {
+      if(delayedOpen) await delayed.query("ROLLBACK");
+      delayed.release();
+      if(monitor) await monitor.close();
+      await app.close();
     }
   }, 30000);
 

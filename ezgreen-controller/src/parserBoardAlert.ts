@@ -96,6 +96,30 @@ export function boardAlert(value: unknown): BoardAlert | null
 export class NotificationConflict extends Error {}
 export class BoardErrorNotStored extends Error {}
 
+export function boardAlertTopics(scope: BoardError["scope"]): string[]
+{
+  return scope === "plant" ? ["plant", "dashboard"]
+    : scope === "environment" || scope === "window" ? ["environment"] : [];
+}
+
+export async function insertBoardErrorAlert(client: pg.PoolClient, event: BoardAlert): Promise<string | null>
+{
+  const error = event.detail;
+  const source: BoardErrorSource = {
+    board: event.board, scope: error.scope, code: error.code,
+    plant: error.plant, pump: error.pump, target: error.target, targetId: error.targetId,
+  };
+  const result = await client.query<{ id: string }>(`
+    INSERT INTO alerts (kind, message, board_id, opened_at, parser_error_source)
+    SELECT 'board', $1, (SELECT id FROM boards WHERE name = $2 AND deleted_at IS NULL), $3::timestamptz, $4::jsonb
+    WHERE NOT EXISTS (SELECT 1 FROM alerts WHERE parser_error_source = $4::jsonb
+      AND closed_at IS NOT NULL AND closed_at >= $3::timestamptz)
+    ON CONFLICT (parser_error_source) WHERE parser_error_source IS NOT NULL AND closed_at IS NULL DO NOTHING
+    RETURNING id
+  `, [`${event.board}: ${event.message}`, event.board, event.at, JSON.stringify(source)]);
+  return result.rows[0]?.id ?? null;
+}
+
 export async function storeBoardAlert(pool: pg.Pool, event: BoardAlert): Promise<string | null>
 {
   const client = await pool.connect();
@@ -128,21 +152,10 @@ export async function storeBoardAlert(pool: pg.Pool, event: BoardAlert): Promise
     [event.board, error.scope, error.code, error.description, error.plant, error.pump, error.target, error.targetId, error.detail, event.at]);
     if(!stored.rowCount) throw new BoardErrorNotStored("Board error report was not found in the database");
 
-    const source: BoardErrorSource = {
-      board: event.board, scope: error.scope, code: error.code,
-      plant: error.plant, pump: error.pump, target: error.target, targetId: error.targetId,
-    };
-    const result = await client.query<{ id: string }>(`
-      INSERT INTO alerts (kind, message, board_id, opened_at, parser_error_source)
-      SELECT 'board', $1, (SELECT id FROM boards WHERE name = $2 AND deleted_at IS NULL), $3::timestamptz, $4::jsonb
-      WHERE NOT EXISTS (SELECT 1 FROM alerts WHERE parser_error_source = $4::jsonb
-        AND closed_at IS NOT NULL AND closed_at >= $3::timestamptz)
-      ON CONFLICT (parser_error_source) WHERE parser_error_source IS NOT NULL AND closed_at IS NULL DO NOTHING
-      RETURNING id
-    `, [`${event.board}: ${event.message}`, event.board, event.at, JSON.stringify(source)]);
+    const alertId = await insertBoardErrorAlert(client, event);
     await client.query("COMMIT");
     transaction = false;
-    return result.rows[0]?.id ?? null;
+    return alertId;
   }
   finally
   {
