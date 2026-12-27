@@ -158,6 +158,18 @@ than depending on replay of missed signals.
 The remaining event-to-topic mapping, WebSocket ownership details, and
 coalescing are still open.
 
+## ADMIN diagnostics
+
+`GET /internal/admin/diagnostics/connections` and `/unparsed` require ADMIN
+and return up to 50 records ordered by event time descending, then ID
+descending. An optional exact `board` filter matches the recorded board name,
+not a historical board ID. Connection events include serial paths; unparsed
+lines include display text and stored line bytes as base64 alongside their
+reason, gap, chunk size, and receipt time. Stored bytes are UTF-8 of the
+parser's decoded line, not necessarily original serial bytes. The parser does
+not yet expose its current
+board states, latest source messages, or database-link status to this service.
+
 ## Alerts and mobile notifications
 
 `GET` and `PUT /internal/me/notifications-enabled` read and change the

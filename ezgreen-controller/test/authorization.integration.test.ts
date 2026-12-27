@@ -114,6 +114,51 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       });
       expect((await adminRequest(id("developer"))).statusCode).toBe(200);
       expect((await adminRequest(id("regular"))).statusCode).toBe(403);
+      await pool.query(`INSERT INTO connection_events (device, path, event, at)
+        SELECT 'diagnostic-board', 'serial-path', 'connected',
+          '2020-01-01T00:00:00Z'::timestamptz + n * interval '1 minute'
+        FROM generate_series(1, 55) n`);
+      await pool.query(`INSERT INTO connection_events (device, path, event, at)
+        VALUES ('other-board', 'other-path', 'disconnected', '2020-01-03T00:00:00Z')`);
+      await pool.query(`INSERT INTO unparsed_messages
+        (device, path, line, raw_line, reason, gap_ms, chunk_bytes, received_at)
+        VALUES ('diagnostic-board', 'serial-path', 'bad', decode('62006164', 'hex'), 'invalid', 2, 4, '2020-01-02T00:00:00Z')`);
+      const adminHeaders = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": id("developer") };
+      const userHeaders = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": id("regular") };
+      for(const path of ["connections", "unparsed"])
+      {
+        const url = `/internal/admin/diagnostics/${path}`;
+        expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+        expect((await app.inject({ method: "GET", url, headers: userHeaders })).statusCode).toBe(403);
+        expect((await app.inject({ method: "GET", url: `${url}?board=a&board=b`, headers: adminHeaders })).statusCode).toBe(400);
+        expect((await app.inject({ method: "GET", url: `${url}?unknown=x`, headers: adminHeaders })).statusCode).toBe(400);
+      }
+      const connections = await app.inject({
+        method: "GET", url: "/internal/admin/diagnostics/connections?board=diagnostic-board", headers: adminHeaders,
+      });
+      expect(connections.json().items).toHaveLength(50);
+      expect(connections.json().items[0]).toEqual(expect.objectContaining({
+        board: "diagnostic-board", path: "serial-path", event: "connected", at: "2020-01-01T00:55:00.000Z",
+      }));
+      const allConnections = await app.inject({
+        method: "GET", url: "/internal/admin/diagnostics/connections", headers: adminHeaders,
+      });
+      expect(allConnections.json().items[0].board).toBe("other-board");
+      const unparsed = await app.inject({
+        method: "GET", url: "/internal/admin/diagnostics/unparsed?board=diagnostic-board", headers: adminHeaders,
+      });
+      expect(unparsed.json().items).toEqual([expect.objectContaining({
+        board: "diagnostic-board", path: "serial-path", line: "bad", rawLineBase64: "YgBhZA==",
+        reason: "invalid", gapMs: 2, chunkBytes: 4, receivedAt: "2020-01-02T00:00:00.000Z",
+      })]);
+      expect((await app.inject({
+        method: "GET", url: "/internal/admin/diagnostics/unparsed?board=other-board", headers: adminHeaders,
+      })).json().items).toEqual([]);
+      await pool.query("UPDATE user_roles SET deleted_at = now() WHERE user_id = $1", [id("developer")]);
+      expect((await app.inject({
+        method: "GET", url: "/internal/admin/diagnostics/connections", headers: adminHeaders,
+      })).statusCode).toBe(403);
+      await pool.query("UPDATE user_roles SET deleted_at = NULL WHERE user_id = $1", [id("developer")]);
       await pool.query(`
         INSERT INTO alerts (kind, message, opened_at, closed_at)
         VALUES ('board', 'open issue', '2026-01-02T00:00:00Z', NULL),

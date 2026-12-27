@@ -57,6 +57,20 @@ last seven days; the response includes that interval as `range`. The range is
 recomputed on each request. This endpoint does not provide a Full History
 snapshot.
 
+`GET /internal/admin/diagnostics/connections` and
+`GET /internal/admin/diagnostics/unparsed` require ADMIN and return
+`{ "items": [...] }` with at most 50 recent records, newest timestamp first
+and newest ID first for ties. An optional `board` query parameter exactly
+matches the board name recorded with the event. Connection records include
+the serial path, event, and time; unparsed records include the serial path,
+display line, the stored `raw_line` bytes as `rawLineBase64`, reason, gap,
+chunk size, and receipt time. The parser currently encodes its decoded line
+as UTF-8 rather than retaining the original serial bytes. These records use
+recorded board names, so renaming or reusing a
+name can affect filtering; they do not track board IDs historically. Current
+board state, latest source messages, and parser database status are not yet
+available from these routes.
+
 `GET /internal/history/full` requires the trusted identity headers and permits
 both ADMIN and USER. It streams one consistent PostgreSQL snapshot as UTF-8
 newline-delimited JSON, with `Cache-Control: no-store`. Each line is one record:

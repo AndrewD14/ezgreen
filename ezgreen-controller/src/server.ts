@@ -65,6 +65,37 @@ export async function createServer(pool: pg.Pool, websiteSecret: string, history
     if(userId === null) return reply;
     return { userId };
   });
+  const diagnostics = [
+    { path: "connections", sql: `SELECT id, device AS board, path, event, at
+      FROM connection_events WHERE ($1::text IS NULL OR device = $1)
+      ORDER BY at DESC, id DESC LIMIT 50` },
+    { path: "unparsed", sql: `SELECT id, device AS board, path, line, replace(encode(raw_line, 'base64'), chr(10), '') AS "rawLineBase64",
+      reason, gap_ms AS "gapMs", chunk_bytes AS "chunkBytes", received_at AS "receivedAt"
+      FROM unparsed_messages WHERE ($1::text IS NULL OR device = $1)
+      ORDER BY received_at DESC, id DESC LIMIT 50` },
+  ] as const;
+  for(const diagnostic of diagnostics)
+  {
+    app.get<{ Querystring: Record<string, unknown> }>(`/internal/admin/diagnostics/${diagnostic.path}`, async (request, reply) => {
+      const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
+      if(userId === null) return reply;
+      const query = request.query;
+      if(!query || typeof query !== "object" || Array.isArray(query) ||
+        Object.keys(query).some((key) => key !== "board") ||
+        (query.board !== undefined && (typeof query.board !== "string" || !query.board.trim() || query.board.includes("\0"))))
+        return reply.code(400).send({ error: { code: "validation", message: "Invalid diagnostics filter" } });
+      try
+      {
+        const { rows } = await pool.query(diagnostic.sql, [query.board ?? null]);
+        return { items: rows };
+      }
+      catch(error)
+      {
+        await databaseFailure(request, reply, error);
+        return reply;
+      }
+    });
+  }
   app.get("/internal/history/full", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;
