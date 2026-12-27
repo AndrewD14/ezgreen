@@ -78,8 +78,9 @@ boards; `POST /boards/{name}/action` accepts JSON actions:
 `{"action":"skipCfgok","enabled":true}`. Board names in URLs must be
 percent-encoded. Run `npm run simulator -- --help` for port and board options.
 The simulator currently handles selected configuration and test commands;
-unsupported commands return `U101` and are logged. Full command behavior
-remains under development.
+plant and environmental equipment device-information requests are also
+supported. Unsupported commands and information types return `U101` and
+are logged. Full command behavior remains under development.
 
 Database integration tests are opt-in: set `RUN_DATABASE_INTEGRATION=1` and
 run `npm test`. They create uniquely named `_e2e` databases and drop only those

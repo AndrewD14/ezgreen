@@ -170,9 +170,10 @@ then the [website tasks](../website/tasks.md) and
   Done when: the parser connects to simulated boards and stores their
   readings, and a test can make a board send `P007` on demand.
   Progress: the loopback simulator, control API, periodic readings, selected
-  configuration and test commands, and error injection are implemented and
-  tested against PostgreSQL. Remaining commands explicitly report unsupported;
-  device-information behavior and full configuration handling remain.
+  configuration and test commands, plant and environmental equipment
+  device-information replies, and error injection are implemented and tested.
+  Remaining commands and device-information types explicitly report unsupported;
+  full configuration handling remains.
 
 ## 5. Connections and initialization
 

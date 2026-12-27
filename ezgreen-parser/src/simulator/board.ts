@@ -12,6 +12,17 @@ export interface SimulatedBoardConfig
 
 export class SimulatorStateError extends Error {}
 
+interface SimulatedPlant
+{
+  serialBus: number;
+  board: number;
+  port: number;
+  dry: number;
+  wet: number;
+  low: number;
+  high: number;
+}
+
 function numberArg(command: ParsedCommand, index: number): number
 {
   const value = command.args[index];
@@ -43,11 +54,12 @@ export class SimulatedBoard
   private socket: Socket | null = null;
   private reader: Interface | null = null;
   private timer: NodeJS.Timeout | null = null;
-  private readonly plants = new Set<number>();
+  private readonly plants = new Map<number, SimulatedPlant>();
   private readonly waterSensors = new Set<number>();
   private readonly zones = new Set<number>();
   private readonly climateSensors = new Set<number>();
   private readonly lightSensors = new Set<number>();
+  private readonly equipment = new Map<string, number[]>();
   private readonly automatic = new Map<string, boolean>();
   private readonly windows = new Map<string, string>([["f", "c"], ["s", "c"], ["t", "c"]]);
   private configured = false;
@@ -129,6 +141,7 @@ export class SimulatedBoard
     this.zones.clear();
     this.climateSensors.clear();
     this.lightSensors.clear();
+    this.equipment.clear();
     this.reader = createInterface({ input: socket, crlfDelay: Infinity });
     this.reader.on("line", (line) => this.handleLine(line));
     socket.on("error", (error) => console.error(`[sim:${this.config.name}] ${error.message}`));
@@ -169,11 +182,39 @@ export class SimulatedBoard
           numberArg(command, 3), numberArg(command, 4), numberArg(command, 5)).getTime() - Date.now();
         break;
       case "plant.initialize": this.plants.clear(); this.configured = false; break;
-      case "plant.addPlant": this.plants.add(numberArg(command, 0)); break;
-      case "plant.updatePlant":
-        if(!this.plants.has(numberArg(command, 0))) this.output(`P017;${numberArg(command, 0)}`);
+      case "plant.addPlant":
+      {
+        const id = numberArg(command, 0);
+
+        if(this.plants.has(id)) this.output(`P012;${id}`);
+        else this.plants.set(id, this.plantConfig(command));
         break;
+      }
+      case "plant.updatePlant":
+      {
+        const id = numberArg(command, 0);
+
+        if(!this.plants.has(id)) this.output(`P017;${id}`);
+        else this.plants.set(id, this.plantConfig(command));
+        break;
+      }
       case "plant.removePlant": this.plants.delete(numberArg(command, 0)); break;
+      case "plant.deviceInfo":
+      {
+        const kind = stringArg(command, 0);
+        const id = numberArg(command, 1);
+        const plant = this.plants.get(id);
+
+        if(kind !== "p" && kind !== "s")
+        {
+          console.warn(`[sim:${this.config.name}] unsupported device information ${kind}`);
+          this.output(`U101;${line}`);
+        }
+        else if(!plant) this.output(`${kind === "p" ? "P001" : "P005"};${id}`);
+        else if(kind === "p") this.output(`dp;${id};${Math.round(plant.low * 100)};${Math.round(plant.high * 100)}`);
+        else this.output(`ds;${id};${plant.serialBus};${plant.board};${plant.port};${Math.round(plant.dry * 100)};${Math.round(plant.wet * 100)}`);
+        break;
+      }
       case "plant.addWaterLevelSensor": this.waterSensors.add(numberArg(command, 0)); break;
       case "plant.removeWaterLevelSensor": this.waterSensors.delete(numberArg(command, 0)); break;
       case "plant.done":
@@ -185,6 +226,52 @@ export class SimulatedBoard
       case "plant.readWaterLevel": this.waterReading(numberArg(command, 0), time); break;
       case "environment.addZone": this.zones.add(numberArg(command, 0)); break;
       case "environment.removeZone": this.zones.delete(numberArg(command, 0)); break;
+      case "environment.addFan":
+      case "environment.addHumidifier":
+      case "environment.addLight":
+      case "environment.addHeater":
+      {
+        const kind = { "environment.addFan": "F", "environment.addHumidifier": "H", "environment.addLight": "L", "environment.addHeater": "T" }[command.name];
+        const id = numberArg(command, 0);
+        const key = `${kind}:${id}`;
+        const duplicate = { F: "E006", H: "E012", L: "E021", T: "E009" }[kind];
+
+        if(this.equipment.has(key)) this.output(`${duplicate};${id}`);
+        else
+        {
+          const args = command.args.map((_, index) => numberArg(command, index));
+          this.equipment.set(key, kind === "T" ? args : [id, args[2], args[3], args[4], args[1]]);
+        }
+        break;
+      }
+      case "environment.removeFan":
+      case "environment.removeHumidifier":
+      case "environment.removeLight":
+      case "environment.removeHeater":
+      {
+        const kind = { "environment.removeFan": "F", "environment.removeHumidifier": "H", "environment.removeLight": "L", "environment.removeHeater": "T" }[command.name];
+        const id = numberArg(command, 0);
+        const missing = { F: "E004", H: "E010", L: "E019", T: "E007" }[kind];
+
+        if(!this.equipment.delete(`${kind}:${id}`)) this.output(`${missing};${id}`);
+        break;
+      }
+      case "environment.deviceInfo":
+      {
+        const kind = stringArg(command, 0);
+        const id = numberArg(command, 1);
+        const missing: Record<string, string> = { F: "E004", H: "E010", L: "E019", T: "E007" };
+        const fields = this.equipment.get(`${kind}:${id}`);
+
+        if(!(kind in missing))
+        {
+          console.warn(`[sim:${this.config.name}] unsupported device information ${kind}`);
+          this.output(`U101;${line}`);
+        }
+        else if(!fields) this.output(`${missing[kind]};${id}`);
+        else this.output(`d${kind};${fields.join(";")}`);
+        break;
+      }
       case "environment.addDht22":
       case "environment.addCht832x":
       case "environment.addSht45": this.climateSensors.add(numberArg(command, 0)); break;
@@ -235,6 +322,14 @@ export class SimulatedBoard
     }
   }
 
+  private plantConfig(command: ParsedCommand): SimulatedPlant
+  {
+    return {
+      serialBus: numberArg(command, 1), board: numberArg(command, 2), port: numberArg(command, 3),
+      dry: numberArg(command, 4), wet: numberArg(command, 5), low: numberArg(command, 6), high: numberArg(command, 7),
+    };
+  }
+
   private plantReading(id: number, time: number): void
   {
     this.output(this.plants.has(id) ? `pm;${id};225;0;${time}` : `P001;${id}`);
@@ -263,7 +358,7 @@ export class SimulatedBoard
 
     if(this.config.type === "plant" && this.configured)
     {
-      for(const plant of this.plants) this.plantReading(plant, time);
+      for(const plant of this.plants.keys()) this.plantReading(plant, time);
       for(const sensor of this.waterSensors) this.waterReading(sensor, time);
     }
     else if(this.config.type === "environment" && this.configured)

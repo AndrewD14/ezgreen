@@ -90,6 +90,9 @@ boards and their ports; `POST /boards/{name}/action` accepts `send` with
 Its default boards match the E2E seed. Unsupported commands explicitly return
 `U101` and are logged; the command reference does not define acknowledgements
 for clock and configuration commands, so the simulator does not invent them.
+The simulator retains plant sensor settings and environmental equipment
+wiring for their documented device-information replies; unsupported
+device-information types also return `U101`.
 
 ### Board initialization
 

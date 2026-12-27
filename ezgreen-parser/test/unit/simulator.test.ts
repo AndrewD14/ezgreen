@@ -84,4 +84,70 @@ describe("board simulator", () =>
       await simulator.stop();
     }
   });
+
+  it("reports current plant and sensor configuration, including updates and missing plants", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 1000);
+    await simulator.start();
+    const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const lines: string[] = [];
+    const reader = createInterface({ input: socket });
+    reader.on("line", (line) => lines.push(line));
+    try
+    {
+      await once(socket, "connect");
+      socket.write("ap;3;1;2;4;1.25;3.5;40;75\nap;3;1;2;4;1.25;3.5;40;75\ndi;p;3\ndi;s;3\n");
+      await vi.waitFor(() => {
+        expect(lines).toContain("P012;3");
+        expect(lines).toContain("dp;3;4000;7500");
+        expect(lines).toContain("ds;3;1;2;4;125;350");
+      });
+      socket.write("up;3;p;2;3;5;1.1;3.2;45;70\ndi;p;3\ndi;s;3\nrd;p;3\ndi;p;3\ndi;s;3\n");
+      await vi.waitFor(() => {
+        expect(lines).toContain("dp;3;4500;7000");
+        expect(lines).toContain("ds;3;2;3;5;110;320");
+        expect(lines).toContain("P001;3");
+        expect(lines).toContain("P005;3");
+      });
+    }
+    finally
+    {
+      reader.close();
+      socket.destroy();
+      await simulator.stop();
+    }
+  });
+
+  it("reports configured environmental equipment and errors for missing or duplicate devices", async () =>
+  {
+    const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 1000);
+    await simulator.start();
+    const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const lines: string[] = [];
+    const reader = createInterface({ input: socket });
+    reader.on("line", (line) => lines.push(line));
+    try
+    {
+      await once(socket, "connect");
+      socket.write("aF;1;2;3;4;5\naH;2;2;3;4;6\naL;3;2;3;4;7\naT;4;2;2;3;4;8;3;4;9\naF;1;2;3;4;5\ndi;F;1\ndi;H;2\ndi;L;3\ndi;T;4\n");
+      await vi.waitFor(() => {
+        expect(lines).toContain("E006;1");
+        expect(lines).toContain("dF;1;3;4;5;2");
+        expect(lines).toContain("dH;2;3;4;6;2");
+        expect(lines).toContain("dL;3;3;4;7;2");
+        expect(lines).toContain("dT;4;2;2;3;4;8;3;4;9");
+      });
+      socket.write("rd;F;1\ndi;F;1\nrd;T;4\ndi;T;4\n");
+      await vi.waitFor(() => {
+        expect(lines).toContain("E004;1");
+        expect(lines).toContain("E007;4");
+      });
+    }
+    finally
+    {
+      reader.close();
+      socket.destroy();
+      await simulator.stop();
+    }
+  });
 });
