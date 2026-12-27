@@ -103,9 +103,9 @@ signal the same outage for each failed insert.
 Eligible user changes are durably staged in local recovery file storage with
 a pending result. Allow staging only for a valid session whose relevant
 permission was verified before the outage; re-check the account, permissions,
-and current constraints after recovery before applying an action. No board
-command is sent during the outage. Replayed configuration is committed before
-its board command is sent; board write and confirmation remain distinct.
+and current constraints after recovery before applying an action. No queued
+user-initiated board command is sent during the outage. Replayed configuration
+is committed before its board command is sent; board write and confirmation remain distinct.
 Rejected or conflicting entries must have a visible failure outcome.
 
 Recovery files contain only required structured operation data rather than
