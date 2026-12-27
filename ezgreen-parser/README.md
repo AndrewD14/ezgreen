@@ -1,0 +1,76 @@
+# ezgreen-parser
+
+Standalone daemon that owns the USB serial ports to the greenhouse Arduinos, parses their
+messages, and pushes them to the web server over a WebSocket. The website never touches
+`serialport`.
+
+## Layout
+
+```
+src/
+  main.ts                 entry point: builds the collector, starts the WS server, handles shutdown
+  collector.ts            port discovery loop + per-device parsing, emits readings/events
+  serial/
+    serialProtocol.ts     message parser (unchanged from the site)
+    serialUsb.ts          SerialDevice: one open port + ReadlineParser
+    devices.config.ts     which boards to open and at what baud
+  sinks/
+    sink.ts               ReadingSink interface (what the collector writes to)
+    pgSink.ts             writes readings/events to Postgres
+    wsSink.ts             WebSocket server; broadcasts events, replays a snapshot on connect
+    consoleSink.ts        echoes to stdout when LOG_READINGS=1
+  sun/
+    sunTimes.ts           fills the sun_times table from api.sunrise-sunset.org once a day
+  ws/
+    protocol.ts           wire types shared with the web server (copy into that project)
+scripts/
+  serial-diag.mjs         raw-port diagnostic; run with the daemon stopped
+  apply-schema.mjs        applies sql/schema.sql (npm run db:schema)
+  seed-dev-data.mjs       fills the dev database with fake readings (npm run db:seed)
+```
+
+## Running
+
+```
+npm install
+npm run dev            # tsx watch
+npm run build && npm start
+```
+
+Environment: see `.env.example`. The WS server listens on `WS_PORT` (default 8765); the web
+server connects to it as a client. On connect it receives a `snapshot` message with each
+device's status and latest reading per key, then live `reading` / `unparsed` / `connection` /
+`status` messages. It can send `{ type: "send", id, device, command }` to write to a board.
+
+## Readings policy
+
+A reading is sent only when its value changes for that device + message key. The Arduino's
+`timestamp` field is ignored for this comparison, so a board that repeats the same value
+every few ms produces one message per change, not one per line.
+
+## Sun times
+
+When `LATITUDE`/`LONGITUDE` and Postgres are configured, the daemon keeps `sun_times` populated
+for today plus the next 29 days using the free [sunrise-sunset.org](https://sunrise-sunset.org)
+API (v2). It checks the table on startup and again a minute after local midnight; only days that
+are missing are requested, five requests at a time with a pause between batches, honouring
+`Retry-After` on a 429. Old rows are never deleted. If any day fails it retries in an hour.
+
+sunrise-sunset.org requires a visible attribution link wherever the data is shown.
+
+## Seeding fake data
+
+```
+npm run db:seed                 # last 14 days
+npm run db:seed -- --days 30
+npm run db:seed -- --clear      # remove seeded rows
+```
+
+Fills `temperature`, `humidity`, `luminosity` (one averaged value per zone, zones 1–2, every 10 min),
+`plant_moisture` (volts, hourly, ~2-day drain/water cycles), a few `connection_events`, the sensor hardware rows
+(`environment_sensors`, `plant_sensors`, `water_level_sensors`) with a few unassigned spares, six `plants`
+on two boards — one deliberately without a sensor (and therefore without readings), one whose sensor fails
+three hours before the end of the window — and the matching `device_errors` (an open P007, a cleared P006).
+Temperature follows a diurnal curve, humidity the inverse, light is zero outside sunrise/sunset (taken from
+`sun_times` when a row exists, else 6:30–18:30). Devices are named `seed:envMCU`, `seed:p1MCU`, `seed:p2MCU`
+so the rows are easy to tell apart and remove; each run clears the previous seed first. Noise is deterministic.

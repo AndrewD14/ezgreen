@@ -1,0 +1,367 @@
+// Parses replies from the greenhouse Arduinos ("Greenhouse Serial Message Formatting").
+// Outgoing commands are not handled here.
+
+export type OnOff = "on" | "off";
+export type WindowPosition = "front" | "side" | "top";
+export type WindowState = "open" | "closed";
+export type ErrorScope = "plant" | "environment" | "window" | "board";
+
+export type DeviceInfoType =
+  | "fan"
+  | "heater"
+  | "humidifier"
+  | "humidityTempSensor"
+  | "light"
+  | "luminositySensor"
+  | "zone";
+
+export type ParsedMessage =
+  | { kind: "plantMoisture"; plant: number; value: number; wateringAttempt: number; timestamp: number }
+  | { kind: "waterLevel"; sensor: number; value: number; timestamp: number }
+  | { kind: "humidity"; sensor: number; value: number; timestamp: number }
+  | { kind: "light"; sensor: number; value: number; timestamp: number }
+  | { kind: "temperature"; sensor: number; value: number; timestamp: number }
+  | { kind: "zoneTemperature"; zone: number; value: number; timestamp: number }
+  | { kind: "zoneHumidity"; zone: number; value: number; timestamp: number }
+  | { kind: "zoneLight"; zone: number; value: number; timestamp: number }
+  | { kind: "zoneFan"; zone: number; state: OnOff; timestamp: number }
+  | { kind: "zoneHeat"; zone: number; state: OnOff; stage: number | null; timestamp: number }
+  | { kind: "zoneHumidifier"; zone: number; state: OnOff; timestamp: number }
+  | { kind: "windowState"; position: WindowPosition; state: WindowState; timestamp: number }
+  | { kind: "deviceInfo"; device: DeviceInfoType; id: number; fields: string[] }
+  | { kind: "ready" }
+  | ErrorMessage
+  | { kind: "unknown"; reason: string };
+
+export interface ErrorMessage
+{
+  kind: "error";
+  scope: ErrorScope;
+  code: string;
+  description: string;
+  plant: number | null;
+  pump: number | null;
+  /** Any other device or sensor the code refers to (zone, fan, water-level sensor, ...). */
+  target: ErrorParam | null;
+  targetId: number | null;
+  /** Text after the code for codes without numeric parameters, e.g. the message echoed by U101–U104. */
+  detail: string | null;
+}
+
+export type MessageKind = ParsedMessage["kind"];
+
+export type ErrorParam =
+  | "plant"
+  | "pump"
+  | "waterLevelSensor"
+  | "zone"
+  | "fan"
+  | "heater"
+  | "humidifier"
+  | "humidityTempSensor"
+  | "luminositySensor"
+  | "light";
+
+export interface ErrorCode
+{
+  description: string;
+  /** Fields that follow the code on the wire, in order (the "Parameters" column of the command reference). */
+  params: ErrorParam[];
+}
+
+// Codes and parameters follow GreenhouseCommands.md (.specs) exactly.
+export const PLANT_ERRORS: Record<string, ErrorCode> = {
+  P001: { description: "Plant not found", params: ["plant"] },
+  P002: { description: "Water-level sensor not found", params: ["waterLevelSensor"] },
+  P003: { description: "Water pump not found", params: ["pump"] },
+  P004: { description: "Plant does not have the specified water pump assigned", params: ["plant", "pump"] },
+  P005: { description: "Moisture sensor for plant not found", params: ["plant"] },
+  P006: { description: "Moisture sensor reading failed its range check", params: ["plant"] },
+  P007: { description: "Moisture sensor is disconnected or open", params: ["plant"] },
+  P008: { description: "Moisture sensor voltage is high or shorted to voltage", params: ["plant"] },
+  P009: { description: "Moisture sensor voltage is low or shorted to ground", params: ["plant"] },
+  P010: { description: "Watering attempts exceeded the threshold; watering is disabled for the plant", params: ["plant"] },
+  P011: { description: "Unable to add plant; maximum plant count reached", params: [] },
+  P012: { description: "Unable to add plant; plant number already exists", params: ["plant"] },
+  P013: { description: "Unable to add water-level sensor; maximum sensor count reached", params: ["waterLevelSensor"] },
+  P014: { description: "Unable to add water-level sensor; sensor number already exists", params: ["waterLevelSensor"] },
+  P015: { description: "Unable to add water pump; maximum pump count reached", params: ["pump"] },
+  P016: { description: "Unable to add water pump; pump number already exists", params: ["pump"] },
+  P017: { description: "Unable to update plant; plant not found", params: ["plant"] },
+  P018: { description: "Unable to assign water valve; plant not found", params: ["plant"] },
+};
+
+export const ENVIRONMENT_ERRORS: Record<string, ErrorCode> = {
+  E001: { description: "Zone not found", params: ["zone"] },
+  E002: { description: "Unable to add zone; maximum zone count reached", params: ["zone"] },
+  E003: { description: "Unable to add zone; zone number already exists", params: ["zone"] },
+  E004: { description: "Fan not found", params: ["fan"] },
+  E005: { description: "Unable to add fan; maximum fan count reached", params: ["fan"] },
+  E006: { description: "Unable to add fan; fan number already exists", params: ["fan"] },
+  E007: { description: "Heater not found", params: ["heater"] },
+  E008: { description: "Unable to add heater; maximum heater count reached", params: ["heater"] },
+  E009: { description: "Unable to add heater; heater number already exists", params: ["heater"] },
+  E010: { description: "Humidifier not found", params: ["humidifier"] },
+  E011: { description: "Unable to add humidifier; maximum humidifier count reached", params: ["humidifier"] },
+  E012: { description: "Unable to add humidifier; humidifier number already exists", params: ["humidifier"] },
+  E013: { description: "Humidity/temperature sensor not found", params: ["humidityTempSensor"] },
+  E014: { description: "Unable to add humidity/temperature sensor; maximum sensor count reached", params: ["humidityTempSensor"] },
+  E015: { description: "Unable to add humidity/temperature sensor; sensor number already exists", params: ["humidityTempSensor"] },
+  E016: { description: "Luminosity sensor not found", params: ["luminositySensor"] },
+  E017: { description: "Unable to add luminosity sensor; maximum sensor count reached", params: ["luminositySensor"] },
+  E018: { description: "Unable to add luminosity sensor; sensor number already exists", params: ["luminositySensor"] },
+  E019: { description: "Light not found", params: ["light"] },
+  E020: { description: "Unable to add light; maximum light count reached", params: ["light"] },
+  E021: { description: "Unable to add light; light number already exists", params: ["light"] },
+  E022: { description: "Heating temperature not set; heat-on temperature must be lower than heat-off temperature", params: [] },
+  E023: { description: "Cooling temperature not set; cooling-on temperature must be greater than cooling-off temperature", params: [] },
+  E024: { description: "Unable to read humidity/temperature sensor", params: ["humidityTempSensor"] },
+  E025: { description: "Unable to read luminosity sensor", params: ["luminositySensor"] },
+  E026: { description: "Automatic heating, cooling, or humidity control was disabled because no valid sensor reading was available", params: ["zone"] },
+  E027: { description: "Sensor-based automatic lighting was disabled; set the zone to timer mode", params: ["zone"] },
+  E028: { description: "Unable to add humidity/temperature sensor; sensor type is invalid", params: ["humidityTempSensor"] },
+};
+
+export const WINDOW_ERRORS: Record<string, ErrorCode> = {
+  W001: { description: "Window open temperature must be greater than close temperature", params: [] },
+};
+
+// Shared by every board type. U101–U104 echo the original message after the code.
+export const BOARD_ERRORS: Record<string, ErrorCode> = {
+  U100: { description: "Message timed out because no newline was received", params: [] },
+  U101: { description: "Invalid command; the original message is returned", params: [] },
+  U102: { description: "Invalid parsed data; the original message is returned", params: [] },
+  U103: { description: "Invalid date while setting time; the original message is returned", params: [] },
+  U104: { description: "Invalid time while setting time; the original message is returned", params: [] },
+};
+
+const ERROR_TABLES: Record<string, { scope: ErrorScope; table: Record<string, ErrorCode> }> = {
+  P: { scope: "plant", table: PLANT_ERRORS },
+  E: { scope: "environment", table: ENVIRONMENT_ERRORS },
+  W: { scope: "window", table: WINDOW_ERRORS },
+  U: { scope: "board", table: BOARD_ERRORS },
+};
+
+const DEVICE_INFO_PREFIX: Record<string, DeviceInfoType> = {
+  dF: "fan",
+  dT: "heater",
+  dH: "humidifier",
+  dh: "humidityTempSensor",
+  dL: "light",
+  dl: "luminositySensor",
+  dZ: "zone",
+};
+
+const WINDOW_POSITION: Record<string, WindowPosition> = { f: "front", s: "side", t: "top" };
+const WINDOW_STATE: Record<string, WindowState> = { o: "open", c: "closed" };
+
+class FieldError extends Error {}
+
+function int(fields: string[], index: number, label: string): number
+{
+  const raw = fields[index];
+
+  if(raw === undefined || raw === "") throw new FieldError(`missing ${label}`);
+
+  const n = Number(raw);
+
+  if(!Number.isInteger(n)) throw new FieldError(`${label} is not an integer: "${raw}"`);
+
+  return n;
+}
+
+// Arduino sends floats as int(float * 100).
+function scaled(fields: string[], index: number, label: string): number
+{
+  return int(fields, index, label) / 100;
+}
+
+function onOff(fields: string[], index: number, label: string): OnOff
+{
+  const raw = fields[index];
+
+  if(raw === "on" || raw === "off") return raw;
+
+  throw new FieldError(`${label} must be on/off: "${raw}"`);
+}
+
+function lookup<T>(table: Record<string, T>, fields: string[], index: number, label: string): T
+{
+  const raw = fields[index];
+  const value = raw === undefined ? undefined : table[raw];
+
+  if(value === undefined) throw new FieldError(`invalid ${label}: "${raw}"`);
+
+  return value;
+}
+
+function parseError(code: string, fields: string[]): ParsedMessage
+{
+  const { scope, table } = ERROR_TABLES[code[0]];
+  const known = table[code];
+  const message: ErrorMessage = {
+    kind: "error",
+    scope,
+    code,
+    description: known?.description ?? "Unknown error code",
+    plant: null,
+    pump: null,
+    target: null,
+    targetId: null,
+    detail: null,
+  };
+
+  // Unknown codes and U### echoes keep whatever followed the code as text.
+  if(!known || known.params.length === 0)
+  {
+    message.detail = fields.length > 1 ? fields.slice(1).join(";") : null;
+
+    return message;
+  }
+
+  known.params.forEach((param, i) =>
+  {
+    const index = i + 1;
+
+    if(fields[index] === undefined || fields[index] === "") return;
+
+    const value = int(fields, index, param);
+
+    if(param === "plant") message.plant = value;
+    else if(param === "pump") message.pump = value;
+    else
+    {
+      message.target = param;
+      message.targetId = value;
+    }
+  });
+
+  return message;
+}
+
+function parseFields(prefix: string, f: string[]): ParsedMessage
+{
+  switch(prefix)
+  {
+    case "dn":
+      return { kind: "ready" };
+
+    case "pm":
+      return {
+        kind: "plantMoisture",
+        plant: int(f, 1, "plant"),
+        value: scaled(f, 2, "value"),
+        wateringAttempt: int(f, 3, "wateringAttempt"),
+        timestamp: int(f, 4, "timestamp"),
+      };
+
+    case "gw":
+      return { kind: "waterLevel", sensor: int(f, 1, "sensor"), value: scaled(f, 2, "value"), timestamp: int(f, 3, "timestamp") };
+
+    case "gh":
+      return { kind: "humidity", sensor: int(f, 1, "sensor"), value: scaled(f, 2, "value"), timestamp: int(f, 3, "timestamp") };
+
+    case "gl":
+      return { kind: "light", sensor: int(f, 1, "sensor"), value: scaled(f, 2, "value"), timestamp: int(f, 3, "timestamp") };
+
+    case "gt":
+      return { kind: "temperature", sensor: int(f, 1, "sensor"), value: scaled(f, 2, "value"), timestamp: int(f, 3, "timestamp") };
+
+    case "gZ":
+      return { kind: "zoneTemperature", zone: int(f, 1, "zone"), value: scaled(f, 2, "value"), timestamp: int(f, 3, "timestamp") };
+
+    case "gH":
+      return { kind: "zoneHumidity", zone: int(f, 1, "zone"), value: scaled(f, 2, "value"), timestamp: int(f, 3, "timestamp") };
+
+    case "gL":
+      return { kind: "zoneLight", zone: int(f, 1, "zone"), value: scaled(f, 2, "value"), timestamp: int(f, 3, "timestamp") };
+
+    case "zF":
+      return { kind: "zoneFan", zone: int(f, 1, "zone"), state: onOff(f, 2, "state"), timestamp: int(f, 3, "timestamp") };
+
+    case "zH":
+      return { kind: "zoneHumidifier", zone: int(f, 1, "zone"), state: onOff(f, 2, "state"), timestamp: int(f, 3, "timestamp") };
+
+    case "zT":
+    {
+      // zT;zone;off;timestamp  |  zT;zone;stage;on;timestamp
+      if(f[2] === "off") return { kind: "zoneHeat", zone: int(f, 1, "zone"), state: "off", stage: null, timestamp: int(f, 3, "timestamp") };
+
+      return {
+        kind: "zoneHeat",
+        zone: int(f, 1, "zone"),
+        state: onOff(f, 3, "state"),
+        stage: int(f, 2, "stage"),
+        timestamp: int(f, 4, "timestamp"),
+      };
+    }
+
+    case "wc":
+      return {
+        kind: "windowState",
+        position: lookup(WINDOW_POSITION, f, 1, "position"),
+        state: lookup(WINDOW_STATE, f, 2, "state"),
+        timestamp: int(f, 3, "timestamp"),
+      };
+
+    default:
+    {
+      const device = DEVICE_INFO_PREFIX[prefix];
+
+      if(device) return { kind: "deviceInfo", device, id: int(f, 1, "id"), fields: f.slice(2) };
+
+      return { kind: "unknown", reason: `unrecognized prefix "${prefix}"` };
+    }
+  }
+}
+
+/** Grouping key: message kind + the zone/sensor/plant it refers to, so the latest of each can be kept. */
+export function messageKey(message: ParsedMessage): string
+{
+  switch(message.kind)
+  {
+    case "plantMoisture": return `${message.kind}:${message.plant}`;
+    case "waterLevel":
+    case "humidity":
+    case "light":
+    case "temperature": return `${message.kind}:${message.sensor}`;
+    case "zoneTemperature":
+    case "zoneHumidity":
+    case "zoneLight":
+    case "zoneFan":
+    case "zoneHeat":
+    case "zoneHumidifier": return `${message.kind}:${message.zone}`;
+    case "windowState": return `${message.kind}:${message.position}`;
+    case "deviceInfo": return `${message.kind}:${message.device}:${message.id}`;
+    case "error": return `${message.kind}:${message.code}`;
+    case "ready":
+    case "unknown": return message.kind;
+  }
+}
+
+export function parseMessage(line: string): ParsedMessage
+{
+  // Some replies are documented wrapped in parens or with ':' after the prefix; normalize both.
+  const normalized = line.trim().replace(/^\((.*)\)$/, "$1").replace(/^([A-Za-z]{2}):/, "$1;");
+
+  if(normalized.length === 0) return { kind: "unknown", reason: "empty line" };
+
+  const fields = normalized.split(";").map((s) => s.trim());
+
+  if(fields.at(-1) === "") fields.pop();
+
+  const prefix = fields[0];
+
+  try
+  {
+    if(/^[PEWU]\d{3}$/.test(prefix)) return parseError(prefix, fields);
+
+    return parseFields(prefix, fields);
+  }
+  catch(err)
+  {
+    if(err instanceof FieldError) return { kind: "unknown", reason: `${prefix}: ${err.message}` };
+
+    throw err;
+  }
+}

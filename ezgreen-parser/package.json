@@ -1,0 +1,29 @@
+{
+  "name": "ezgreen-parser",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Reads the greenhouse Arduinos over USB serial, parses their messages, and pushes them to the web server over WebSocket.",
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/main.js",
+    "dev": "tsx watch src/main.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "diag": "node scripts/serial-diag.mjs",
+    "db:schema": "node scripts/apply-schema.mjs",
+    "db:seed": "node scripts/seed-dev-data.mjs"
+  },
+  "dependencies": {
+    "pg": "^8.13.1",
+    "serialport": "^13.0.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "@types/pg": "^8.11.10",
+    "@types/ws": "^8.5.13",
+    "tsx": "^4.19.2",
+    "typescript": "^5"
+  }
+}
