@@ -15,6 +15,10 @@ import { createPool } from "../src/db.ts";
 import { createServer } from "../src/server.ts";
 import { authorize } from "../src/authorization.ts";
 import { downloadHistory } from "../src/history/download.ts";
+import { EventProcessor } from "../../ezgreen-parser/src/notifications/eventProcessor.ts";
+import { NotificationClient } from "../../ezgreen-parser/src/notifications/client.ts";
+import { PgSink } from "../../ezgreen-parser/src/sinks/pgSink.ts";
+import { messageKey, parseMessage } from "../../ezgreen-parser/src/serial/serialProtocol.ts";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
 const parserRoot = fileURLToPath(new URL("../../ezgreen-parser/", import.meta.url));
@@ -348,6 +352,35 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     {
       await app.close();
     }
+  }, 30000);
+
+  it("accepts a real parser notification after its board error is committed", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const parserSecret = "p".repeat(32);
+    const app = await createServer(pool, "x".repeat(32), pool, null, parserSecret);
+    const sink = new PgSink(pool);
+    try
+    {
+      await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('parser-alert-board', 'plant', 'parser-alert-port', 1000000)`);
+      const address = await app.listen({ host: "127.0.0.1", port: 0 });
+      const processor = new EventProcessor(sink, new NotificationClient(`${address}/internal/parser/events`, parserSecret, 2000));
+      const line = "P007;1";
+      const message = parseMessage(line, "plant");
+      expect(message.kind).toBe("error");
+      const eventId = randomUUID();
+      expect(await processor.reading({ device: "parser-alert-board", key: messageKey(message),
+        kind: message.kind, line, message, receivedAt: new Date() }, eventId)).toBe(true);
+      await vi.waitFor(async () => {
+        const alerts = await pool.query("SELECT message, parser_error_source FROM alerts WHERE parser_error_source->>'board' = 'parser-alert-board'");
+        expect(alerts.rows).toEqual([{ message: "parser-alert-board: Moisture sensor is disconnected or open",
+          parser_error_source: expect.objectContaining({ code: "P007", plant: 1 }) }]);
+      });
+      expect((await pool.query("SELECT count(*)::integer AS count FROM device_errors WHERE device = 'parser-alert-board'")).rows[0].count).toBe(1);
+      expect((await pool.query("SELECT count(*)::integer AS count FROM parser_notification_receipts WHERE event_id = $1", [eventId])).rows[0].count).toBe(1);
+    }
+    finally { await app.close(); }
   }, 30000);
 
   it("persists and groups committed board errors and rejects conflicting notification IDs", async () =>
