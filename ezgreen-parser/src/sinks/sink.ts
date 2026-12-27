@@ -33,7 +33,7 @@ export interface ConnectionRecord
   at: Date;
 }
 
-/** Destination for everything the collector produces. Implementations must not throw. */
+/** Destination for collector events. Write failures reject so later sinks are not notified. */
 export interface ReadingSink
 {
   reading(record: ReadingRecord): Promise<void> | void;

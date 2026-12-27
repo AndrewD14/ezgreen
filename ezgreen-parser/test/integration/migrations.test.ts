@@ -257,6 +257,11 @@ describe.skipIf(!enabled)("database migrations", () =>
       expect(info.rows).toEqual([{
         reply_type: "fan", source_number: 3, fields: ["1", "2", "3", "2"], raw_line: "dF;3;1;2;3;2",
       }]);
+      const missing = parseMessage("gw;4;725;130");
+      await expect(sink.reading({
+        device: "missing-board", key: messageKey(missing), kind: missing.kind,
+        line: "gw;4;725;130", message: missing, receivedAt: new Date("2026-01-01T00:00:00Z"),
+      })).rejects.toThrow();
     }
     finally
     {

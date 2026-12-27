@@ -2,6 +2,7 @@ import type pg from "pg";
 import { Collector } from "./collector.js";
 import { createPool, pgSettingsFromEnv } from "./db/pg.js";
 import { ConsoleSink } from "./sinks/consoleSink.js";
+import { dispatchToSinks } from "./sinks/dispatch.js";
 import { PgSink } from "./sinks/pgSink.js";
 import type { ReadingSink } from "./sinks/sink.js";
 import { WsSink } from "./sinks/wsSink.js";
@@ -76,17 +77,23 @@ async function main(): Promise<void>
 
   const sunTimes = createSunTimesUpdater(pool);
 
-  sinks.push(new WsSink(collector, { port: Number(process.env.WS_PORT) || DEFAULT_WS_PORT, host: process.env.WS_HOST }));
+  const wsSink = new WsSink(collector, { port: Number(process.env.WS_PORT) || DEFAULT_WS_PORT, host: process.env.WS_HOST });
+
+  if(pool) sinks.push(wsSink);
 
   if(process.env.LOG_READINGS === "1") sinks.push(new ConsoleSink());
 
-  const dispatch = async (write: (sink: ReadingSink) => Promise<void> | void): Promise<void> => {
-    for(const sink of sinks) await write(sink);
+  const dispatch = (write: (sink: ReadingSink) => Promise<void> | void): void => {
+    void dispatchToSinks(sinks, write).catch((err) => {
+      console.error("[main] event dispatch failed:", err instanceof Error ? err.message : err);
+    });
   };
 
-  collector.on("reading", (record) => void dispatch((sink) => sink.reading(record)));
-  collector.on("unparsed", (record) => void dispatch((sink) => sink.unparsed(record)));
-  collector.on("connection", (record) => void dispatch((sink) => sink.connection(record)));
+  collector.on("reading", (record) => {
+    if(record.message.kind !== "ready") dispatch((sink) => sink.reading(record));
+  });
+  collector.on("unparsed", (record) => dispatch((sink) => sink.unparsed(record)));
+  collector.on("connection", (record) => dispatch((sink) => sink.connection(record)));
   collector.on("deviceError", ({ device, path, error }) => {
     console.error(`[${device}] ${path}: ${error.message}`);
   });
@@ -102,6 +109,7 @@ async function main(): Promise<void>
     sunTimes?.stop();
     await collector.stop();
     await Promise.allSettled(sinks.map((sink) => sink.close()));
+    if(!pool) await wsSink.close();
 
     process.exit(0);
   };

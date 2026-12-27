@@ -226,6 +226,8 @@ then the [website tasks](../website/tasks.md) and
   fail, without blocking reading or queuing (PAR-017, PAR-027, PAR-032).
   Record the payload shape in [design.md](design.md) and in the
   Controller/API design.
+  Progress: failed PostgreSQL writes stop existing change notifications and
+  are logged. Controller/API change and alert notifications remain to be built.
 - [ ] **PT-074 Diagnostics state.** Keep per board: state, port path,
   whether it has connected since start-up, and the latest message per
   source, where a source's error stays shown until it clears (PAR-025).

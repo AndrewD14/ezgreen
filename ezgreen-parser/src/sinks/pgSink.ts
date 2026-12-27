@@ -147,16 +147,8 @@ export class PgSink implements ReadingSink
     );
   }
 
-  // A failed write must never take the serial reader down with it.
   private async run(sql: string, params: unknown[]): Promise<void>
   {
-    try
-    {
-      await this.pool.query(sql, params);
-    }
-    catch(err)
-    {
-      console.error("[pg] write failed:", err instanceof Error ? err.message : err);
-    }
+    await this.pool.query(sql, params);
   }
 }
