@@ -124,7 +124,10 @@ then the [website tasks](../website/tasks.md) and
   and both timestamps (PAR-005, PAR-014). Export it so `ezgreen-controller`
   can use the same formatter (API-016), for example as a local package
   dependency.
-- [ ] **PT-031 Error codes.** Parse every `P###`, `E###`, `W###`, and
+  Progress: `cfgok` is recognized as the board acknowledgement; `dn` is
+  not treated as an incoming acknowledgement. Formatting and remaining
+  reply types are still outstanding.
+- [x] **PT-031 Error codes.** Parse every `P###`, `E###`, `W###`, and
   `U###` code with parameters read per the code's parameter column and the
   description from the command reference (PAR-014). Keep the existing
   error-code changes listed in the requirements.

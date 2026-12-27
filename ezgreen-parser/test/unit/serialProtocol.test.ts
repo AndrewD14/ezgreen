@@ -13,4 +13,101 @@ describe("parseMessage", () =>
       timestamp: 1700000000,
     });
   });
+
+  it("recognizes cfgok, but not the outgoing dn command, as an acknowledgement", () =>
+  {
+    expect(parseMessage("cfgok\n")).toEqual({ kind: "ready" });
+    expect(parseMessage("dn\n").kind).toBe("unknown");
+    expect(parseMessage("cfgok;extra\n").kind).toBe("unknown");
+  });
+
+  it.each([
+    ["P001", "Plant not found", "plant"],
+    ["P002", "Water-level sensor not found", "waterLevelSensor"],
+    ["P003", "Water pump not found", "pump"],
+    ["P004", "Plant does not have the specified water pump assigned", "plant,pump"],
+    ["P005", "Moisture sensor for plant not found", "plant"],
+    ["P006", "Moisture sensor reading failed its range check", "plant"],
+    ["P007", "Moisture sensor is disconnected or open", "plant"],
+    ["P008", "Moisture sensor voltage is high or shorted to voltage", "plant"],
+    ["P009", "Moisture sensor voltage is low or shorted to ground", "plant"],
+    ["P010", "Watering attempts exceeded the threshold; watering is disabled for the plant", "plant"],
+    ["P011", "Unable to add plant; maximum plant count reached", ""],
+    ["P012", "Unable to add plant; plant number already exists", "plant"],
+    ["P013", "Unable to add water-level sensor; maximum sensor count reached", "waterLevelSensor"],
+    ["P014", "Unable to add water-level sensor; sensor number already exists", "waterLevelSensor"],
+    ["P015", "Unable to add water pump; maximum pump count reached", "pump"],
+    ["P016", "Unable to add water pump; pump number already exists", "pump"],
+    ["P017", "Unable to update plant; plant not found", "plant"],
+    ["P018", "Unable to assign water valve; plant not found", "plant"],
+    ["E001", "Zone not found", "zone"],
+    ["E002", "Unable to add zone; maximum zone count reached", "zone"],
+    ["E003", "Unable to add zone; zone number already exists", "zone"],
+    ["E004", "Fan not found", "fan"],
+    ["E005", "Unable to add fan; maximum fan count reached", "fan"],
+    ["E006", "Unable to add fan; fan number already exists", "fan"],
+    ["E007", "Heater not found", "heater"],
+    ["E008", "Unable to add heater; maximum heater count reached", "heater"],
+    ["E009", "Unable to add heater; heater number already exists", "heater"],
+    ["E010", "Humidifier not found", "humidifier"],
+    ["E011", "Unable to add humidifier; maximum humidifier count reached", "humidifier"],
+    ["E012", "Unable to add humidifier; humidifier number already exists", "humidifier"],
+    ["E013", "Humidity/temperature sensor not found", "humidityTempSensor"],
+    ["E014", "Unable to add humidity/temperature sensor; maximum sensor count reached", "humidityTempSensor"],
+    ["E015", "Unable to add humidity/temperature sensor; sensor number already exists", "humidityTempSensor"],
+    ["E016", "Luminosity sensor not found", "luminositySensor"],
+    ["E017", "Unable to add luminosity sensor; maximum sensor count reached", "luminositySensor"],
+    ["E018", "Unable to add luminosity sensor; sensor number already exists", "luminositySensor"],
+    ["E019", "Light not found", "light"],
+    ["E020", "Unable to add light; maximum light count reached", "light"],
+    ["E021", "Unable to add light; light number already exists", "light"],
+    ["E022", "Heating temperature not set; heat-on temperature must be lower than heat-off temperature", ""],
+    ["E023", "Cooling temperature not set; cooling-on temperature must be greater than cooling-off temperature", ""],
+    ["E024", "Unable to read humidity/temperature sensor", "humidityTempSensor"],
+    ["E025", "Unable to read luminosity sensor", "luminositySensor"],
+    ["E026", "Automatic heating, cooling, or humidity control was disabled because no valid sensor reading was available", "zone"],
+    ["E027", "Sensor-based automatic lighting was disabled; set the zone to timer mode", "zone"],
+    ["E028", "Unable to add humidity/temperature sensor; sensor type is invalid", "humidityTempSensor"],
+    ["W001", "Window open temperature must be greater than close temperature", ""],
+    ["U100", "Message timed out because no newline was received", ""],
+    ["U101", "Invalid command; the original message is returned", ""],
+    ["U102", "Invalid parsed data; the original message is returned", ""],
+    ["U103", "Invalid date while setting time; the original message is returned", ""],
+    ["U104", "Invalid time while setting time; the original message is returned", ""],
+  ])("parses documented error %s", (code, description, parameterList) =>
+  {
+    const parameters = parameterList ? parameterList.split(",") : [];
+    const fields = parameters.map((_, index) => String(index + 7));
+    const message = parseMessage([code, ...fields].join(";"));
+
+    expect(message).toMatchObject({
+      kind: "error",
+      code,
+      description,
+      scope: { P: "plant", E: "environment", W: "window", U: "board" }[code[0]],
+    });
+    if(message.kind !== "error") throw new Error("expected error");
+
+    parameters.forEach((parameter, index) =>
+    {
+      const expected = index + 7;
+
+      if(parameter === "plant") expect(message.plant).toBe(expected);
+      else if(parameter === "pump") expect(message.pump).toBe(expected);
+      else
+      {
+        expect(message.target).toBe(parameter);
+        expect(message.targetId).toBe(expected);
+      }
+    });
+  });
+
+  it("keeps an echoed command and rejects missing or invalid error parameters", () =>
+  {
+    expect(parseMessage("U101;bad;command")).toMatchObject({ kind: "error", detail: "bad;command" });
+    for(const line of ["P007", "P004;1", "E024;bad", "W001;1", "U100;extra"])
+    {
+      expect(parseMessage(line).kind).toBe("unknown");
+    }
+  });
 });

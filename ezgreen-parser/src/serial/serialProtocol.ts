@@ -211,19 +211,22 @@ function parseError(code: string, fields: string[]): ParsedMessage
     detail: null,
   };
 
-  // Unknown codes and U### echoes keep whatever followed the code as text.
-  if(!known || known.params.length === 0)
+  // Unknown codes and U101–U104 echoes keep whatever followed the code as text.
+  if(!known || ["U101", "U102", "U103", "U104"].includes(code))
   {
     message.detail = fields.length > 1 ? fields.slice(1).join(";") : null;
 
     return message;
   }
 
+  if(fields.length !== known.params.length + 1)
+  {
+    throw new FieldError(`expected ${known.params.length} parameter(s), got ${fields.length - 1}`);
+  }
+
   known.params.forEach((param, i) =>
   {
     const index = i + 1;
-
-    if(fields[index] === undefined || fields[index] === "") return;
 
     const value = int(fields, index, param);
 
@@ -243,7 +246,8 @@ function parseFields(prefix: string, f: string[]): ParsedMessage
 {
   switch(prefix)
   {
-    case "dn":
+    case "cfgok":
+      if(f.length !== 1) throw new FieldError("unexpected acknowledgement fields");
       return { kind: "ready" };
 
     case "pm":
