@@ -79,6 +79,8 @@ export function sunTimesSettingsFromEnv(env: NodeJS.ProcessEnv = process.env): S
 {
   if(!env.LATITUDE && !env.LONGITUDE) return null;
 
+  if(!env.LATITUDE || !env.LONGITUDE) throw new Error("LATITUDE and LONGITUDE must both be set");
+
   const lat = Number(env.LATITUDE);
   const lng = Number(env.LONGITUDE);
 
@@ -291,6 +293,8 @@ export class SunTimesUpdater
       throw new Error(`HTTP ${res.status}${body?.message ? `: ${body.message}` : ""}`);
     }
 
+    if(body.date !== day) throw new Error(`Response date does not match requested day ${day}`);
+
     return body;
   }
 
@@ -329,7 +333,7 @@ export class SunTimesUpdater
        )
        ON CONFLICT (day, lat, lng) DO NOTHING`,
       [
-        d.date ?? day, lat, lng, d.tzid, d.utc_offset, d.sun_status,
+        day, lat, lng, d.tzid, d.utc_offset, d.sun_status,
         d.sunrise, d.sunset, d.solar_noon, d.day_length,
         d.civil_twilight_begin, d.civil_twilight_end,
         d.nautical_twilight_begin, d.nautical_twilight_end,

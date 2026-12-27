@@ -82,6 +82,8 @@ for today plus the next 29 days using the free [sunrise-sunset.org](https://sunr
 API (v2). It checks the table on startup and again a minute after local midnight; only days that
 are missing are requested, five requests at a time with a pause between batches, honouring
 `Retry-After` on a 429. Old rows are never deleted. If any day fails it retries in an hour.
+Both latitude and longitude must be configured together. Responses for a different date
+are rejected and the requested day is retried.
 
 sunrise-sunset.org requires a visible attribution link wherever the data is shown.
 

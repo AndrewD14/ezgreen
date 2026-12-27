@@ -183,7 +183,7 @@ then the [website tasks](../website/tasks.md) and
   near 02:00, plus `Tt`, `Ht`, and `sL` with today's sun times for each zone
   schedule set to automatic. Manual schedules are never overwritten. If
   today's times are missing, follow the fallback in PAR-031.
-- [ ] **PT-056 Sun times.** Review the existing `sunTimes.ts` against
+- [x] **PT-056 Sun times.** Review the existing `sunTimes.ts` against
   PAR-028: keep a rolling 30 days from today, fetch only missing days, and
   retry failed days. Internet loss must not affect anything else.
 - [ ] **PT-057 Maintenance disable and resume.** Stop reading, close the
