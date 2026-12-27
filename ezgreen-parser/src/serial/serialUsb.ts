@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { ReadlineParser, SerialPort } from "serialport";
+import { CommandSequencer } from "./commandSequencer.js";
 
 // @serialport/bindings-interface has no types under "bundler" resolution; derive from list().
 export type PortInfo = Awaited<ReturnType<typeof SerialPort.list>>[number];
@@ -54,6 +55,7 @@ export class SerialDevice extends EventEmitter<SerialDeviceEvents>
   private port: SerialPort | null = null;
   private parser: ReadlineParser | null = null;
   private opening: Promise<void> | null = null;
+  private readonly commands = new CommandSequencer();
   private _status: SerialDeviceStatus = "disconnected";
   private lastChunkAt = 0;
   private _lastChunk: ChunkInfo = { gapMs: 0, bytes: 0 };
@@ -169,11 +171,15 @@ export class SerialDevice extends EventEmitter<SerialDeviceEvents>
 
     if(!port || !port.isOpen) return Promise.reject(new Error(`${this.name} (${this.path}) is not open`));
 
-    return new Promise((resolve, reject) => {
-      port.write(payload, (err) => {
-        if(err) return reject(err);
+    return this.commands.enqueue(() => {
+      if(this.port !== port || !port.isOpen) throw new Error(`${this.name} (${this.path}) disconnected before command was sent`);
 
-        port.drain((drainErr) => (drainErr ? reject(drainErr) : resolve()));
+      return new Promise((resolve, reject) => {
+        port.write(payload, (err) => {
+          if(err) return reject(err);
+
+          port.drain((drainErr) => (drainErr ? reject(drainErr) : resolve()));
+        });
       });
     });
   }

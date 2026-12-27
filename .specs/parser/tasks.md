@@ -166,7 +166,7 @@ then the [website tasks](../website/tasks.md) and
   states in PAR-012, record connect and disconnect events, and reconnect
   automatically unless disabled. One board's failure, or a database outage,
   does not stop the others (PAR-010–013).
-- [ ] **PT-052 Command sequencer.** Per-board queue that writes one command
+- [x] **PT-052 Command sequencer.** Per-board queue that writes one command
   at a time in order; different boards run independently; no automatic
   retry unless a command is marked safe to repeat (PAR-009, PAR-020).
 - [ ] **PT-053 Board initialization.** On every connection: send `ts`, read

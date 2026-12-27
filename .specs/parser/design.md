@@ -33,7 +33,9 @@ commands. It runs independently of the website and Controller/API.
    maintenance-disabled or removed from the registry.
 3. **Per-board command sequencer** serializes initialization and requested
    writes for that board. Different boards progress independently. No automatic
-   retry is allowed unless the command is explicitly safe to repeat.
+   retry is allowed unless the command is explicitly safe to repeat. A queued
+   write is rejected rather than sent if its original serial port has closed or
+   been replaced before the write begins.
 4. **Protocol decoder and data writer** turns complete newline-terminated
    messages into typed records, handles documented error parameters and
    scaled values, persists supported message types, and stores malformed input
