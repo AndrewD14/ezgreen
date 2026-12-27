@@ -132,6 +132,30 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       ]);
       expect(secondPage.json().nextBefore).toBeNull();
       expect((await app.inject({ method: "GET", url: "/internal/alerts/open?before=0", headers })).statusCode).toBe(400);
+      await pool.query("UPDATE alerts SET closing_reason = 'resolved' WHERE message = 'resolved issue'");
+      const history = await app.inject({ method: "GET", url: "/internal/alerts/history", headers });
+      expect(history.statusCode).toBe(200);
+      const historyFirst = history.json();
+      expect(historyFirst.alerts).toHaveLength(50);
+      const historySecond = await app.inject({
+        method: "GET", url: `/internal/alerts/history?before=${historyFirst.nextBefore}`, headers,
+      });
+      expect(historySecond.json()).toEqual({
+        alerts: [
+          expect.objectContaining({
+            message: "resolved issue", closedAt: "2026-01-01T01:00:00.000Z",
+            closingReason: "resolved", acknowledgedAt: null, acknowledgedBy: null,
+          }),
+          expect.objectContaining({ message: "open issue", closedAt: null, closingReason: null }),
+        ],
+        nextBefore: null,
+      });
+      expect((await app.inject({ method: "GET", url: "/internal/alerts/history?before=0", headers })).statusCode).toBe(400);
+      expect((await app.inject({ method: "GET", url: "/internal/alerts/history" })).statusCode).toBe(401);
+      expect((await app.inject({
+        method: "GET", url: "/internal/alerts/history",
+        headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": id("developer") },
+      })).statusCode).toBe(200);
       const preference = (userId: string, method: "GET" | "PUT", payload?: object) => app.inject({
         method, url: "/internal/me/temperature-unit",
         headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": userId }, payload,
@@ -150,6 +174,10 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       ]);
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [id("developer")]);
       expect((await request(id("developer"))).statusCode).toBe(403);
+      expect((await app.inject({
+        method: "GET", url: "/internal/alerts/history",
+        headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": id("developer") },
+      })).statusCode).toBe(403);
       expect((await app.inject({
         method: "GET", url: "/internal/alerts/open",
         headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": id("developer") },

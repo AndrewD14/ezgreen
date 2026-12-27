@@ -114,8 +114,9 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   and marking disconnections as gaps (WEB-050–051). The longest allowed
   range and export are CT-037.
 - [ ] **CT-034 Alerts.** Open alerts and alert history (WEB-060–063).
-  Progress: ADMIN and USER can page through currently open PostgreSQL alerts.
-  Alert history and the database-outage emergency notice remain.
+  Progress: ADMIN and USER can page through open alerts and all alert history,
+  including closure and acknowledgement details. Time-range and resource
+  filters for history and the database-outage emergency notice remain.
 - [ ] **CT-035 Diagnostics.** Board states, latest messages, connection
   events, unparsed lines, and database link status (WEB-070–071).
 - [ ] **CT-036 Devices and Config.** Boards and devices grouped by type

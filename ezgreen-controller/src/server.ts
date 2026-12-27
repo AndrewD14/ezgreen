@@ -23,6 +23,19 @@ interface OpenAlert
   acknowledgedAt: Date | null;
 }
 
+interface AlertHistory extends OpenAlert
+{
+  closedAt: Date | null;
+  closingReason: string | null;
+  acknowledgedBy: string | null;
+}
+
+const alertColumns = `a.id, a.kind, a.category, a.message, a.alarm_id AS "alarmId",
+  a.board_id AS "boardId", a.device_id AS "deviceId", a.plant_id AS "plantId",
+  a.zone_id AS "zoneId", alarms.measurement, a.reading_value AS "readingValue",
+  a.range_low AS "rangeLow", a.range_high AS "rangeHigh",
+  a.opened_at AS "openedAt", a.acknowledged_at AS "acknowledgedAt"`;
+
 export async function createServer(pool: pg.Pool, websiteSecret: string)
 {
   const app = fastify({
@@ -67,13 +80,39 @@ export async function createServer(pool: pg.Pool, websiteSecret: string)
     try
     {
       const { rows } = await pool.query<OpenAlert>(`
-        SELECT a.id, a.kind, a.category, a.message, a.alarm_id AS "alarmId",
-          a.board_id AS "boardId", a.device_id AS "deviceId", a.plant_id AS "plantId",
-          a.zone_id AS "zoneId", alarms.measurement, a.reading_value AS "readingValue",
-          a.range_low AS "rangeLow", a.range_high AS "rangeHigh",
-          a.opened_at AS "openedAt", a.acknowledged_at AS "acknowledgedAt"
+        SELECT ${alertColumns}
         FROM alerts a LEFT JOIN alarms ON alarms.id = a.alarm_id
         WHERE a.closed_at IS NULL AND ($1::bigint IS NULL OR a.id < $1::bigint)
+        ORDER BY a.id DESC
+        LIMIT 51
+      `, [before ?? null]);
+      const alerts = rows.slice(0, 50);
+      const last = alerts.at(-1);
+      if(rows.length > 50 && !last) throw new Error("Missing alert pagination cursor");
+      return { alerts, nextBefore: rows.length > 50 && last ? last.id : null };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
+  app.get("/internal/alerts/history", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const query = request.query;
+    const before = query && typeof query === "object" && "before" in query ? query.before : undefined;
+    if(before !== undefined && !validDatabaseId(before))
+    {
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid alert cursor" } });
+    }
+    try
+    {
+      const { rows } = await pool.query<AlertHistory>(`
+        SELECT ${alertColumns}, a.closed_at AS "closedAt", a.closing_reason AS "closingReason",
+          a.acknowledged_by AS "acknowledgedBy"
+        FROM alerts a LEFT JOIN alarms ON alarms.id = a.alarm_id
+        WHERE ($1::bigint IS NULL OR a.id < $1::bigint)
         ORDER BY a.id DESC
         LIMIT 51
       `, [before ?? null]);

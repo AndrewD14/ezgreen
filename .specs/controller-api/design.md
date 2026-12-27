@@ -164,9 +164,12 @@ coalescing are still open.
 trusted website server. It returns up to 50 per page ordered by descending
 alert ID, with `nextBefore` as the cursor for the next request or `null` at
 the end. Fields include the affected resources, alarm measurement and range,
-opening time, and acknowledgement time. This PostgreSQL-backed read does not
-implement the database-outage emergency notice. Alert history and live relay
-remain to be implemented.
+opening time, and acknowledgement time. `GET /internal/alerts/history` uses
+the same authorization and pagination and includes open and closed alerts,
+with closing time, closing reason, and acknowledging user ID. Time-range and
+resource filters for the history page are not implemented yet. These
+PostgreSQL-backed reads do not implement the database-outage emergency notice;
+live relay remains to be implemented.
 
 Persist alerts independently from notification delivery. Connected clients
 receive authorized alert refresh signals. The database-outage notice described
