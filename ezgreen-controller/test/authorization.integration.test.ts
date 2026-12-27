@@ -165,10 +165,35 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         method: "GET", headers, url: "/internal/alerts/history?from=2026-01-01T01:00:00Z&to=2026-01-02T00:00:00Z",
       });
       expect(boundary.json().alerts).toEqual([]);
+      await pool.query(`
+        INSERT INTO alerts (kind, message, zone_id, opened_at, closed_at)
+        VALUES ('board', 'older than week', $1, now() - interval '10 days', now() - interval '8 days'),
+          ('board', 'within week', $1, now() - interval '6 days', now() - interval '5 days'),
+          ('board', 'spans week boundary', $1, now() - interval '8 days', now() - interval '6 days')
+      `, [zone]);
+      const recent = await app.inject({
+        method: "GET", url: `/internal/alerts/history?recent=true&zoneId=${zone}`, headers,
+      });
+      expect(recent.statusCode).toBe(200);
+      expect(recent.json().alerts.map((alert: { message: string }) => alert.message)).toEqual([
+        "spans week boundary", "within week",
+      ]);
+      expect(Date.parse(recent.json().range.to) - Date.parse(recent.json().range.from)).toBe(7 * 24 * 60 * 60 * 1000);
+      expect(recent.json().nextBefore).toBeNull();
+      const recentFirst = (await app.inject({ method: "GET", url: "/internal/alerts/history?recent=true", headers })).json();
+      expect(recentFirst.alerts).toHaveLength(50);
+      expect(recentFirst.nextBefore).toBe(recentFirst.alerts[49].id);
+      const recentSecond = (await app.inject({
+        method: "GET", url: `/internal/alerts/history?recent=true&before=${recentFirst.nextBefore}`, headers,
+      })).json();
+      expect(recentSecond.nextBefore).toBeNull();
+      expect(recentSecond.alerts).toEqual(expect.arrayContaining([expect.objectContaining({ message: "open issue" })]));
+      expect(recentSecond.alerts.some((alert: { message: string }) => alert.message === "older than week")).toBe(false);
       for(const query of [
         "from=2026-02-30T00:00:00Z", "from=0000-01-01T00:00:00Z",
         "from=2026-01-02T00:00:00Z&to=2026-01-01T00:00:00Z",
-        "deviceId=0", "zoneId=1&zoneId=2", "unknown=1",
+        "deviceId=0", "zoneId=1&zoneId=2", "unknown=1", "recent=false",
+        "recent=true&recent=true", "recent=true&from=2026-01-01T00:00:00Z",
       ])
       {
         expect((await app.inject({ method: "GET", url: `/internal/alerts/history?${query}`, headers })).statusCode).toBe(400);

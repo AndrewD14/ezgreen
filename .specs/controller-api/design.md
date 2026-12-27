@@ -174,8 +174,11 @@ with closing time, closing reason, and acknowledging user ID. Optional `from`
 and `to` UTC timestamps select alerts overlapping the half-open interval
 `[from, to)`; optional `plantId`, `zoneId`, and `deviceId` filters match the
 alert's recorded resources. Timestamps use ISO 8601 UTC with seconds and
-optional milliseconds. All supplied filters are combined, and clients retain
-them when requesting a subsequent page. No maximum history range is required.
+optional milliseconds. Alternatively, `recent=true` selects the rolling last
+seven days and returns the interval as `range`; it cannot be combined with
+`from` or `to`. All supplied filters are combined, and clients retain them
+when requesting a subsequent page. A new recent request computes a new rolling
+interval. No maximum history range is required.
 This current endpoint does not provide the consistent opening snapshot needed
 by Full History. These PostgreSQL-backed reads do not implement the database-outage
 emergency notice; live relay remains to be implemented.

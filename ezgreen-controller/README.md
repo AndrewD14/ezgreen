@@ -49,8 +49,20 @@ next page with `?before=<nextBefore>` until `nextBefore` is `null`. Both
 ADMIN and USER require the trusted identity headers. This route reads
 PostgreSQL and does not provide the database-outage emergency notice.
 
-No other application, notification, or WebSocket routes are exposed yet;
-this service is not ready for production use.
+`GET /internal/alerts/history` pages through alert history and accepts
+`from`, `to`, `plantId`, `zoneId`, and `deviceId` filters. UTC times use ISO
+8601 with seconds and optional milliseconds; alert lifetimes must overlap
+`[from, to)`. Use `recent=true` instead of `from` and `to` for the rolling
+last seven days; the response includes that interval as `range`. The range is
+recomputed on each request. This endpoint does not provide a Full History
+snapshot.
+
+`POST /internal/alerts/{id}/acknowledge` records the first acknowledgement
+without closing the alert or clearing a board error. `GET` and `PUT` on
+`/internal/me/notifications-enabled` read and change the signed-in user's
+notification master switch. These routes require trusted identity headers.
+Live refresh, category preferences, notification delivery, and board-error
+clearing are not implemented. This service is not ready for production use.
 
 Database integration tests are opt-in: set `RUN_DATABASE_INTEGRATION=1` and
 run `npm test`. They use the parser's local `.env` settings, create a uniquely

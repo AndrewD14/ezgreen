@@ -112,6 +112,8 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
 - [ ] **CT-033 History.** Readings, equipment and window states, and alert
   history for the live rolling week and selected resource, holding values
   between changes and marking disconnections as gaps (WEB-050–051).
+  Progress: alert history supports a server-calculated rolling seven-day
+  interval; other history types and live refresh remain.
 - [ ] **CT-034 Alerts.** Open alerts and alert history (WEB-060–063).
   Progress: ADMIN and USER can page through open alerts and all alert history,
   including closure and acknowledgement details, with time-range and resource

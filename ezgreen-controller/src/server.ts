@@ -152,20 +152,23 @@ export async function createServer(pool: pg.Pool, websiteSecret: string)
     {
       return reply.code(400).send({ error: { code: "validation", message: "Invalid history filters" } });
     }
-    const allowed = new Set(["before", "from", "to", "plantId", "zoneId", "deviceId"]);
+    const allowed = new Set(["before", "from", "to", "plantId", "zoneId", "deviceId", "recent"]);
     const params = Object.entries(query);
     if(params.some(([key]) => !allowed.has(key)))
       return reply.code(400).send({ error: { code: "validation", message: "Invalid history filters" } });
     const filters = Object.fromEntries(params);
-    const { before, from, to, plantId, zoneId, deviceId } = filters;
+    const { before, from, to, plantId, zoneId, deviceId, recent } = filters;
     if((before !== undefined && !validDatabaseId(before)) ||
       (plantId !== undefined && !validDatabaseId(plantId)) ||
       (zoneId !== undefined && !validDatabaseId(zoneId)) ||
       (deviceId !== undefined && !validDatabaseId(deviceId)) ||
       (from !== undefined && !validUtcTimestamp(from)) ||
       (to !== undefined && !validUtcTimestamp(to)) ||
+      (recent !== undefined && (recent !== "true" || from !== undefined || to !== undefined)) ||
       (from !== undefined && to !== undefined && new Date(from).valueOf() >= new Date(to).valueOf()))
       return reply.code(400).send({ error: { code: "validation", message: "Invalid history filters" } });
+    const end = recent === "true" ? new Date() : null;
+    const start = end ? new Date(end.getTime() - 7 * 24 * 60 * 60 * 1000) : null;
     try
     {
       const { rows } = await pool.query<AlertHistory>(`
@@ -180,11 +183,15 @@ export async function createServer(pool: pg.Pool, websiteSecret: string)
           AND ($6::bigint IS NULL OR a.device_id = $6::bigint)
         ORDER BY a.id DESC
         LIMIT 51
-      `, [before ?? null, from ?? null, to ?? null, plantId ?? null, zoneId ?? null, deviceId ?? null]);
+      `, [before ?? null, start?.toISOString() ?? from ?? null, end?.toISOString() ?? to ?? null,
+        plantId ?? null, zoneId ?? null, deviceId ?? null]);
       const alerts = rows.slice(0, 50);
       const last = alerts.at(-1);
       if(rows.length > 50 && !last) throw new Error("Missing alert pagination cursor");
-      return { alerts, nextBefore: rows.length > 50 && last ? last.id : null };
+      return {
+        alerts, nextBefore: rows.length > 50 && last ? last.id : null,
+        ...(start && end ? { range: { from: start.toISOString(), to: end.toISOString() } } : {}),
+      };
     }
     catch(error)
     {
