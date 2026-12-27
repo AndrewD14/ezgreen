@@ -122,6 +122,14 @@ An initial `zones` table establishes zone identity; PT-014 will add settings
 and schedules.
 Legacy sensor tables remain untouched until the parser switches to the new
 registry.
+Plants keep the existing image, moisture-range, watering, and legacy fields,
+and gain board, pot-size, plant-type, and soft-deletion fields. Moisture sensor
+and valve assignments live on the device, with at most one of each per plant.
+The `plant_water_pumps` table assigns at most one pump per plant while allowing
+a pump to serve multiple plants. Active plants cannot share a plant number on
+a board.
+The existing device-name field remains for the old parser until it is migrated;
+the board ID is authoritative for the new registry.
 The parser continues serial work for other boards through one board's failures.
 When PostgreSQL is unavailable, the parser exposes the database-link failure,
 does not claim writes succeeded, and sends an alert to the Controller/API when

@@ -80,7 +80,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }]);
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP2MCU', 1000000)")).rejects.toThrow();
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-2', 'plant', '/dev/ttyP1MCU', 1000000)")).rejects.toThrow();
@@ -103,6 +103,17 @@ describe.skipIf(!enabled)("database migrations", () =>
       await client.query("UPDATE devices SET board_id = NULL WHERE name = 'fan'");
       const orphan = await client.query("SELECT board_id, assigned_zone_id FROM devices WHERE name = 'fan'");
       expect(orphan.rows).toEqual([{ board_id: null, assigned_zone_id: zone.rows[0].id }]);
+      const plant = await client.query("INSERT INTO plants (name, device, plant, board_id) VALUES ('plant', 'plant-1', 1, $1) RETURNING id", [currentBoard.rows[0].id]);
+      await client.query("UPDATE devices SET assigned_plant_id = $1 WHERE name = 'moisture'", [plant.rows[0].id]);
+      await expect(client.query("INSERT INTO devices (name, device_type, assigned_plant_id) VALUES ('duplicate sensor', 'moisture_sensor', $1)", [plant.rows[0].id])).rejects.toThrow();
+      await client.query("UPDATE plants SET deleted_at = now() WHERE name = 'plant'");
+      const replacement = await client.query("INSERT INTO plants (name, device, plant, board_id) VALUES ('replacement', 'plant-1', 1, $1) RETURNING id", [currentBoard.rows[0].id]);
+      await client.query("UPDATE devices SET assigned_plant_id = $1 WHERE name = 'moisture'", [replacement.rows[0].id]);
+      await expect(client.query("UPDATE plants SET deleted_at = NULL WHERE name = 'plant'")).rejects.toThrow();
+      const pump = await client.query("INSERT INTO devices (name, device_type) VALUES ('pump', 'water_pump') RETURNING id");
+      await client.query("INSERT INTO plant_water_pumps (plant_id, pump_device_id) VALUES ($1, $3), ($2, $3)", [plant.rows[0].id, replacement.rows[0].id, pump.rows[0].id]);
+      const assignments = await client.query("SELECT COUNT(*)::int AS count FROM plant_water_pumps WHERE pump_device_id = $1", [pump.rows[0].id]);
+      expect(assignments.rows[0].count).toBe(2);
     }
     finally
     {

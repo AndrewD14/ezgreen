@@ -77,7 +77,7 @@ then the [website tasks](../website/tasks.md) and
   plant it is assigned to (API-033). Start the new registry empty; leave
   legacy `plant_sensors`, `environment_sensors`, and `water_level_sensors`
   rows untouched rather than importing them, as requested for the first release.
-- [ ] **PT-013 Plants.** Plant table changes: picture reference, desired
+- [x] **PT-013 Plants.** Plant table changes: picture reference, desired
   moisture range, watering enabled, valve, pump, pot size, plant type,
   nullable sensor, and soft-delete time (WEB-030–039).
 - [ ] **PT-014 Zones and schedules.** Zones, zone settings (day/night
