@@ -10,6 +10,7 @@ import { simulatorEnabledFromEnv } from "./serial/simulatorTransport.js";
 import { RecoveryJournal } from "./recovery/journal.js";
 import { RecoveryQueue } from "./recovery/queue.js";
 import type { RecoveryEvent } from "./recovery/record.js";
+import { createDiagnosticsServer, diagnosticsSettingsFromEnv } from "./diagnostics/server.js";
 
 const DEFAULT_NOTIFICATION_URL = "http://127.0.0.1:8781/internal/parser/events";
 
@@ -50,6 +51,7 @@ async function main(): Promise<void>
 {
   loadEnv();
 
+  const diagnosticsSettings = diagnosticsSettingsFromEnv(process.env);
   const discoveryIntervalMs = Number(process.env.DISCOVERY_INTERVAL_MS) || undefined;
   const collector = new Collector({ discoveryIntervalMs, simulatorEnabled: simulatorEnabledFromEnv() });
 
@@ -128,6 +130,11 @@ async function main(): Promise<void>
   collector.on("status", (event) => processor.boardStatus(event));
   collector.on("deviceError", (event) => processor.deviceError(event));
 
+  const diagnostics = diagnosticsSettings
+    ? createDiagnosticsServer(diagnosticsSettings.secret, () => ({
+      boards: collector.snapshot(), databaseState: processor.databaseLinkState,
+    }))
+    : null;
   let stopping = false;
 
   const shutdown = async (signal: string): Promise<void> => {
@@ -138,6 +145,8 @@ async function main(): Promise<void>
 
     if(probeTimer) clearInterval(probeTimer);
     sunTimes?.stop();
+    if(diagnostics?.listening)
+      await new Promise<void>((resolve, reject) => diagnostics.close((error) => error ? reject(error) : resolve()));
     await collector.stop();
     await recovery?.close();
     await database?.close();
@@ -154,6 +163,19 @@ async function main(): Promise<void>
   process.on("SIGINT", () => requestShutdown("SIGINT"));
   process.on("SIGTERM", () => requestShutdown("SIGTERM"));
 
+  if(diagnostics && diagnosticsSettings)
+  {
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error): void => { reject(error); };
+      diagnostics.once("error", onError);
+      diagnostics.listen(diagnosticsSettings.port, "127.0.0.1", () => {
+        diagnostics.off("error", onError);
+        resolve();
+      });
+    });
+    diagnostics.on("error", (error) => console.error("[diagnostics] server error:", error.message));
+    console.info(`[diagnostics] listening on 127.0.0.1:${diagnosticsSettings.port}`);
+  }
   await collector.start();
   console.info("[main] collector started");
 

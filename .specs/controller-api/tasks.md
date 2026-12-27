@@ -133,7 +133,8 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   events, unparsed lines, and database link status (WEB-070–071).
   Progress: ADMIN can read the 50 newest persisted connection events,
   unparsed messages, or board-error reports, filtered by recorded board name.
-  Live parser diagnostics and historical board-ID matching remain.
+  The parser exposes an opt-in diagnostics snapshot, but the controller does
+  not yet call it. Live diagnostics and historical board-ID matching remain.
 - [ ] **CT-036 Devices and Config.** Boards and devices grouped by type
   with board, port, and assignment; one board or device with its last
   reading and error history (WEB-084–088).

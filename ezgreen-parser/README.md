@@ -102,8 +102,18 @@ spaces. Keep it private and separate from the website secret. The parser sends
 it in `x-ezgreen-parser-secret` and refuses redirects. Failed or slow
 notifications are logged and dropped. Events carry UUIDs, reusing recovery
 journal IDs for committed records when recovery is enabled; IDs do not
-guarantee delivery. The Controller/API endpoint and parser command API still
-need implementation; notifications are not yet delivered.
+guarantee delivery. The Controller/API notification endpoint and parser
+command API still need implementation; notifications are not yet delivered.
+
+The optional read-only diagnostics API is enabled with `PARSER_API_ENABLED=1`,
+`PARSER_API_PORT` (default 8782), and a random `PARSER_API_SECRET` of 32-256
+printable ASCII characters without spaces, distinct from the notification
+secret. It binds only to `127.0.0.1`. The trusted controller can use
+`GET /internal/diagnostics` with `x-ezgreen-parser-api-secret`; it must
+authorize its own callers before forwarding this information. Board status
+does not imply initialization, error reports may have cleared, and
+`databaseState: null` means unknown. The controller does not yet call this
+API. It exposes no board commands.
 
 On Linux, set `PARSER_RECOVERY_DIR` to an existing, private directory on a
 filesystem that supports syncing directories. A single parser process must own

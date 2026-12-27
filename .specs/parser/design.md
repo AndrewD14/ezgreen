@@ -175,6 +175,16 @@ delivery is not operational.
 
 ### Controller/API commands
 
+An opt-in read-only API listens on `127.0.0.1` at `PARSER_API_PORT` (default
+8782) when `PARSER_API_ENABLED=1`. `GET /internal/diagnostics` requires exactly
+one `x-ezgreen-parser-api-secret` header matching `PARSER_API_SECRET`, a
+separate random secret from `PARSER_NOTIFICATION_SECRET`. It returns `boards`
+from the collector snapshot and `databaseState` (`connected`, `disconnected`,
+or null when unknown). Board status describes the serial connection, not
+initialization; retained errors may already be clear. Only the trusted
+controller should call this API, and it must authorize its own callers before
+forwarding diagnostics. No command, test, or maintenance route exists yet.
+
 The Controller/API requests a command by stable board name. The parser rejects
 unknown, disconnected, maintenance-disabled, or otherwise unavailable boards
 before writing. Accepted commands enter only that board's ordered sequencer.
@@ -273,9 +283,9 @@ Expose per-board state, current port path, whether it has connected since
 parser start, latest message per source, and source errors until cleared.
 The current collector snapshot keeps reported errors separately by parsed
 source and code, including across disconnects, while clearing ordinary
-readings on disconnect. Error-clear handling and a diagnostics API are not
-implemented, so these reports can be stale and are not confirmed active
-errors. Unstructured error details do not identify separate sources.
+readings on disconnect. Error-clear handling is not implemented, so these
+reports can be stale and are not confirmed active errors. Unstructured error
+details do not identify separate sources.
 Persist connect/disconnect events and malformed input with raw control
 characters, reason, timing, port path, and chunk size. Report database
 availability separately from board connection state.
@@ -290,8 +300,8 @@ state does not affect other board supervisors.
 
 ## Unresolved design decisions
 
-- Local command and notification endpoint shapes, authentication between
-  services, and timeouts (PAR-007, PAR-017, PAR-032).
+- Remaining command endpoint shapes, authentication integration, and timeouts
+  (PAR-007, PAR-017, PAR-032).
 - Window initialization completion protocol (PAR-030).
 - Test-request reply correlation rules and timeout (PAR-019).
 - Database retention and cleanup policy.

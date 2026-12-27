@@ -12,6 +12,11 @@ export class EventProcessor
     private readonly consoleSink?: ReadingSink,
   ) {}
 
+  get databaseLinkState(): "connected" | "disconnected" | null
+  {
+    return this.databaseState;
+  }
+
   databaseLink(connected: boolean): void
   {
     const state = connected ? "connected" : "disconnected";

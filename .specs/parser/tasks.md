@@ -247,6 +247,8 @@ then the [website tasks](../website/tasks.md) and
   Commands to unknown, disconnected, or disabled boards are rejected with a
   reason (PAR-007, PAR-018, PAR-025). Record the routes and payloads in
   [design.md](design.md).
+  Progress: an opt-in authenticated loopback API exposes read-only board and
+  database diagnostics. Command, test, and maintenance operations remain.
 - [B] **PT-072 Test-request replies.** Return the matching reply, error,
   or timeout to the test request that asked for it (PAR-019). The request
   path can be built now; the reply-matching rules and timeout are blocked on
@@ -264,8 +266,9 @@ then the [website tasks](../website/tasks.md) and
   Report database link status (PAR-027). The collector now separately retains
   reported errors by parsed source and code across normal readings and
   disconnects. It does not yet know when an error clears, and error details
-  without parsed source fields cannot identify distinct sources. Diagnostics
-  exposure and database-link status remain to be implemented.
+  without parsed source fields cannot identify distinct sources. An opt-in
+  local API exposes the snapshot and last known database-link status; clear
+  handling and initialized board state remain to be implemented.
 - [ ] **PT-075 Database outage recovery.** Durably retain pending reading and
   diagnostic inserts in local recovery files, replay after PostgreSQL returns,
   preserve original timestamps, and prevent duplicates across uncertain
