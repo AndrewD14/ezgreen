@@ -291,6 +291,10 @@ Run against simulated boards (PT-041), the `ezgreen_e2e` database
 
 - [ ] **PT-095** Several boards at once; unplug and replug; one misbehaving
   board does not stop the others.
+  Progress: a two-board simulator test verifies that another board keeps
+  storing readings during a disconnect, then reconnects the first board with
+  an explicit discovery pass and manual configuration. Automatic registry
+  reconciliation and initialization remain outstanding.
 - [ ] **PT-096** Initialization: `ts` and full configuration are sent on
   first connect and after every reconnect; `dn` is sent last; data
   collection starts only after `cfgok`; a missing `cfgok` leaves the board

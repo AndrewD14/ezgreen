@@ -717,4 +717,71 @@ describe.skipIf(!enabled)("database migrations", () =>
       await sink.close();
     }
   }, 30000);
+
+  it("keeps another simulated board reading during a disconnect and reconnect", async () =>
+  {
+    runScript("scripts/reset-e2e-db.mjs", { ...process.env, E2E_DB_NAME: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    const simulator = new Simulator([
+      { name: "e2e:plant", type: "plant", port: 0 },
+      { name: "e2e:environment", type: "environment", port: 0 },
+    ], 0, 25);
+    let collector: Collector | undefined;
+    const failures: unknown[] = [];
+    const processor = new EventProcessor(sink, { send: () => {} });
+    try
+    {
+      await simulator.start();
+      collector = new Collector({
+        simulatorEnabled: true,
+        discoveryIntervalMs: 5000,
+        configs: simulator.boards.map((board) => ({
+          name: board.config.name, boardType: board.config.type,
+          port: `sim://127.0.0.1:${board.port}`, baudRate: 1000000,
+        })),
+      });
+      collector.on("reading", (record) => { void processor.reading(record).catch((error: unknown) => failures.push(error)); });
+      collector.on("connection", (record) => { void processor.connection(record).catch((error: unknown) => failures.push(error)); });
+      await collector.start();
+      await collector.send("e2e:plant", "ap;1;1;1;1;1.2;3.1;40;70");
+      await collector.send("e2e:plant", "dn");
+      await collector.send("e2e:environment", "az;1");
+      await collector.send("e2e:environment", "dn");
+      await vi.waitFor(async () => {
+        expect((await pool.query("SELECT COUNT(*)::int AS count FROM plant_moisture WHERE device = 'e2e:plant'")).rows[0].count).toBe(1);
+        expect((await pool.query("SELECT COUNT(*)::int AS count FROM temperature WHERE device = 'e2e:environment' AND value = 72")).rows[0].count).toBe(1);
+      });
+
+      simulator.boards[0].setSilent(true);
+      simulator.boards[0].disconnect();
+      await vi.waitFor(async () => {
+        const events = await pool.query("SELECT event FROM connection_events WHERE device = 'e2e:plant' ORDER BY id");
+        expect(events.rows.map((row) => row.event)).toEqual(["connected", "disconnected"]);
+      });
+      simulator.boards[1].send("gZ;1;7600;1770000000");
+      await vi.waitFor(async () => {
+        expect((await pool.query("SELECT COUNT(*)::int AS count FROM temperature WHERE device = 'e2e:environment' AND value = 76")).rows[0].count).toBe(1);
+      });
+
+      await collector.sync();
+      await vi.waitFor(async () => {
+        const events = await pool.query("SELECT event FROM connection_events WHERE device = 'e2e:plant' ORDER BY id");
+        expect(events.rows.map((row) => row.event)).toEqual(["connected", "disconnected", "connected"]);
+      });
+      simulator.boards[0].setSilent(false);
+      await collector.send("e2e:plant", "ap;1;1;1;1;1.2;3.1;40;70");
+      await collector.send("e2e:plant", "dn");
+      await vi.waitFor(async () => {
+        expect((await pool.query("SELECT COUNT(*)::int AS count FROM plant_moisture WHERE device = 'e2e:plant'")).rows[0].count).toBe(2);
+      });
+      expect(failures).toEqual([]);
+    }
+    finally
+    {
+      if(collector) await collector.stop();
+      await simulator.stop();
+      await sink.close();
+    }
+  }, 30000);
 });
