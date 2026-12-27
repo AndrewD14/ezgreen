@@ -179,6 +179,13 @@ them when requesting a subsequent page. A maximum history range remains
 undecided. These PostgreSQL-backed reads do not implement the database-outage
 emergency notice; live relay remains to be implemented.
 
+`POST /internal/alerts/{id}/acknowledge` records the trusted user's
+acknowledgement without closing the alert or sending a board command. Either
+role may acknowledge an open or closed alert. Repeating the operation retains
+the first acknowledgement's time and user. The response includes the alert
+ID, acknowledgement time and user, and closing time; clients currently need
+to re-fetch because live alert signals are not implemented.
+
 Persist alerts independently from notification delivery. Connected clients
 receive authorized alert refresh signals. The database-outage notice described
 above is the exception while persistence is unavailable. A mobile

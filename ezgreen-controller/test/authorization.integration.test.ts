@@ -177,6 +177,28 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         method: "GET", url: "/internal/alerts/history",
         headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": id("developer") },
       })).statusCode).toBe(200);
+      const alertIds = await pool.query("SELECT id, message FROM alerts WHERE message IN ('open issue', 'resolved issue')");
+      const alertId = (message: string): string => alertIds.rows.find((row) => row.message === message).id;
+      const acknowledge = (alert: string, userId: string, payload?: object) => app.inject({
+        method: "POST", url: `/internal/alerts/${alert}/acknowledge`,
+        headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": userId }, payload,
+      });
+      const acknowledged = await acknowledge(alertId("open issue"), id("regular"), { userId: id("developer") });
+      expect(acknowledged.statusCode).toBe(200);
+      expect(acknowledged.json()).toEqual({
+        id: alertId("open issue"), acknowledgedAt: expect.any(String),
+        acknowledgedBy: id("regular"), closedAt: null,
+      });
+      expect((await acknowledge(alertId("open issue"), id("developer"))).json()).toEqual(acknowledged.json());
+      const closed = await acknowledge(alertId("resolved issue"), id("developer"));
+      expect(closed.json()).toEqual(expect.objectContaining({
+        acknowledgedBy: id("developer"), closedAt: "2026-01-01T01:00:00.000Z",
+      }));
+      expect((await acknowledge("0", id("regular"))).statusCode).toBe(400);
+      expect((await acknowledge("9223372036854775807", id("regular"))).statusCode).toBe(404);
+      expect((await app.inject({
+        method: "POST", url: `/internal/alerts/${alertId("open issue")}/acknowledge`,
+      })).statusCode).toBe(401);
       const preference = (userId: string, method: "GET" | "PUT", payload?: object) => app.inject({
         method, url: "/internal/me/temperature-unit",
         headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": userId }, payload,
@@ -204,6 +226,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await notifications(id("regular"), "GET")).json()).toEqual({ enabled: true });
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [id("developer")]);
       expect((await request(id("developer"))).statusCode).toBe(403);
+      expect((await acknowledge(alertId("open issue"), id("developer"))).statusCode).toBe(403);
       expect((await notifications(id("developer"), "PUT", { enabled: true })).statusCode).toBe(403);
       expect((await app.inject({
         method: "GET", url: "/internal/alerts/history",

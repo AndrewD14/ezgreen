@@ -192,6 +192,31 @@ export async function createServer(pool: pg.Pool, websiteSecret: string)
       return reply;
     }
   });
+  app.post<{ Params: { id: string } }>("/internal/alerts/:id/acknowledge", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid alert ID" } });
+    try
+    {
+      const { rows } = await pool.query<{
+        id: string; acknowledgedAt: Date; acknowledgedBy: string; closedAt: Date | null;
+      }>(`
+        UPDATE alerts
+        SET acknowledged_at = COALESCE(acknowledged_at, now()),
+            acknowledged_by = COALESCE(acknowledged_by, $2::bigint)
+        WHERE id = $1::bigint
+        RETURNING id, acknowledged_at AS "acknowledgedAt", acknowledged_by AS "acknowledgedBy", closed_at AS "closedAt"
+      `, [request.params.id, userId]);
+      if(!rows[0]) return reply.code(404).send({ error: { code: "not_found", message: "Alert not found" } });
+      return rows[0];
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
   app.put("/internal/me/temperature-unit", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;

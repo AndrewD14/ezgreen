@@ -162,6 +162,8 @@ reports partial failures (API-015, API-019).
   schedule (WEB-049, API-032).
 - [ ] **CT-047 Alerts.** Acknowledge alerts and clear board errors, sending
   the board's clear-error command (WEB-061).
+  Progress: either role can acknowledge an alert idempotently without closing
+  it. Live acknowledgement signals and board-error clearing remain.
 - [ ] **CT-048 Boards and devices.** Developers only: add, edit, enable,
   disable, and remove boards and devices; board disable and enable through
   the parser's maintenance operation; board removal flags its devices as
