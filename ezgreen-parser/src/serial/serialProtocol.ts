@@ -1,7 +1,7 @@
 // Parses replies from the greenhouse Arduinos ("Greenhouse Serial Message Formatting").
 // Outgoing commands are not handled here.
 
-import type { BoardType } from "./serialUsb.js";
+import type { BoardType } from "./boardType.js";
 
 export type OnOff = "on" | "off";
 export type WindowPosition = "front" | "side" | "top";

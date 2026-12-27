@@ -11,7 +11,8 @@ src/
   main.ts                 entry point: builds the collector, starts the WS server, handles shutdown
   collector.ts            port discovery loop + per-device parsing, emits readings/events
   serial/
-    serialProtocol.ts     message parser (unchanged from the site)
+    commands.ts           typed board-command formatter
+    serialProtocol.ts     board-reply parser
     serialUsb.ts          SerialDevice: one open port + ReadlineParser
     devices.config.ts     which boards to open and at what baud
   sinks/
@@ -36,7 +37,7 @@ scripts/
 npm install
 npm run dev            # tsx watch
 npm run build && npm start
-npm test               # run unit and integration tests
+npm test               # run unit tests; database tests are opt-in
 npm run test:watch     # rerun tests while developing
 ```
 
@@ -77,11 +78,24 @@ server connects to it as a client. On connect it receives a `snapshot` message w
 device's status and latest reading per key, then live `reading` / `unparsed` / `connection` /
 `status` messages. It can send `{ type: "send", id, device, command }` to write to a board.
 
+## Shared protocol
+
+After building the parser, another local project can depend on it with
+`"ezgreen-parser": "file:../ezgreen-parser"` and import
+`formatCommand` and `parseMessage` from `ezgreen-parser/protocol`.
+Importing the protocol does not start the parser. For example:
+
+```ts
+import { formatCommand } from "ezgreen-parser/protocol";
+
+const command = formatCommand("plant.readPlant", 1); // "sp;1\n"
+```
+
 ## Readings policy
 
-A reading is sent only when its value changes for that device + message key. The Arduino's
-`timestamp` field is ignored for this comparison, so a board that repeats the same value
-every few ms produces one message per change, not one per line.
+A reading is stored and notified only when its value changes for that board and source.
+The Arduino's timestamp is ignored for this comparison. The first reading after startup
+or reconnect is stored, and failed writes do not update the comparison cache.
 
 ## Sun times
 

@@ -5,6 +5,14 @@
   "description": "Reads the greenhouse Arduinos over USB serial, parses their messages, and pushes them to the web server over WebSocket.",
   "type": "module",
   "main": "dist/main.js",
+  "files": ["dist"],
+  "exports": {
+    ".": "./dist/main.js",
+    "./protocol": {
+      "types": "./dist/serial/index.d.ts",
+      "import": "./dist/serial/index.js"
+    }
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/main.js",

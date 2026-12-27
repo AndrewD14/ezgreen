@@ -129,8 +129,9 @@ then the [website tasks](../website/tasks.md) and
   Progress: `cfgok` is recognized as the board acknowledgement; `dn` is
   not treated as an incoming acknowledgement. Both `wc` window reply forms
   are parsed, as are documented plant and environmental device-information
-  replies other than the unresolved `dZ` fields. Formatting and remaining
-  reply types are still outstanding.
+  replies other than the unresolved `dZ` fields. A typed command formatter
+  covers the documented commands and is exported as `ezgreen-parser/protocol`.
+  Remaining reply validation and shared-package integration are outstanding.
 - [x] **PT-031 Error codes.** Parse every `P###`, `E###`, `W###`, and
   `U###` code with parameters read per the code's parameter column and the
   description from the command reference (PAR-014). Keep the existing
@@ -248,7 +249,7 @@ before the parser is considered done:
 
 - [ ] **PT-090** Every documented reply and error code parses to the right
   result and description, including scaled values and malformed lines.
-- [ ] **PT-091** Every documented command formats exactly as the command
+- [x] **PT-091** Every documented command formats exactly as the command
   reference shows, including case and field order.
 - [x] **PT-092** Change-only storage: identical values make one row; a
   changed value, start-up, or reconnect makes a new row; errors are never

@@ -1,11 +1,11 @@
 import { EventEmitter } from "node:events";
 import { ReadlineParser, SerialPort } from "serialport";
 import { CommandSequencer } from "./commandSequencer.js";
+import type { BoardType } from "./boardType.js";
+export type { BoardType } from "./boardType.js";
 
 // @serialport/bindings-interface has no types under "bundler" resolution; derive from list().
 export type PortInfo = Awaited<ReturnType<typeof SerialPort.list>>[number];
-
-export type BoardType = "plant" | "environment" | "window";
 
 export type SerialDeviceStatus =
   | "disconnected"
