@@ -143,6 +143,10 @@ Events use the parser contract in [parser design](../parser/design.md):
 `detail`; `status` carries a board or database state. The endpoint must
 validate these payloads, handle duplicate or missed notifications safely,
 and return a successful HTTP status after accepting an event.
+The parser sends a separate `PARSER_NOTIFICATION_SECRET` in
+`x-ezgreen-parser-secret` and refuses redirects. The controller endpoint and
+verification of this secret are not yet implemented; the parser and website
+must use independently generated secrets.
 
 The core topic names are `dashboard`, `plant`, `environment`, and `alert`,
 with resource-specific topics such as `plant/{id}`. Plant changes signal

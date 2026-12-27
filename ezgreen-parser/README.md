@@ -96,9 +96,12 @@ ownership-assignment privileges.
 
 Environment: see `.env.example`. Notifications are sent to the loopback
 `CONTROLLER_NOTIFICATION_URL` after storage; failures and connection changes
-are sent as alerts and status events. Failed or slow notifications are logged
-and dropped. The Controller/API endpoint and parser command API still need
-implementation in their respective projects.
+are sent as alerts and status events. Startup requires a randomly generated
+`PARSER_NOTIFICATION_SECRET` of 32-256 printable ASCII characters without
+spaces. Keep it private and separate from the website secret. The parser sends
+it in `x-ezgreen-parser-secret` and refuses redirects. Failed or slow
+notifications are logged and dropped. The Controller/API endpoint and parser
+command API still need implementation; notifications are not yet delivered.
 
 On Linux, set `PARSER_RECOVERY_DIR` to an existing, private directory on a
 filesystem that supports syncing directories. A single parser process must own

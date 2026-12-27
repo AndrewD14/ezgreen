@@ -5,6 +5,7 @@ import { NotificationClient, type ParserNotification } from "../../src/notificat
 import { EventProcessor } from "../../src/notifications/eventProcessor.js";
 import type { ReadingRecord, ReadingSink } from "../../src/sinks/sink.js";
 
+const notificationSecret = "test-parser-notification-secret-0123456789";
 const reading: ReadingRecord = {
   device: "board", key: "plantMoisture:1", kind: "plantMoisture", line: "pm;1;225;0;1",
   message: { kind: "plantMoisture", plant: 1, value: 2.25, wateringAttempt: 0, timestamp: 1 },
@@ -89,23 +90,32 @@ describe("notification processing", () =>
       options.signal?.addEventListener("abort", () => reject(new Error("timeout")), { once: true });
     }));
     vi.stubGlobal("fetch", request);
-    const client = new NotificationClient("http://127.0.0.1:8781/internal/parser/events", 25);
+    const client = new NotificationClient("http://127.0.0.1:8781/internal/parser/events", notificationSecret, 25);
     const event: ParserNotification = { type: "status", component: "database", state: "disconnected", at: "2026-01-01T00:00:00Z" };
 
     expect(client.send(event)).toBeUndefined();
     await vi.waitFor(() => expect(log).toHaveBeenCalled());
     expect(request).toHaveBeenCalledOnce();
-    expect(() => new NotificationClient("http://192.0.2.1:8781/internal/parser/events")).toThrow("loopback");
+    expect(request.mock.calls[0][1]).toMatchObject({
+      headers: { "x-ezgreen-parser-secret": notificationSecret },
+      redirect: "error",
+    });
+    expect(() => new NotificationClient("http://192.0.2.1:8781/internal/parser/events", notificationSecret)).toThrow("loopback");
+    expect(() => new NotificationClient("http://127.0.0.1:8781/internal/parser/events", undefined)).toThrow("PARSER_NOTIFICATION_SECRET");
+    expect(() => new NotificationClient("http://127.0.0.1:8781/internal/parser/events", "short")).toThrow("PARSER_NOTIFICATION_SECRET");
+    expect(() => new NotificationClient("http://127.0.0.1:8781/internal/parser/events", `${notificationSecret} `)).toThrow("PARSER_NOTIFICATION_SECRET");
   });
 
   it("posts the event to a loopback controller", async () =>
   {
     let received: unknown;
+    let receivedSecret: string | string[] | undefined;
     const server = createServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
         received = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        receivedSecret = request.headers["x-ezgreen-parser-secret"];
         response.writeHead(204);
         response.end();
       });
@@ -117,8 +127,9 @@ describe("notification processing", () =>
     try
     {
       const event: ParserNotification = { type: "status", component: "database", state: "connected", at: "2026-01-01T00:00:00Z" };
-      new NotificationClient(`http://127.0.0.1:${address.port}/internal/parser/events`).send(event);
+      new NotificationClient(`http://127.0.0.1:${address.port}/internal/parser/events`, notificationSecret).send(event);
       await vi.waitFor(() => expect(received).toEqual(event));
+      expect(receivedSecret).toBe(notificationSecret);
     }
     finally
     {

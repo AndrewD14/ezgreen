@@ -164,6 +164,10 @@ and `wasConnected`, or `component: "database"` with connected/disconnected
 state. Notifications are fire-and-forget with a one-second timeout, logged and
 dropped on failure, and are not retried. Database connectivity is probed every
 10 seconds without stopping serial collection.
+The parser requires a separate random `PARSER_NOTIFICATION_SECRET` at startup,
+sends it in `x-ezgreen-parser-secret`, and refuses redirects. The controller
+endpoint and its secret verification are not implemented yet, so notification
+delivery is not operational.
 
 ### Controller/API commands
 

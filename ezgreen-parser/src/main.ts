@@ -53,10 +53,12 @@ async function main(): Promise<void>
   const discoveryIntervalMs = Number(process.env.DISCOVERY_INTERVAL_MS) || undefined;
   const collector = new Collector({ discoveryIntervalMs, simulatorEnabled: simulatorEnabledFromEnv() });
 
+  const notifications = new NotificationClient(
+    process.env.CONTROLLER_NOTIFICATION_URL ?? DEFAULT_NOTIFICATION_URL, process.env.PARSER_NOTIFICATION_SECRET,
+  );
   const settings = pgSettingsFromEnv();
   const pool = settings ? createPool(settings) : null;
   const database = pool ? new PgSink(pool) : null;
-  const notifications = new NotificationClient(process.env.CONTROLLER_NOTIFICATION_URL ?? DEFAULT_NOTIFICATION_URL);
   const processor = new EventProcessor(database, notifications, process.env.LOG_READINGS === "1" ? new ConsoleSink() : undefined);
   const recoveryPath = process.env.PARSER_RECOVERY_DIR;
   const recovery = recoveryPath ? new RecoveryQueue(

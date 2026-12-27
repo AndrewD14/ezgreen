@@ -15,8 +15,9 @@ export interface NotificationPublisher
 export class NotificationClient implements NotificationPublisher
 {
   private readonly url: URL;
+  private readonly secret: string;
 
-  constructor(address: string, private readonly timeoutMs = 1000)
+  constructor(address: string, secret: string | undefined, private readonly timeoutMs = 1000)
   {
     const url = new URL(address);
 
@@ -25,17 +26,23 @@ export class NotificationClient implements NotificationPublisher
     {
       throw new Error("Controller notification URL must be an HTTP loopback address without credentials or fragment");
     }
+    if(!secret || !/^[\x21-\x7e]{32,256}$/.test(secret))
+    {
+      throw new Error("PARSER_NOTIFICATION_SECRET must contain 32 to 256 printable ASCII characters without spaces");
+    }
     if(!Number.isInteger(timeoutMs) || timeoutMs < 1) throw new Error("Notification timeout must be a positive integer");
     if(url.hostname === "localhost") url.hostname = "127.0.0.1";
     this.url = url;
+    this.secret = secret;
   }
 
   send(event: ParserNotification): void
   {
     void fetch(this.url, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-ezgreen-parser-secret": this.secret },
       body: JSON.stringify(event),
+      redirect: "error",
       signal: AbortSignal.timeout(this.timeoutMs),
     }).then(async (response) => {
       if(response.body) await response.body.cancel();
