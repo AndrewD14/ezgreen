@@ -23,9 +23,9 @@ function matchesSecret(received: string | null, expected: string): boolean
   return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes);
 }
 
-function validUserId(value: string | null): value is string
+export function validDatabaseId(value: unknown): value is string
 {
-  return value !== null && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
+  return typeof value === "string" && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
 }
 
 export async function authorize(
@@ -38,7 +38,7 @@ export async function authorize(
 {
   const secret = singleHeader(request, "x-ezgreen-secret");
   const userId = singleHeader(request, "x-ezgreen-user-id");
-  if(!matchesSecret(secret, websiteSecret) || !validUserId(userId))
+  if(!matchesSecret(secret, websiteSecret) || !validDatabaseId(userId))
   {
     await reply.code(401).send({ error: { code: "unauthorized", message: "Trusted identity is required" } });
     return null;

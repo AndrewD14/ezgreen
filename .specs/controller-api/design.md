@@ -160,6 +160,14 @@ coalescing are still open.
 
 ## Alerts and mobile notifications
 
+`GET /internal/alerts/open` returns open alerts to ADMIN and USER through the
+trusted website server. It returns up to 50 per page ordered by descending
+alert ID, with `nextBefore` as the cursor for the next request or `null` at
+the end. Fields include the affected resources, alarm measurement and range,
+opening time, and acknowledgement time. This PostgreSQL-backed read does not
+implement the database-outage emergency notice. Alert history and live relay
+remain to be implemented.
+
 Persist alerts independently from notification delivery. Connected clients
 receive authorized alert refresh signals. The database-outage notice described
 above is the exception while persistence is unavailable. A mobile

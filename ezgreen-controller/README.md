@@ -43,6 +43,12 @@ setting does not convert or change readings: temperatures remain Fahrenheit
 in the boards, database, and Controller/API. The website and mobile app
 perform display and input conversion.
 
+`GET /internal/alerts/open` returns up to 50 open alerts in descending
+insertion order as `{ "alerts": [...], "nextBefore": "..." }`. Request the
+next page with `?before=<nextBefore>` until `nextBefore` is `null`. Both
+ADMIN and USER require the trusted identity headers. This route reads
+PostgreSQL and does not provide the database-outage emergency notice.
+
 No other application, notification, or WebSocket routes are exposed yet;
 this service is not ready for production use.
 

@@ -82,6 +82,11 @@ describe("trusted identity and roles", () =>
       const response = await app.inject({ method: "PUT", url: "/internal/me/temperature-unit", headers: trusted, payload: { unit: "C" } });
       expect(response.statusCode).toBe(503);
       expect(response.body).not.toContain("private database detail");
+      query.mockResolvedValueOnce({ rows: [{ allowed: true }] })
+        .mockRejectedValueOnce(new Error("private alert query detail"));
+      const alerts = await app.inject({ method: "GET", url: "/internal/alerts/open", headers: trusted });
+      expect(alerts.statusCode).toBe(503);
+      expect(alerts.body).not.toContain("private alert query detail");
     }
     finally
     {

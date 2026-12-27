@@ -110,6 +110,28 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       });
       expect((await adminRequest(id("developer"))).statusCode).toBe(200);
       expect((await adminRequest(id("regular"))).statusCode).toBe(403);
+      await pool.query(`
+        INSERT INTO alerts (kind, message, opened_at, closed_at)
+        VALUES ('board', 'open issue', '2026-01-02T00:00:00Z', NULL),
+          ('board', 'resolved issue', '2026-01-01T00:00:00Z', '2026-01-01T01:00:00Z')
+      `);
+      await pool.query("INSERT INTO alerts (kind, message) SELECT 'board', 'new issue ' || n FROM generate_series(1, 50) n");
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": id("regular") };
+      const openAlerts = await app.inject({
+        method: "GET", url: "/internal/alerts/open", headers,
+      });
+      expect(openAlerts.statusCode).toBe(200);
+      const firstPage = openAlerts.json();
+      expect(firstPage.alerts).toHaveLength(50);
+      expect(firstPage.nextBefore).toBe(firstPage.alerts[49].id);
+      const secondPage = await app.inject({
+        method: "GET", url: `/internal/alerts/open?before=${firstPage.nextBefore}`, headers,
+      });
+      expect(secondPage.json().alerts).toEqual([
+        expect.objectContaining({ kind: "board", message: "open issue", openedAt: "2026-01-02T00:00:00.000Z" }),
+      ]);
+      expect(secondPage.json().nextBefore).toBeNull();
+      expect((await app.inject({ method: "GET", url: "/internal/alerts/open?before=0", headers })).statusCode).toBe(400);
       const preference = (userId: string, method: "GET" | "PUT", payload?: object) => app.inject({
         method, url: "/internal/me/temperature-unit",
         headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": userId }, payload,
@@ -128,6 +150,10 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       ]);
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [id("developer")]);
       expect((await request(id("developer"))).statusCode).toBe(403);
+      expect((await app.inject({
+        method: "GET", url: "/internal/alerts/open",
+        headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": id("developer") },
+      })).statusCode).toBe(403);
       expect((await preference(id("developer"), "PUT", { unit: "F" })).statusCode).toBe(403);
       await pool.query("UPDATE app_users SET enabled = true WHERE id = $1", [id("developer")]);
       await pool.query("UPDATE user_roles SET deleted_at = now() WHERE user_id = $1", [id("developer")]);
