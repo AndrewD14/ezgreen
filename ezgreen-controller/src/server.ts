@@ -77,6 +77,44 @@ export async function createServer(pool: pg.Pool, websiteSecret: string)
     if(!rows[0]) return reply.code(403).send({ error: { code: "forbidden", message: "Permission denied" } });
     return { unit: rows[0].unit };
   });
+  app.get("/internal/me/notifications-enabled", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    try
+    {
+      const { rows } = await pool.query<{ enabled: boolean }>(
+        "SELECT notifications_enabled AS enabled FROM app_users WHERE id = $1 AND enabled AND deleted_at IS NULL", [userId],
+      );
+      if(!rows[0]) return reply.code(403).send({ error: { code: "forbidden", message: "Permission denied" } });
+      return { enabled: rows[0].enabled };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
+  app.put("/internal/me/notifications-enabled", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const body = request.body;
+    if(!body || typeof body !== "object" || Array.isArray(body) || !("enabled" in body) || typeof body.enabled !== "boolean")
+      return reply.code(400).send({ error: { code: "validation", message: "Enabled must be a boolean" } });
+    try
+    {
+      const { rows } = await pool.query<{ enabled: boolean }>(`
+        UPDATE app_users SET notifications_enabled = $1, updated_at = now()
+        WHERE id = $2 AND enabled AND deleted_at IS NULL RETURNING notifications_enabled AS enabled
+      `, [body.enabled, userId]);
+      if(!rows[0]) return reply.code(403).send({ error: { code: "forbidden", message: "Permission denied" } });
+      return { enabled: rows[0].enabled };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
   app.get("/internal/alerts/open", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;

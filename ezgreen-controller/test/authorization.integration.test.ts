@@ -193,8 +193,18 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         { display_name: "developer", temperature_unit: "C" },
         { display_name: "regular", temperature_unit: "C" },
       ]);
+      const notifications = (userId: string, method: "GET" | "PUT", payload?: object) => app.inject({
+        method, url: "/internal/me/notifications-enabled",
+        headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": userId }, payload,
+      });
+      expect((await notifications(id("regular"), "GET")).json()).toEqual({ enabled: false });
+      expect((await notifications(id("regular"), "PUT", { enabled: true, userId: id("developer") })).json()).toEqual({ enabled: true });
+      expect((await notifications(id("developer"), "GET")).json()).toEqual({ enabled: false });
+      expect((await notifications(id("regular"), "PUT", { enabled: "false" })).statusCode).toBe(400);
+      expect((await notifications(id("regular"), "GET")).json()).toEqual({ enabled: true });
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [id("developer")]);
       expect((await request(id("developer"))).statusCode).toBe(403);
+      expect((await notifications(id("developer"), "PUT", { enabled: true })).statusCode).toBe(403);
       expect((await app.inject({
         method: "GET", url: "/internal/alerts/history",
         headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": id("developer") },

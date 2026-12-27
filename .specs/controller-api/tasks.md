@@ -172,6 +172,8 @@ reports partial failures (API-015, API-019).
   roles (WEB-091).
 - [ ] **CT-050 Notification preferences.** Read and change only your own
   per-category preferences and the all-off switch (API-030).
+  Progress: ADMIN and USER can read and change their own master switch.
+  Category preferences and notification delivery are not implemented.
 - [B] **CT-051 Alarm alert rules.** Whether alarm alerts are important for
   mobile background notifications, and whether a reading must stay out of
   range for some time before an alert opens. CT-045 builds the alarm checks

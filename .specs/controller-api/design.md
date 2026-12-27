@@ -160,6 +160,10 @@ coalescing are still open.
 
 ## Alerts and mobile notifications
 
+`GET` and `PUT /internal/me/notifications-enabled` read and change the
+authenticated user's master notification switch as `{ "enabled": boolean }`.
+Category-specific preferences and notification delivery are not implemented.
+
 `GET /internal/alerts/open` returns open alerts to ADMIN and USER through the
 trusted website server. It returns up to 50 per page ordered by descending
 alert ID, with `nextBefore` as the cursor for the next request or `null` at
