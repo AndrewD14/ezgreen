@@ -156,7 +156,8 @@ duplicate device numbers for the same type fail the plan. I2C addresses use
 two hexadecimal characters, optionally prefixed by `0x`. This partial planner
 does not include zone settings or schedules and is not connected to serial
 initialization; all initialization data must ultimately share one consistent
-snapshot.
+snapshot. Review both planners and the simulator against the corrected command
+reference before connecting them to hardware.
 
 The `dn`/`cfgok` handshake for window boards is not established by the command
 reference. Firmware work for a configuration-complete response is underway;
