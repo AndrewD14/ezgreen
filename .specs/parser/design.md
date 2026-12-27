@@ -254,8 +254,10 @@ reading. A missing ID means the association is unknown, not that the current
 assignment can safely be applied to that row. Existing rows are not backfilled.
 The sink includes the captured ID in change-only comparison, and recovery
 records preserve it. The live collector does not yet capture this identity:
-initialization and assignment changes must establish which configuration the
-board is actually using before readings are associated and staged for recovery.
+the planning snapshot also identifies the plant IDs for planned moisture sensors,
+but it is not evidence that a board applied the plan. Initialization and
+assignment changes must establish which configuration the board is actually
+using before readings are associated and staged for recovery.
 The existing device-name field remains for the old parser until it is migrated;
 the board ID is authoritative for the new registry.
 `window_boards` records each window controller's zone and

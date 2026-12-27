@@ -364,6 +364,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         "re;1;2;4\n", "pt;60\n", "aW;7;1;2;6\n", "aw;8;1;2;4\n",
         "ap;1;1;2;3;1;3;40;70\n", "pe;1;1\n", "pv;1;3;4;2;5;7\n",
       ]);
+      expect(plan.moistureIdentities).toEqual([{ plant: 1, plantId: plantId(1) }]);
       expect(plan.notices).toEqual([{ plant: 2, message: expect.stringContaining("No enabled moisture sensor") }]);
       const simulator = new Simulator([{ name: "plant-plan", type: "plant", port: 0 }], 0);
       await simulator.start();
@@ -394,7 +395,14 @@ describe.skipIf(!enabled)("database migrations", () =>
       const missingPump = await loadPlantConfiguration(pool, boardId);
       expect(missingPump.commands.some((command) => command.startsWith("aW;") || command.startsWith("pv;"))).toBe(false);
       expect(missingPump.notices).toContainEqual({ plant: 1, message: expect.stringContaining("unavailable") });
+      expect(missingPump.moistureIdentities).toEqual([{ plant: 1, plantId: plantId(1) }]);
       await pool.query("UPDATE devices SET enabled = true WHERE id = $1", [pumpId]);
+      await pool.query("UPDATE devices SET assigned_plant_id = NULL WHERE name = 'orphan sensor'");
+      await pool.query("UPDATE devices SET assigned_plant_id = $1 WHERE name = 'moisture'", [plantId(2)]);
+      const reassigned = await loadPlantConfiguration(pool, boardId);
+      expect(reassigned.moistureIdentities).toEqual([{ plant: 2, plantId: plantId(2) }]);
+      expect(plan.moistureIdentities).toEqual([{ plant: 1, plantId: plantId(1) }]);
+      await pool.query("UPDATE devices SET assigned_plant_id = $1 WHERE name = 'moisture'", [plantId(1)]);
       await pool.query("UPDATE devices SET calibration_low = NULL WHERE name = 'moisture'");
       await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("dry calibration");
       await pool.query("UPDATE devices SET calibration_low = 1 WHERE name = 'moisture'");

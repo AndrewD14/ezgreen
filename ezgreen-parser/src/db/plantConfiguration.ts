@@ -44,6 +44,7 @@ export interface PlantConfiguration
 {
   commands: string[];
   notices: { plant: number; message: string }[];
+  moistureIdentities: { plant: number; plantId: string }[];
 }
 
 function required(value: number | null, description: string): number
@@ -96,7 +97,7 @@ export async function loadPlantConfiguration(pool: pg.Pool, boardId: string): Pr
       JOIN plants p ON p.id = pw.plant_id
       WHERE p.board_id = $1 AND p.deleted_at IS NULL AND pw.deleted_at IS NULL
     `, [boardId]);
-    const plan: PlantConfiguration = { commands: [], notices: [] };
+    const plan: PlantConfiguration = { commands: [], notices: [], moistureIdentities: [] };
 
     for(const expander of expanders.rows)
     {
@@ -143,6 +144,7 @@ export async function loadPlantConfiguration(pool: pg.Pool, boardId: string): Pr
         required(sensor.port, `${sensor.name} port`), required(sensor.calibration_low, `${sensor.name} dry calibration`),
         required(sensor.calibration_high, `${sensor.name} wet calibration`), required(plant.moisture_low, `plant ${plant.plant} low moisture`),
         required(plant.moisture_high, `plant ${plant.plant} high moisture`)));
+      plan.moistureIdentities.push({ plant: plant.plant, plantId: plant.id });
       plan.commands.push(formatCommand("plant.watering", plant.plant, plant.watering_enabled));
 
       const valve = devices.rows.find((device) => device.device_type === "valve" && device.assigned_plant_id === plant.id);

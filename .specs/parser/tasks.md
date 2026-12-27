@@ -204,7 +204,8 @@ then the [website tasks](../website/tasks.md) and
   the board uninitialized, send an alert, and retry (PAR-022, PAR-030,
   API-033).
   Progress: plant-board settings and active assignments can be loaded as a
-  consistent, validated command plan; missing moisture sensors and unavailable
+  consistent, validated command plan with the corresponding planned moisture
+  identities; missing moisture sensors and unavailable
   watering hardware are omitted and reported. A separate environmental
   hardware planner covers zones, expanders, sensors, fans, lights, humidifiers,
   and two-stage heaters. These plans are not sent to boards yet. Environmental
