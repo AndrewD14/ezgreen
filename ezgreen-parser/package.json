@@ -13,7 +13,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "diag": "node scripts/serial-diag.mjs",
-    "db:schema": "node scripts/apply-schema.mjs",
+    "db:migrate": "node scripts/migrate.mjs",
+    "db:schema": "npm run db:migrate",
+    "db:e2e:create": "node scripts/create-e2e-db.mjs",
     "db:seed": "node scripts/seed-dev-data.mjs"
   },
   "dependencies": {

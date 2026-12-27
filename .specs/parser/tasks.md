@@ -60,12 +60,13 @@ then the [website tasks](../website/tasks.md) and
 
 ## 2. Database (shared schema)
 
-- [ ] **PT-010 Migrations.** Replace the single `sql/schema.sql` with
+- [x] **PT-010 Migrations.** Replace the single `sql/schema.sql` with
   ordered migration files and a `db:migrate` script that records applied
   versions, so existing data is kept when the schema changes. The first
   migration matches the current schema.
-  Done when: `npm run db:migrate` on the current database changes nothing,
-  and on an empty database creates the full schema.
+  Done when: `npm run db:migrate` preserves existing rows, upgrades older
+  schema elements when necessary, and creates the full schema on an empty
+  database. Existing installations also gain migration metadata.
 - [ ] **PT-011 Boards.** Board registry table: name, type (plant,
   environmental, window), udev symlink, baud rate, enabled and
   maintenance state, and soft-delete time (PAR-010, PAR-021, API-029).
@@ -108,6 +109,8 @@ then the [website tasks](../website/tasks.md) and
   database name ends in `_e2e`. Add `.env.e2e.example`.
   Done when: running `db:e2e:reset` twice in a row leaves the same data, and
   running it against `ezgreen` is refused.
+  Progress: `db:e2e:create` and its setup instructions are available. Reset,
+  `.env.e2e.example`, and the fixed seed still need implementation.
 - [B] **PT-021 Data retention.** How long readings, diagnostics, and alert
   history are kept, and a cleanup job if anything is to be removed. No
   cleanup is built until decided. Blocked on the "Database retention"

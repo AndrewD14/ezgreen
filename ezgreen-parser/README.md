@@ -25,7 +25,8 @@ src/
     protocol.ts           wire types shared with the web server (copy into that project)
 scripts/
   serial-diag.mjs         raw-port diagnostic; run with the daemon stopped
-  apply-schema.mjs        applies sql/schema.sql (npm run db:schema)
+  migrate.mjs             applies ordered sql/migrations files
+  create-e2e-db.mjs       creates the separate E2E database if it is missing
   seed-dev-data.mjs       fills the dev database with fake readings (npm run db:seed)
 ```
 
@@ -40,6 +41,28 @@ npm run test:watch     # rerun tests while developing
 ```
 
 Unit tests live in `test/unit`; integration tests belong in `test/integration`.
+
+## Database setup
+
+Set `PGHOST`, `PGPORT`, `PGDB`, `PGUSER`, and `PGPASS` in `.env`, then run
+`npm run db:migrate`. Migrations run in order inside a transaction, and applied
+versions are recorded in `schema_migrations`. The initial migration preserves
+existing rows and adds missing columns to the existing `device_errors` table.
+The old `npm run db:schema` command runs the same migrations.
+
+To create a separate local test database, set `E2E_DB_NAME=ezgreen_e2e` in
+`.env` and run `npm run db:e2e:create`. The name must end in `_e2e` and must
+differ from `PGDB`. If the parser's PostgreSQL role cannot create databases,
+set `E2E_ADMIN_USER` and `E2E_ADMIN_PASSWORD` in `.env` to a local role that
+can create databases and assign ownership to `PGUSER`. Never commit `.env`.
+The command leaves an existing test database untouched. A reset and
+deterministic test seed will be added with the E2E harness; this command
+does not drop or reset a database.
+
+Database integration tests are opt-in: set `RUN_DATABASE_INTEGRATION=1` and
+run `npm test`. They create uniquely named `_e2e` databases and drop only those
+they created; the configured administrator must have database-creation and
+ownership-assignment privileges.
 
 Environment: see `.env.example`. The WS server listens on `WS_PORT` (default 8765); the web
 server connects to it as a client. On connect it receives a `snapshot` message with each

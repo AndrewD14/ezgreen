@@ -1,18 +1,12 @@
--- Tables for the ezgreen database. Apply with: npm run db:schema
+-- Initial ezgreen database schema. Apply with: npm run db:migrate
 -- Measurement/event tables are written by ezgreen-parser (src/sinks/pgSink.ts); configuration tables
 -- (plant_sensors, environment_sensors, water_level_sensors, ...) are written by the website.
-
--- Replaced by the per-measurement tables below.
-DROP TABLE IF EXISTS readings;
 
 -- Sensor hardware registered by the IT person: a row means the sensor is wired to a board and configured.
 -- `enabled` = turned on. Assignment happens later from the site: when a user adds a plant or an
 -- environment (zone) they pick a free sensor (enabled AND not yet assigned); the site then records the
 -- assignment and sends the matching command from "Greenhouse Serial Message Formatting".
 -- Boards address a sensor by serial bus -> IO-expander board -> port.
--- Replaced by the per-family tables below.
-DROP TABLE IF EXISTS sensors;
-
 -- Soil moisture sensors for the plant boards. The board has no sensor number of its own: `ap` registers
 -- the sensor as part of the plant. Which plant a sensor is on lives in plants.plant_sensor_id; a sensor is
 -- available when enabled and no plant references it.
@@ -30,9 +24,6 @@ CREATE TABLE IF NOT EXISTS plant_sensors (
   updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (device, serial_bus, board, port)
 );
-
--- Assignment moved to plants.plant_sensor_id.
-ALTER TABLE plant_sensors DROP COLUMN IF EXISTS plant;
 
 -- Plants the user has created. `device` + `plant` is the plant's identity on its board (ap p#) and joins
 -- plant_moisture. `plant_sensor_id` is NULL when the plant was created without a sensor or its sensor was

@@ -1,0 +1,165 @@
+import { randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { databaseSettings, loadEnv } from "../../scripts/database.mjs";
+
+const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
+
+describe.skipIf(!enabled)("database migrations", () =>
+{
+  const suffix = randomUUID().replaceAll("-", "");
+  const databases = [`fresh_${suffix}_e2e`, `legacy_${suffix}_e2e`, `invalid_${suffix}_e2e`];
+  const created: string[] = [];
+  let settings: ReturnType<typeof databaseSettings>;
+  let admin: pg.Client;
+
+  function runScript(script: string, env: NodeJS.ProcessEnv)
+  {
+    const result = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
+
+    expect(result.status, result.stderr).toBe(0);
+  }
+
+  async function connect(database: string)
+  {
+    const client = new pg.Client({ ...settings, database });
+
+    await client.connect();
+    return client;
+  }
+
+  beforeAll(async () =>
+  {
+    loadEnv();
+    settings = databaseSettings();
+    admin = new pg.Client({
+      ...settings,
+      database: "postgres",
+      user: process.env.E2E_ADMIN_USER || settings.user,
+      password: process.env.E2E_ADMIN_PASSWORD || settings.password,
+    });
+    await admin.connect();
+
+    for(const database of databases)
+    {
+      const exists = await admin.query("SELECT 1 FROM pg_database WHERE datname = $1", [database]);
+
+      if(exists.rowCount) throw new Error(`Refusing to use existing test database ${database}`);
+      runScript("scripts/create-e2e-db.mjs", { ...process.env, E2E_DB_NAME: database });
+      created.push(database);
+    }
+  }, 30000);
+
+  afterAll(async () =>
+  {
+    if(!admin) return;
+    try
+    {
+      for(const database of created)
+      {
+        await admin.query(`DROP DATABASE ${pg.escapeIdentifier(database)}`);
+      }
+    }
+    finally
+    {
+      await admin.end();
+    }
+  }, 30000);
+
+  it("creates the schema on an empty database and runs only once", async () =>
+  {
+    const env = { ...process.env, PGDB: databases[0] };
+
+    runScript("scripts/migrate.mjs", env);
+    runScript("scripts/migrate.mjs", env);
+    const client = await connect(databases[0]);
+    try
+    {
+      const tables = await client.query("SELECT to_regclass('public.plants') AS plants, to_regclass('public.device_errors') AS errors");
+      const applied = await client.query("SELECT version FROM schema_migrations");
+
+      expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
+      expect(applied.rows).toEqual([{ version: "001" }]);
+    }
+    finally
+    {
+      await client.end();
+    }
+  }, 30000);
+
+  it("upgrades an older schema without deleting legacy tables or error rows", async () =>
+  {
+    const client = await connect(databases[1]);
+    try
+    {
+      await client.query(`CREATE TABLE device_errors (
+        id BIGSERIAL PRIMARY KEY, device TEXT NOT NULL, scope TEXT NOT NULL,
+        code TEXT NOT NULL, description TEXT NOT NULL, plant INTEGER, pump INTEGER,
+        received_at TIMESTAMPTZ NOT NULL DEFAULT now(), cleared_at TIMESTAMPTZ
+      )`);
+      await client.query("INSERT INTO device_errors (device, scope, code, description) VALUES ('test', 'plant', 'P001', 'preserve')");
+      await client.query("CREATE TABLE readings (value INTEGER NOT NULL); INSERT INTO readings VALUES (42)");
+      await client.query("CREATE TABLE sensors (value INTEGER NOT NULL); INSERT INTO sensors VALUES (43)");
+    }
+    finally
+    {
+      await client.end();
+    }
+
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[1] });
+    const upgraded = await connect(databases[1]);
+    try
+    {
+      const errors = await upgraded.query("SELECT description, target_type, target, detail FROM device_errors");
+      const readings = await upgraded.query("SELECT value FROM readings");
+      const sensors = await upgraded.query("SELECT value FROM sensors");
+
+      expect(errors.rows).toEqual([{ description: "preserve", target_type: null, target: null, detail: null }]);
+      expect(readings.rows).toEqual([{ value: 42 }]);
+      expect(sensors.rows).toEqual([{ value: 43 }]);
+    }
+    finally
+    {
+      await upgraded.end();
+    }
+  }, 30000);
+
+  it("rolls back all schema changes when an existing row violates a constraint", async () =>
+  {
+    const client = await connect(databases[2]);
+    try
+    {
+      await client.query(`CREATE TABLE device_errors (
+        id BIGSERIAL PRIMARY KEY, device TEXT NOT NULL, scope TEXT NOT NULL,
+        code TEXT NOT NULL, description TEXT NOT NULL, plant INTEGER, pump INTEGER,
+        received_at TIMESTAMPTZ NOT NULL DEFAULT now(), cleared_at TIMESTAMPTZ
+      )`);
+      await client.query("INSERT INTO device_errors (device, scope, code, description) VALUES ('test', 'invalid', 'P001', 'preserve')");
+    }
+    finally
+    {
+      await client.end();
+    }
+
+    const result = spawnSync(process.execPath, ["scripts/migrate.mjs"], {
+      env: { ...process.env, PGDB: databases[2] },
+      encoding: "utf8",
+    });
+
+    expect(result.status).not.toBe(0);
+    const unchanged = await connect(databases[2]);
+    try
+    {
+      const tables = await unchanged.query("SELECT to_regclass('public.plants') AS plants, to_regclass('public.schema_migrations') AS migrations");
+      const rows = await unchanged.query("SELECT description FROM device_errors");
+
+      expect(tables.rows[0]).toEqual({ plants: null, migrations: null });
+      expect(rows.rows).toEqual([{ description: "preserve" }]);
+    }
+    finally
+    {
+      await unchanged.end();
+    }
+  }, 30000);
+});

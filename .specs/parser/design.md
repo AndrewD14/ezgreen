@@ -103,6 +103,10 @@ storage and notification handling.
 ## Persistence and availability
 
 PostgreSQL is the source for board registry and current board configuration.
+Ordered SQL migrations run in a single transaction under an advisory lock, with
+applied versions recorded in `schema_migrations`. The initial migration creates
+the current schema and upgrades older error-table columns without dropping
+legacy tables or data.
 The parser continues serial work for other boards through one board's failures.
 When PostgreSQL is unavailable, the parser exposes the database-link failure,
 does not claim writes succeeded, and sends an alert to the Controller/API when
