@@ -327,6 +327,63 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
+  it("lists active and deleted plant history for either role with stable pagination", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('plant-history-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const roles = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const admin = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('plant-history-admin', true, 'F', false) RETURNING id`)).rows[0].id;
+      const adminRoles = await pool.query("SELECT id FROM roles WHERE code = 'ADMIN' AND deleted_at IS NULL");
+      const adminRole = adminRoles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('ADMIN') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [admin, adminRole]);
+      const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('plant-history-board', 'plant', 'plant-history-port', 1000000) RETURNING id`)).rows[0].id;
+      await pool.query(`INSERT INTO plants (name, device, plant, board_id, created_at, deleted_at)
+        SELECT 'plant-history-' || n, 'plant-history-board', n, $1, '2020-01-01T00:00:00Z'::timestamptz,
+          CASE WHEN n = 1 THEN '2020-01-02T00:00:00Z'::timestamptz ELSE NULL END
+        FROM generate_series(1, 52) n`, [board]);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      expect((await app.inject({ method: "GET", url: "/internal/plants/history" })).statusCode).toBe(401);
+      expect((await app.inject({
+        method: "GET", url: "/internal/plants/history",
+        headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": admin },
+      })).statusCode).toBe(200);
+      for(const query of ["status=invalid", "status=all&status=deleted", "before=0", "extra=x"])
+        expect((await app.inject({ method: "GET", url: `/internal/plants/history?${query}`, headers })).statusCode).toBe(400);
+      const first = (await app.inject({ method: "GET", url: "/internal/plants/history", headers })).json();
+      expect(first.items).toHaveLength(50);
+      expect(first.nextBefore).toBe(first.items[49].id);
+      const second = (await app.inject({
+        method: "GET", url: `/internal/plants/history?before=${first.nextBefore}`, headers,
+      })).json();
+      const fixtures = [...first.items, ...second.items].filter((item) => item.recordedBoard === "plant-history-board");
+      expect(fixtures).toHaveLength(52);
+      expect(fixtures.find((item) => item.plantNumber === 1)).toEqual(expect.objectContaining({
+        name: "plant-history-1", boardId: board, boardName: "plant-history-board",
+        createdAt: "2020-01-01T00:00:00.000Z", deletedAt: "2020-01-02T00:00:00.000Z",
+      }));
+      const deleted = (await app.inject({ method: "GET", url: "/internal/plants/history?status=deleted", headers })).json();
+      expect(deleted.items.some((item) => item.name === "plant-history-1")).toBe(true);
+      const active = (await app.inject({ method: "GET", url: "/internal/plants/history?status=active", headers })).json();
+      expect(active.items.every((item) => item.deletedAt === null)).toBe(true);
+      const activeNext = (await app.inject({
+        method: "GET", url: `/internal/plants/history?status=active&before=${active.nextBefore}`, headers,
+      })).json();
+      expect(activeNext.items.every((item) => item.deletedAt === null)).toBe(true);
+      await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
+      expect((await app.inject({ method: "GET", url: "/internal/plants/history", headers })).statusCode).toBe(403);
+    }
+    finally { await app.close(); }
+  }, 30000);
+
   it("streams a consistent Full History download and releases interrupted snapshots", async () =>
   {
     const pool = createPool({ ...settings, database });

@@ -96,6 +96,37 @@ export async function createServer(pool: pg.Pool, websiteSecret: string, history
       }
     });
   }
+  app.get<{ Querystring: Record<string, unknown> }>("/internal/plants/history", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const query = request.query;
+    if(!query || typeof query !== "object" || Array.isArray(query) ||
+      Object.keys(query).some((key) => key !== "status" && key !== "before") ||
+      (query.status !== undefined && (typeof query.status !== "string" || !["all", "active", "deleted"].includes(query.status))) ||
+      (query.before !== undefined && !validDatabaseId(query.before)))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid plant history filters" } });
+    try
+    {
+      const { rows } = await pool.query<{ id: string }>(`
+        SELECT p.id, p.name, p.board_id AS "boardId", b.name AS "boardName", p.device AS "recordedBoard",
+          p.plant AS "plantNumber", p.created_at AS "createdAt", p.deleted_at AS "deletedAt"
+        FROM plants p LEFT JOIN boards b ON b.id = p.board_id
+        WHERE ($1::text = 'all' OR ($1::text = 'active' AND p.deleted_at IS NULL)
+          OR ($1::text = 'deleted' AND p.deleted_at IS NOT NULL))
+          AND ($2::bigint IS NULL OR p.id < $2::bigint)
+        ORDER BY p.id DESC LIMIT 51
+      `, [query.status ?? "all", query.before ?? null]);
+      const items = rows.slice(0, 50);
+      const last = items.at(-1);
+      if(rows.length > 50 && !last) throw new Error("Missing plant pagination cursor");
+      return { items, nextBefore: rows.length > 50 && last ? last.id : null };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
   app.get("/internal/history/full", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;

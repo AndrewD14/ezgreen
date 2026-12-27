@@ -102,6 +102,15 @@ notification master switch. These routes require trusted identity headers.
 Live refresh, category preferences, notification delivery, and board-error
 clearing are not implemented. This service is not ready for production use.
 
+`GET /internal/plants/history` lists active and deleted plants for ADMIN and
+USER. Pass `status=all` (the default), `active`, or `deleted`; request the
+next page with `before=<nextBefore>` and the same status until `nextBefore` is
+null. It returns up to 50 `items` in descending plant ID order. Each item
+includes its ID, name, nullable current `boardId` and `boardName`, the
+`recordedBoard` name stored on the plant, plant number, creation time, and
+nullable deletion time. This is a live list, not a browsing snapshot; plant
+details, restore, and live refresh are not implemented.
+
 An unverified Linux systemd template is provided in
 `deploy/ezgreen-controller.service`. Adjust its Node.js executable, user,
 paths, and PostgreSQL service name for the target server. Build the controller

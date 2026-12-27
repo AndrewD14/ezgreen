@@ -158,6 +158,16 @@ than depending on replay of missed signals.
 The remaining event-to-topic mapping, WebSocket ownership details, and
 coalescing are still open.
 
+## Plant history list
+
+`GET /internal/plants/history` allows ADMIN and USER to list current and
+soft-deleted plants. It accepts `status=all|active|deleted` (default `all`)
+and `before` for ID-descending pages of at most 50, returning `items` and
+`nextBefore`. Items include name, current board ID and name if assigned,
+recorded board name, plant number, creation time, and deletion time. This
+list reflects current database state rather than a fixed browsing snapshot;
+plant detail, restore, and live refresh remain to be implemented.
+
 ## ADMIN diagnostics
 
 `GET /internal/admin/diagnostics/connections` and `/unparsed` require ADMIN
