@@ -96,6 +96,52 @@ export async function createServer(pool: pg.Pool, websiteSecret: string, history
       }
     });
   }
+  app.get("/internal/admin/inventory", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
+    if(userId === null) return reply;
+    try
+    {
+      const { rows } = await pool.query<{ kind: "board" | "device"; item: object }>(`
+        SELECT 'board' AS kind, b.id AS sort_id,
+          json_build_object('id', b.id::text, 'name', b.name, 'type', b.board_type, 'portPath', b.port_path,
+            'baudRate', b.baud_rate, 'enabled', b.enabled, 'maintenanceDisabled', b.maintenance_disabled,
+            'connectionState', NULL) AS item
+        FROM boards b WHERE b.deleted_at IS NULL
+        UNION ALL
+        SELECT 'device' AS kind, d.id AS sort_id,
+          json_build_object(
+            'id', d.id::text, 'name', d.name, 'type', d.device_type, 'boardId', d.board_id::text,
+            'boardName', b.name, 'noBoard', b.id IS NULL OR b.deleted_at IS NOT NULL,
+            'enabled', d.enabled, 'disabled', NOT d.enabled OR b.id IS NULL OR b.deleted_at IS NOT NULL
+              OR NOT COALESCE(b.enabled, false) OR COALESCE(b.maintenance_disabled, false),
+            'deviceNumber', d.device_number, 'serialBus', d.serial_bus, 'expanderBoard', d.expander_board,
+            'port', d.port, 'relay', d.relay, 'sensorModel', d.sensor_model, 'i2cAddress', d.i2c_address,
+            'calibrationLow', d.calibration_low, 'calibrationHigh', d.calibration_high,
+            'heaterStageCount', d.heater_stage_count, 'stage2SerialBus', d.stage2_serial_bus,
+            'stage2ExpanderBoard', d.stage2_expander_board, 'stage2Relay', d.stage2_relay,
+            'plantId', p.id::text, 'plantName', p.name, 'plantDeletedAt', p.deleted_at,
+            'zoneId', z.id::text, 'zoneName', z.name, 'zoneDeletedAt', z.deleted_at,
+            'pumpPlants', COALESCE((SELECT json_agg(json_build_object(
+              'id', pp.id::text, 'name', pp.name, 'deletedAt', pp.deleted_at) ORDER BY pp.id)
+              FROM plant_water_pumps pw JOIN plants pp ON pp.id = pw.plant_id
+              WHERE pw.pump_device_id = d.id AND pw.deleted_at IS NULL), '[]'::json)
+          ) AS item
+        FROM devices d LEFT JOIN boards b ON b.id = d.board_id
+          LEFT JOIN plants p ON p.id = d.assigned_plant_id LEFT JOIN zones z ON z.id = d.assigned_zone_id
+        WHERE d.deleted_at IS NULL
+        ORDER BY kind, sort_id
+      `);
+      return {
+        boards: rows.filter((row) => row.kind === "board").map((row) => row.item),
+        devices: rows.filter((row) => row.kind === "device").map((row) => row.item),
+      };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
   app.get<{ Querystring: Record<string, unknown> }>("/internal/plants/history", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;

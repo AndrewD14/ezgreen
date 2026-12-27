@@ -71,6 +71,17 @@ name can affect filtering; they do not track board IDs historically. Current
 board state, latest source messages, and parser database status are not yet
 available from these routes.
 
+`GET /internal/admin/inventory` requires ADMIN and returns `boards` and
+`devices` arrays from one database snapshot, excluding soft-deleted boards
+and devices. Each device includes its type, hardware configuration, direct
+plant or zone assignment, and active shared-pump assignments. Its `noBoard`
+flag includes a missing or deleted board; `disabled` also includes a
+disabled device or board and a board disabled for maintenance. A device's
+stored board ID and name remain visible even if that board was deleted.
+Board `connectionState` is currently null (unknown), not a live parser state.
+The inventory does not yet include live updates, last readings, or error
+history.
+
 `GET /internal/history/full` requires the trusted identity headers and permits
 both ADMIN and USER. It streams one consistent PostgreSQL snapshot as UTF-8
 newline-delimited JSON, with `Cache-Control: no-store`. Each line is one record:

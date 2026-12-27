@@ -180,6 +180,13 @@ parser's decoded line, not necessarily original serial bytes. The parser does
 not yet expose its current
 board states, latest source messages, or database-link status to this service.
 
+`GET /internal/admin/inventory` returns active boards and devices from one
+database read, with hardware details, direct plant or zone assignments, and
+all active shared-pump assignments. A deleted or missing board sets `noBoard`
+and `disabled`; device, board, and maintenance disablement also set
+`disabled`. Board connection state is null until the parser supplies it.
+Last readings, error history, and live updates remain to be implemented.
+
 ## Alerts and mobile notifications
 
 `GET` and `PUT /internal/me/notifications-enabled` read and change the

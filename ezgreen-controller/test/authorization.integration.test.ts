@@ -327,6 +327,91 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
+  it("provides an ADMIN-only inventory with disabled, missing-board and shared-pump assignments", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    try
+    {
+      const users = await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('inventory-admin', true, 'F', false), ('inventory-user', true, 'F', false) RETURNING id, display_name`);
+      const admin = users.rows.find((row) => row.display_name === "inventory-admin").id;
+      const user = users.rows.find((row) => row.display_name === "inventory-user").id;
+      for(const [id, code] of [[admin, "ADMIN"], [user, "USER"]])
+      {
+        const found = await pool.query("SELECT id FROM roles WHERE code = $1 AND deleted_at IS NULL", [code]);
+        const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ($1) RETURNING id", [code])).rows[0].id;
+        await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [id, role]);
+      }
+      const boards = await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate, enabled, deleted_at)
+        VALUES ('inventory-board', 'plant', 'inventory-port', 1000000, true, NULL),
+          ('inventory-disabled-board', 'plant', 'inventory-disabled-port', 1000000, false, NULL),
+          ('inventory-maintenance-board', 'environment', 'inventory-maintenance-port', 1000000, true, NULL),
+          ('inventory-removed-board', 'plant', 'inventory-removed-port', 1000000, true, now())
+        RETURNING id, name`);
+      const boardId = (name: string) => boards.rows.find((row) => row.name === name).id;
+      await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [boardId("inventory-maintenance-board")]);
+      const zone = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('inventory-zone', $1, 1) RETURNING id`, [boardId("inventory-maintenance-board")])).rows[0].id;
+      const plants = await pool.query(`INSERT INTO plants (name, device, plant, board_id)
+        VALUES ('inventory-plant-one', 'inventory-board', 1, $1), ('inventory-plant-two', 'inventory-board', 2, $1)
+        RETURNING id, name`, [boardId("inventory-board")]);
+      const plantId = (name: string) => plants.rows.find((row) => row.name === name).id;
+      const devices = await pool.query(`INSERT INTO devices
+        (name, device_type, board_id, assigned_plant_id, enabled, deleted_at, serial_bus, expander_board, port, relay)
+        VALUES ('inventory-sensor', 'moisture_sensor', $1, $4, true, NULL, 1, 2, 3, NULL),
+          ('inventory-pump', 'water_pump', $1, NULL, true, NULL, 1, 2, NULL, 4),
+          ('inventory-no-board', 'fan', NULL, NULL, true, NULL, NULL, NULL, NULL, NULL),
+          ('inventory-disabled', 'fan', $1, NULL, false, NULL, NULL, NULL, NULL, NULL),
+          ('inventory-board-disabled', 'fan', $2, NULL, true, NULL, NULL, NULL, NULL, NULL),
+          ('inventory-board-removed', 'fan', $3, NULL, true, NULL, NULL, NULL, NULL, NULL),
+          ('inventory-device-removed', 'fan', $1, NULL, true, now(), NULL, NULL, NULL, NULL)
+        RETURNING id, name`, [boardId("inventory-board"), boardId("inventory-disabled-board"),
+        boardId("inventory-removed-board"), plantId("inventory-plant-one")]);
+      const pump = devices.rows.find((row) => row.name === "inventory-pump").id;
+      await pool.query(`INSERT INTO devices (name, device_type, board_id, assigned_zone_id)
+        VALUES ('inventory-maintenance-fan', 'fan', $1, $2)`, [boardId("inventory-maintenance-board"), zone]);
+      await pool.query(`INSERT INTO plant_water_pumps (plant_id, pump_device_id)
+        VALUES ($1, $3), ($2, $3)`, [plantId("inventory-plant-one"), plantId("inventory-plant-two"), pump]);
+      await pool.query(`INSERT INTO plant_water_pumps (plant_id, pump_device_id, deleted_at)
+        VALUES ($1, $2, now())`, [plantId("inventory-plant-one"), pump]);
+      const url = "/internal/admin/inventory";
+      expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+      expect((await app.inject({
+        method: "GET", url, headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user, "x-role": "ADMIN" },
+      })).statusCode).toBe(403);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": admin };
+      const response = await app.inject({ method: "GET", url, headers });
+      expect(response.statusCode).toBe(200);
+      const inventory = response.json();
+      expect(inventory.boards).toContainEqual(expect.objectContaining({
+        id: boardId("inventory-board"), name: "inventory-board", portPath: "inventory-port", connectionState: null,
+      }));
+      expect(inventory.boards.some((item) => item.name === "inventory-removed-board")).toBe(false);
+      const find = (name: string) => inventory.devices.find((item) => item.name === name);
+      expect(find("inventory-sensor")).toEqual(expect.objectContaining({
+        plantId: plantId("inventory-plant-one"), plantName: "inventory-plant-one",
+        noBoard: false, disabled: false, serialBus: 1, expanderBoard: 2, port: 3,
+      }));
+      expect(find("inventory-pump").pumpPlants).toEqual([
+        expect.objectContaining({ id: plantId("inventory-plant-one") }),
+        expect.objectContaining({ id: plantId("inventory-plant-two") }),
+      ]);
+      expect(find("inventory-no-board")).toEqual(expect.objectContaining({ noBoard: true, disabled: true }));
+      expect(find("inventory-disabled")).toEqual(expect.objectContaining({ noBoard: false, disabled: true }));
+      expect(find("inventory-board-disabled")).toEqual(expect.objectContaining({ noBoard: false, disabled: true }));
+      expect(find("inventory-maintenance-fan")).toEqual(expect.objectContaining({
+        noBoard: false, disabled: true, zoneId: zone, zoneName: "inventory-zone",
+      }));
+      expect(find("inventory-board-removed")).toEqual(expect.objectContaining({ noBoard: true, disabled: true }));
+      expect(find("inventory-device-removed")).toBeUndefined();
+      await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [admin]);
+      expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);
+    }
+    finally { await app.close(); }
+  }, 30000);
+
   it("lists active and deleted plant history for either role with stable pagination", async () =>
   {
     const pool = createPool({ ...settings, database });

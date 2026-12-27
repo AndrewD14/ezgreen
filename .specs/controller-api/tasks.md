@@ -130,6 +130,9 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
 - [ ] **CT-036 Devices and Config.** Boards and devices grouped by type
   with board, port, and assignment; one board or device with its last
   reading and error history (WEB-084–088).
+  Progress: ADMIN can read active boards and devices with hardware and
+  assignments, including shared pumps and disabled/no-board flags. Live board
+  state, last readings, error history, and client grouping remain.
 - [ ] **CT-037 Full History download.** Stream all retained history in bounded
   chunks from one consistent PostgreSQL snapshot when the page opens, releasing
   database resources after transfer or disconnect. The client stores and
