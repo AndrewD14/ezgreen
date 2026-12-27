@@ -21,6 +21,8 @@ const sources = [
 ] as const;
 
 const fetchSize = 256;
+export const recentHistoryKinds = ["temperature", "humidity", "luminosity", "moisture", "equipment", "window", "alert"] as const;
+export type RecentHistoryKind = typeof recentHistoryKinds[number];
 
 function recentRows(table: string, columns: string, keys: string, timestamp: string): string
 {
@@ -50,7 +52,9 @@ const recentSources: Readonly<Record<string, string>> = {
 };
 
 /** Streams one consistent snapshot; the caller must consume or close the iterator. */
-export async function* downloadHistory(pool: pg.Pool, mode: "full" | "recent" = "full"): AsyncGenerator<string>
+export async function* downloadHistory(
+  pool: pg.Pool, mode: "full" | "recent" = "full", kind?: RecentHistoryKind,
+): AsyncGenerator<string>
 {
   const client = await pool.connect();
   let transaction = false;
@@ -70,6 +74,7 @@ export async function* downloadHistory(pool: pg.Pool, mode: "full" | "recent" = 
 
     for(const source of sources)
     {
+      if(mode === "recent" && kind && recentSources[source.kind] && source.kind !== kind && source.kind !== "connection") continue;
       const recentSql = mode === "recent" ? recentSources[source.kind] : undefined;
       await client.query(`DECLARE history_rows NO SCROLL CURSOR FOR ${recentSql ?? source.sql}`,
         recentSql ? [from.toISOString(), asOf.toISOString()] : []);

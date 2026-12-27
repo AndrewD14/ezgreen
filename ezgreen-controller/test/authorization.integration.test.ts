@@ -470,12 +470,23 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
       expect((await app.inject({ method: "GET", url: "/internal/history/recent" })).statusCode).toBe(401);
       expect((await app.inject({ method: "GET", url: "/internal/history/recent?zoneId=1", headers })).statusCode).toBe(400);
+      expect((await app.inject({ method: "GET", url: "/internal/history/recent?kind=board", headers })).statusCode).toBe(400);
+      expect((await app.inject({ method: "GET", url: "/internal/history/recent?kind=humidity&kind=temperature", headers })).statusCode).toBe(400);
       const response = await app.inject({ method: "GET", url: "/internal/history/recent", headers });
       expect(response.statusCode).toBe(200);
       const downloaded = response.body.trim().split("\n").map((line) => JSON.parse(line));
       expect(downloaded[0]).toEqual(expect.objectContaining({ type: "begin", range: expect.any(Object) }));
       expect(downloaded.at(-1)).toEqual({ type: "end" });
       expect(downloaded.some((item) => item.kind === "temperature" && item.data.device === "recent-history-board" && item.data.value === 31)).toBe(true);
+      const humidityResponse = await app.inject({ method: "GET", url: "/internal/history/recent?kind=humidity", headers });
+      expect(humidityResponse.statusCode).toBe(200);
+      const humidity = humidityResponse.body.trim().split("\n").map((line) => JSON.parse(line));
+      expect(humidity.at(-1)).toEqual({ type: "end" });
+      expect(humidity.filter((item) => item.kind === "humidity" && item.data.device === "recent-history-board")
+        .map((item) => item.data.value)).toEqual([50, 60]);
+      expect(humidity.some((item) => item.kind === "connection" && item.data.device === "recent-history-board")).toBe(true);
+      expect(humidity.some((item) => item.kind === "board" && item.data.id === board)).toBe(true);
+      expect(humidity.some((item) => ["temperature", "luminosity", "moisture", "equipment", "window", "alert"].includes(item.kind))).toBe(false);
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
       expect((await app.inject({ method: "GET", url: "/internal/history/recent", headers })).statusCode).toBe(403);
     }

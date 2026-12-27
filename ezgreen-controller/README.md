@@ -108,10 +108,12 @@ time. Rows remain ordered by ID within each kind.
 The client uses predecessor rows to establish the state at the beginning of
 the range and must show disconnects as gaps, not hold readings through them.
 A missing connection event means the state is unknown, not connected; after a
-reconnection a value is not live until a new reading is received. Requests
-currently have no resource filters; clients can filter the returned data.
-This is a point-in-time read, not a subscription: topic-based live refresh
-and resource-filtered reads remain unimplemented.
+reconnection a value is not live until a new reading is received. Optionally
+pass `kind=temperature|humidity|luminosity|moisture|equipment|window|alert`
+to include only that history kind alongside metadata and connection events.
+Requests currently have no resource filters; clients can filter the returned
+data. This is a point-in-time read, not a subscription: topic-based live
+refresh and resource-filtered reads remain unimplemented.
 
 `POST /internal/alerts/{id}/acknowledge` records the first acknowledgement
 without closing the alert or clearing a board error. `GET` and `PUT` on

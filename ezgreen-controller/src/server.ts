@@ -5,7 +5,7 @@ import websocket from "@fastify/websocket";
 import type pg from "pg";
 import { authorize, validDatabaseId } from "./authorization.ts";
 import { databaseFailure } from "./errors.ts";
-import { downloadHistory } from "./history/download.ts";
+import { downloadHistory, recentHistoryKinds, type RecentHistoryKind } from "./history/download.ts";
 
 interface OpenAlert
 {
@@ -127,13 +127,16 @@ export async function createServer(pool: pg.Pool, websiteSecret: string, history
       return reply;
     }
   });
-  for(const mode of ["full", "recent"] as const) app.get(`/internal/history/${mode}`, async (request, reply) => {
+  for(const mode of ["full", "recent"] as const) app.get<{ Querystring: Record<string, unknown> }>(`/internal/history/${mode}`, async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;
+    let kind: RecentHistoryKind | undefined;
     if(mode === "recent" && (!request.query || typeof request.query !== "object" ||
-      Array.isArray(request.query) || Object.keys(request.query).length))
-      return reply.code(400).send({ error: { code: "validation", message: "Recent history does not accept filters" } });
-    const iterator = downloadHistory(historyPool, mode);
+      Array.isArray(request.query) || Object.keys(request.query).some((key) => key !== "kind") ||
+      (request.query.kind !== undefined && !recentHistoryKinds.some((item) => item === request.query.kind))))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid recent history filter" } });
+    if(mode === "recent") kind = recentHistoryKinds.find((item) => item === request.query.kind);
+    const iterator = downloadHistory(historyPool, mode, kind);
     let first: IteratorResult<string>;
     try
     {
