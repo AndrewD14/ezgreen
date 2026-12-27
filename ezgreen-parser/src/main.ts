@@ -1,15 +1,13 @@
-import type pg from "pg";
 import { Collector } from "./collector.js";
 import { createPool, pgSettingsFromEnv } from "./db/pg.js";
+import { NotificationClient } from "./notifications/client.js";
+import { EventProcessor } from "./notifications/eventProcessor.js";
 import { ConsoleSink } from "./sinks/consoleSink.js";
-import { dispatchToSinks } from "./sinks/dispatch.js";
 import { PgSink } from "./sinks/pgSink.js";
-import type { ReadingSink } from "./sinks/sink.js";
-import { WsSink } from "./sinks/wsSink.js";
 import { SunTimesUpdater, sunTimesSettingsFromEnv } from "./sun/sunTimes.js";
 import { simulatorEnabledFromEnv } from "./serial/simulatorTransport.js";
 
-const DEFAULT_WS_PORT = 8765;
+const DEFAULT_NOTIFICATION_URL = "http://127.0.0.1:8781/internal/parser/events";
 
 function loadEnv(): void
 {
@@ -17,32 +15,13 @@ function loadEnv(): void
   {
     process.loadEnvFile(".env");
   }
-  catch
+  catch(error)
   {
-    // No .env; rely on the process environment (systemd EnvironmentFile, etc.).
+    if(!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
   }
 }
 
-async function connectPg(): Promise<pg.Pool | null>
-{
-  const settings = pgSettingsFromEnv();
-
-  if(!settings)
-  {
-    console.warn("[main] PGHOST not set; readings are not being stored");
-
-    return null;
-  }
-
-  const pool = createPool(settings);
-
-  await pool.query("SELECT 1");
-  console.info(`[pg] connected to ${settings.user}@${settings.host}:${settings.port}/${settings.database}`);
-
-  return pool;
-}
-
-function createSunTimesUpdater(pool: pg.Pool | null): SunTimesUpdater | null
+function createSunTimesUpdater(pool: ReturnType<typeof createPool> | null): SunTimesUpdater | null
 {
   const settings = sunTimesSettingsFromEnv();
 
@@ -70,34 +49,43 @@ async function main(): Promise<void>
   const discoveryIntervalMs = Number(process.env.DISCOVERY_INTERVAL_MS) || undefined;
   const collector = new Collector({ discoveryIntervalMs, simulatorEnabled: simulatorEnabledFromEnv() });
 
-  // Order matters: the row must be in Postgres before the WS invalidate tells the site to re-read.
-  const sinks: ReadingSink[] = [];
-  const pool = await connectPg();
-
-  if(pool) sinks.push(new PgSink(pool));
-
+  const settings = pgSettingsFromEnv();
+  const pool = settings ? createPool(settings) : null;
+  const database = pool ? new PgSink(pool) : null;
+  const notifications = new NotificationClient(process.env.CONTROLLER_NOTIFICATION_URL ?? DEFAULT_NOTIFICATION_URL);
+  const processor = new EventProcessor(database, notifications, process.env.LOG_READINGS === "1" ? new ConsoleSink() : undefined);
   const sunTimes = createSunTimesUpdater(pool);
+  let probing = false;
+  let probeTimer: NodeJS.Timeout | null = null;
 
-  const wsSink = new WsSink(collector, { port: Number(process.env.WS_PORT) || DEFAULT_WS_PORT, host: process.env.WS_HOST });
-
-  if(pool) sinks.push(wsSink);
-
-  if(process.env.LOG_READINGS === "1") sinks.push(new ConsoleSink());
-
-  const dispatch = (write: (sink: ReadingSink) => Promise<void | boolean> | void | boolean): void => {
-    void dispatchToSinks(sinks, write).catch((err) => {
-      console.error("[main] event dispatch failed:", err instanceof Error ? err.message : err);
-    });
+  const probeDatabase = (): void => {
+    if(!pool || probing) return;
+    probing = true;
+    void pool.query("SELECT 1").then(() => processor.databaseLink(true)).catch((error: unknown) => {
+      processor.databaseLink(false);
+      console.error("[pg] connection check failed:", error instanceof Error ? error.message : error);
+    }).finally(() => { probing = false; });
   };
 
-  collector.on("reading", (record) => {
-    if(record.message.kind !== "ready") dispatch((sink) => sink.reading(record));
-  });
-  collector.on("unparsed", (record) => dispatch((sink) => sink.unparsed(record)));
-  collector.on("connection", (record) => dispatch((sink) => sink.connection(record)));
-  collector.on("deviceError", ({ device, path, error }) => {
-    console.error(`[${device}] ${path}: ${error.message}`);
-  });
+  if(pool)
+  {
+    probeDatabase();
+    probeTimer = setInterval(probeDatabase, 10000);
+  }
+  else
+  {
+    console.error("[main] PGHOST not set; readings cannot be stored");
+    processor.databaseLink(false);
+  }
+
+  const reportFailure = (error: unknown): void => {
+    console.error("[main] event processing failed:", error instanceof Error ? error.message : error);
+  };
+  collector.on("reading", (record) => { void processor.reading(record).catch(reportFailure); });
+  collector.on("unparsed", (record) => { void processor.unparsed(record).catch(reportFailure); });
+  collector.on("connection", (record) => { void processor.connection(record).catch(reportFailure); });
+  collector.on("status", (event) => processor.boardStatus(event));
+  collector.on("deviceError", (event) => processor.deviceError(event));
 
   let stopping = false;
 
@@ -107,16 +95,22 @@ async function main(): Promise<void>
     stopping = true;
     console.info(`[main] ${signal} received, closing ports`);
 
+    if(probeTimer) clearInterval(probeTimer);
     sunTimes?.stop();
     await collector.stop();
-    await Promise.allSettled(sinks.map((sink) => sink.close()));
-    if(!pool) await wsSink.close();
+    await database?.close();
 
     process.exit(0);
   };
 
-  process.on("SIGINT", () => void shutdown("SIGINT"));
-  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+  const requestShutdown = (signal: string): void => {
+    void shutdown(signal).catch((error: unknown) => {
+      console.error("[main] shutdown failed:", error);
+      process.exitCode = 1;
+    });
+  };
+  process.on("SIGINT", () => requestShutdown("SIGINT"));
+  process.on("SIGTERM", () => requestShutdown("SIGTERM"));
 
   await collector.start();
   console.info("[main] collector started");

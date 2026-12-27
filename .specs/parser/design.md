@@ -114,6 +114,21 @@ The `dn`/`cfgok` handshake for window boards is not established by the command
 reference and remains an open decision; no distinct completion behavior is
 assumed here.
 
+### Controller notifications
+
+The parser posts JSON to the loopback `CONTROLLER_NOTIFICATION_URL`, default
+`http://127.0.0.1:8781/internal/parser/events`. A `change` includes `board`,
+`kind`, `key`, `item`, and ISO-8601 `at`; it is sent only after a successful
+write. Board-reported errors are `alert` events with `source: "board"` and the
+parsed error in `detail`. A failed write sends an `alert` with
+`source: "database"` instead of a change; serial failures use `source: "serial"`.
+Alerts also include `board`, `kind`, `key`, `message`, and `at`.
+`status` events identify either `component: "board"` with board state, path,
+and `wasConnected`, or `component: "database"` with connected/disconnected
+state. Notifications are fire-and-forget with a one-second timeout, logged and
+dropped on failure, and are not retried. Database connectivity is probed every
+10 seconds without stopping serial collection.
+
 ### Controller/API commands
 
 The Controller/API requests a command by stable board name. The parser rejects

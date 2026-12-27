@@ -1,14 +1,13 @@
 # ezgreen-parser
 
-Standalone daemon that owns the USB serial ports to the greenhouse Arduinos, parses their
-messages, and pushes them to the web server over a WebSocket. The website never touches
-`serialport`.
+Standalone daemon that owns the greenhouse Arduino serial ports, stores their
+messages, and notifies the local Controller/API. It does not host WebSockets.
 
 ## Layout
 
 ```
 src/
-  main.ts                 entry point: builds the collector, starts the WS server, handles shutdown
+  main.ts                 entry point: builds the collector and handles shutdown
   collector.ts            port discovery loop + per-device parsing, emits readings/events
   serial/
     commands.ts           typed board-command formatter
@@ -18,12 +17,11 @@ src/
   sinks/
     sink.ts               ReadingSink interface (what the collector writes to)
     pgSink.ts             writes readings/events to Postgres
-    wsSink.ts             WebSocket server; broadcasts events, replays a snapshot on connect
     consoleSink.ts        echoes to stdout when LOG_READINGS=1
+  notifications/          loopback Controller/API notifications
+  simulator/              loopback simulator and control API
   sun/
     sunTimes.ts           fills the sun_times table from api.sunrise-sunset.org once a day
-  ws/
-    protocol.ts           wire types shared with the web server (copy into that project)
 scripts/
   serial-diag.mjs         raw-port diagnostic; run with the daemon stopped
   migrate.mjs             applies ordered sql/migrations files
@@ -88,10 +86,11 @@ run `npm test`. They create uniquely named `_e2e` databases and drop only those
 they created; the configured administrator must have database-creation and
 ownership-assignment privileges.
 
-Environment: see `.env.example`. The WS server listens on `WS_PORT` (default 8765); the web
-server connects to it as a client. On connect it receives a `snapshot` message with each
-device's status and latest reading per key, then live `reading` / `unparsed` / `connection` /
-`status` messages. It can send `{ type: "send", id, device, command }` to write to a board.
+Environment: see `.env.example`. Notifications are sent to the loopback
+`CONTROLLER_NOTIFICATION_URL` after storage; failures and connection changes
+are sent as alerts and status events. Failed or slow notifications are logged
+and dropped. The Controller/API endpoint and parser command API still need
+implementation in their respective projects.
 
 ## Shared protocol
 

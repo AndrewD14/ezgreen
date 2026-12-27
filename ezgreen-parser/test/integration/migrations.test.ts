@@ -9,6 +9,8 @@ import { messageKey, parseMessage } from "../../src/serial/serialProtocol.js";
 import { formatCommand } from "../../src/serial/commands.js";
 import { Collector } from "../../src/collector.js";
 import { E2E_BOARDS, Simulator } from "../../src/simulator/simulator.js";
+import { EventProcessor } from "../../src/notifications/eventProcessor.js";
+import type { ParserNotification } from "../../src/notifications/client.js";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
 
@@ -500,6 +502,8 @@ describe.skipIf(!enabled)("database migrations", () =>
     const simulator = new Simulator([{ name: "e2e:plant", type: "plant", port: 0 }], 0, 25);
     let collector: Collector | undefined;
     const failures: unknown[] = [];
+    const notifications: ParserNotification[] = [];
+    const processor = new EventProcessor(sink, { send: (event) => notifications.push(event) });
     try
     {
       const seeded = await pool.query("SELECT name, board_type, port_path FROM boards ORDER BY name");
@@ -514,9 +518,10 @@ describe.skipIf(!enabled)("database migrations", () =>
         configs: [{ name: "e2e:plant", boardType: "plant", port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
       });
       collector.on("reading", (record) => {
-        if(record.message.kind !== "ready") void sink.reading(record).catch((error: unknown) => failures.push(error));
+        void processor.reading(record).catch((error: unknown) => failures.push(error));
       });
-      collector.on("connection", (record) => { void sink.connection(record).catch((error: unknown) => failures.push(error)); });
+      collector.on("connection", (record) => { void processor.connection(record).catch((error: unknown) => failures.push(error)); });
+      collector.on("status", (event) => processor.boardStatus(event));
       collector.on("deviceError", ({ error }) => failures.push(error));
       await collector.start();
       await collector.send("e2e:plant", formatCommand("plant.addPlant", 1, 1, 1, 1, 1.2, 3.1, 40, 70).slice(0, -1));
@@ -534,6 +539,26 @@ describe.skipIf(!enabled)("database migrations", () =>
         const errors = await pool.query("SELECT code, plant FROM device_errors WHERE device = 'e2e:plant'");
         expect(errors.rows).toEqual([{ code: "P007", plant: 1 }]);
       });
+      await vi.waitFor(() => {
+        expect(notifications.some((event) => event.type === "change" && event.board === "e2e:plant" && event.kind === "plantMoisture")).toBe(true);
+        expect(notifications.some((event) => event.type === "alert" && event.source === "board" && event.board === "e2e:plant")).toBe(true);
+      });
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      try
+      {
+        const missing = parseMessage("gw;1;725;130");
+        await processor.reading({
+          device: "not-registered", key: messageKey(missing), kind: missing.kind,
+          line: "gw;1;725;130", message: missing, receivedAt: new Date("2026-01-01T00:00:00Z"),
+        });
+        expect(notifications.some((event) => event.type === "alert" && event.source === "database" && event.board === "not-registered")).toBe(true);
+        expect(notifications.some((event) => event.type === "change" && event.board === "not-registered")).toBe(false);
+        expect(notifications.some((event) => event.type === "status" && event.component === "database" && event.state === "disconnected")).toBe(false);
+      }
+      finally
+      {
+        log.mockRestore();
+      }
       expect(failures).toEqual([]);
     }
     finally

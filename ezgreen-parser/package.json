@@ -2,10 +2,12 @@
   "name": "ezgreen-parser",
   "version": "0.2.0",
   "private": true,
-  "description": "Reads the greenhouse Arduinos over USB serial, parses their messages, and pushes them to the web server over WebSocket.",
+  "description": "Reads greenhouse boards over USB and notifies the local Controller/API.",
   "type": "module",
   "main": "dist/main.js",
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "exports": {
     ".": "./dist/main.js",
     "./protocol": {
@@ -30,13 +32,11 @@
   },
   "dependencies": {
     "pg": "^8.13.1",
-    "serialport": "^13.0.0",
-    "ws": "^8.18.0"
+    "serialport": "^13.0.0"
   },
   "devDependencies": {
     "@types/node": "^20",
     "@types/pg": "^8.11.10",
-    "@types/ws": "^8.5.13",
     "tsx": "^4.19.2",
     "typescript": "^5",
     "vitest": "^3.2.4"

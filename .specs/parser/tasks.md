@@ -57,6 +57,9 @@ then the [website tasks](../website/tasks.md) and
   `.env.example` and the README.
   Done when: the parser starts with only `.env` values and refuses to bind
   the command API to anything but loopback.
+  Progress: simulator and Controller/API notification settings are read
+  from the environment, and WebSocket settings are removed. Command API
+  configuration and bind enforcement remain.
 
 ## 2. Database (shared schema)
 
@@ -213,7 +216,7 @@ then the [website tasks](../website/tasks.md) and
 
 ## 7. Command API and notifications
 
-- [ ] **PT-070 Remove the WebSocket server.** Delete `wsSink.ts`,
+- [x] **PT-070 Remove the WebSocket server.** Delete `wsSink.ts`,
   `ws/protocol.ts`, and the `ws` dependency (PAR-007).
 - [ ] **PT-071 Local command API.** A loopback-only HTTP API used only by
   the Controller/API: send a command to a named board, run a test request,
@@ -225,15 +228,13 @@ then the [website tasks](../website/tasks.md) and
   or timeout to the test request that asked for it (PAR-019). The request
   path can be built now; the reply-matching rules and timeout are blocked on
   the "Reply correlation" decision.
-- [ ] **PT-073 Notification client.** After each committed write, send a
+- [x] **PT-073 Notification client.** After each committed write, send a
   change notification naming the board, data kind, and item. After a failed
   write, send an alert notification instead. Also send connection-state and
   database-link changes. Use a short timeout and drop notifications that
   fail, without blocking reading or queuing (PAR-017, PAR-027, PAR-032).
   Record the payload shape in [design.md](design.md) and in the
   Controller/API design.
-  Progress: failed PostgreSQL writes stop existing change notifications and
-  are logged. Controller/API change and alert notifications remain to be built.
 - [ ] **PT-074 Diagnostics state.** Keep per board: state, port path,
   whether it has connected since start-up, and the latest message per
   source, where a source's error stays shown until it clears (PAR-025).
@@ -260,7 +261,7 @@ before the parser is considered done:
 - [ ] **PT-093** Daily schedule logic: automatic schedules get today's sun
   times, manual schedules keep their times, and the missing-sun-times
   fallback works.
-- [ ] **PT-094** Notification rules: change only after commit, alert after
+- [x] **PT-094** Notification rules: change only after commit, alert after
   failure, dropped on timeout without blocking.
 
 ## 10. Integration tests (simulator + `ezgreen_e2e`)
