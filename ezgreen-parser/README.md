@@ -35,7 +35,11 @@ scripts/
 npm install
 npm run dev            # tsx watch
 npm run build && npm start
+npm test               # run unit and integration tests
+npm run test:watch     # rerun tests while developing
 ```
+
+Unit tests live in `test/unit`; integration tests belong in `test/integration`.
 
 Environment: see `.env.example`. The WS server listens on `WS_PORT` (default 8765); the web
 server connects to it as a client. On connect it receives a `snapshot` message with each

@@ -10,6 +10,8 @@
     "start": "node dist/main.js",
     "dev": "tsx watch src/main.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "diag": "node scripts/serial-diag.mjs",
     "db:schema": "node scripts/apply-schema.mjs",
     "db:seed": "node scripts/seed-dev-data.mjs"
@@ -24,6 +26,7 @@
     "@types/pg": "^8.11.10",
     "@types/ws": "^8.5.13",
     "tsx": "^4.19.2",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vitest": "^3.2.4"
   }
 }

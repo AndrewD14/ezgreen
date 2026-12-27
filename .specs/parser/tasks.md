@@ -25,7 +25,7 @@ then the [website tasks](../website/tasks.md) and
 
 ## 1. Setup
 
-- [ ] **PT-001 Review the earlier partial code.** Review the unfinished
+- [x] **PT-001 Review the earlier partial code.** Review the unfinished
   board-initialization work in `src/db/boardConfig.ts`, `src/collector.ts`,
   `src/main.ts`, `src/serial/serialProtocol.ts` (`cfgok`),
   `src/serial/serialUsb.ts`, and `src/serial/devices.config.ts` against
@@ -33,7 +33,21 @@ then the [website tasks](../website/tasks.md) and
   fold the changes into the tasks below.
   Done when: `npm run typecheck` passes and the review notes are recorded in
   this task.
-- [ ] **PT-002 Add Vitest.** Add Vitest with `test` and `test:watch`
+  Review: `src/db/boardConfig.ts` is an untracked, unused draft; its typed
+  configuration-source interface and existing plant/sensor queries can inform
+  PT-053, but the queries omit equipment, settings, schedules, active/deleted
+  filtering, and other configuration, and silently skip invalid records. Revise
+  it against the new schema (PT-011–PT-015) and report errors instead.
+  `collector.ts` and `main.ts` do not invoke it: boards are still hard-coded,
+  opening a port immediately reports connected, and there is no clock sync,
+  configuration sequence, retry, or initialization gate. Implement registry,
+  supervision, ordered writes, and initialization in PT-050–PT-055. The
+  `dn` reply currently parsed as `ready` is not the documented `cfgok`
+  acknowledgment; update protocol parsing in PT-030 and handshake handling in
+  PT-053. `serialUsb.ts` has no initialization state or board type in its
+  config; the missing exported `BoardType` used by the draft has been added.
+  PT-050 replaces the static and serial-number-based `devices.config.ts`.
+- [x] **PT-002 Add Vitest.** Add Vitest with `test` and `test:watch`
   scripts and a `test/` folder layout for unit and integration tests.
   Done when: `npm test` runs an example test.
 - [ ] **PT-003 Configuration.** Read settings from the environment:

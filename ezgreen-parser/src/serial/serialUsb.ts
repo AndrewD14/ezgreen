@@ -4,6 +4,8 @@ import { ReadlineParser, SerialPort } from "serialport";
 // @serialport/bindings-interface has no types under "bundler" resolution; derive from list().
 export type PortInfo = Awaited<ReturnType<typeof SerialPort.list>>[number];
 
+export type BoardType = "plant" | "environment" | "window";
+
 export type SerialDeviceStatus =
   | "disconnected"
   | "connecting"
