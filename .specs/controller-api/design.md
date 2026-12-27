@@ -147,9 +147,10 @@ The parser sends a separate `PARSER_NOTIFICATION_SECRET` in
 `x-ezgreen-parser-secret` and refuses redirects. The controller endpoint and
 verification of this secret now reject invalid identities and malformed event
 envelopes. Committed board-error notifications are validated against the
-stored error and can create grouped alerts. Plant-moisture changes are
-validated against the stored reading and signal the broad `plant` topic;
-other valid events return 503. Other individual message payloads are not yet
+stored error and can create grouped alerts. Plant-moisture and environmental
+sensor/zone measurements are validated against stored readings and signal
+their broad page topics; zone temperature and humidity also signal the
+dashboard. Other valid events return 503. Other individual message payloads are not yet
 fully validated. Parser, parser
 API, and website secrets must be independently generated.
 Committed events reuse the parser recovery journal ID when available; other

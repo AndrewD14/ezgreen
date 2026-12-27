@@ -28,8 +28,8 @@ describe("parser notification boundary", () =>
         status,
         { eventId, type: "status", component: "board", board: "p1", state: "connected",
           path: "serial", wasConnected: true, at },
-        { eventId, type: "change", board: "p1", kind: "humidity", key: "humidity:1",
-          item: { kind: "humidity", sensor: 1, value: 42, timestamp: 1 }, at },
+        { eventId, type: "change", board: "p1", kind: "waterLevel", key: "waterLevel:1",
+          item: { kind: "waterLevel", sensor: 1, value: 42, timestamp: 1 }, at },
         { eventId, type: "alert", source: "database", board: "p1", kind: "plantMoisture",
           key: "plantMoisture:1", message: "Database write failed", at },
       ];

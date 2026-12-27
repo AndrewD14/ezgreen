@@ -649,6 +649,65 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally { await app.close(); }
   }, 30000);
 
+  it("verifies environmental sensor and zone readings before signaling their page topics", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const app = await createServer(pool, secret, pool, null, parserSecret);
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('reading-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`,
+        { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["environment", "dashboard", "plant"] }));
+      await subscribed;
+      const messages: object[] = [];
+      socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      const parserEvents: ParserNotification[] = [];
+      const processor = new EventProcessor(new PgSink(pool), { send: (event) => parserEvents.push(event) });
+      const cases = [
+        { line: "gt;2;7137;101", topics: ["environment"] },
+        { line: "gh;2;4243;102", topics: ["environment"] },
+        { line: "gl;2;10000;103", topics: ["environment"] },
+        { line: "gZ;2;7141;104", topics: ["environment", "dashboard"] },
+        { line: "gH;2;4251;105", topics: ["environment", "dashboard"] },
+        { line: "gL;2;10100;106", topics: ["environment"] },
+      ];
+      for(const [index, entry] of cases.entries())
+      {
+        const parsed = parseMessage(entry.line);
+        parserEvents.length = 0;
+        expect(await processor.reading({ device: "reading-board", kind: parsed.kind, key: messageKey(parsed),
+          line: entry.line, message: parsed, receivedAt: new Date(`2026-01-02T03:04:0${index}.000Z`),
+        }, randomUUID())).toBe(true);
+        const event = parserEvents.find((item) => item.type === "change");
+        if(!event) throw new Error("Parser did not emit a reading notification");
+        const send = (payload: object) => app.inject({ method: "POST", url: "/internal/parser/events",
+          headers: { "x-ezgreen-parser-secret": parserSecret }, payload });
+        expect((await send({ ...event, key: "wrong" })).statusCode).toBe(400);
+        expect((await send({ ...event, board: "not-stored" })).statusCode).toBe(409);
+        if(index === 0)
+        {
+          expect((await send({ ...event, kind: "zoneTemperature", key: "zoneTemperature:2",
+            item: { kind: "zoneTemperature", zone: 2, value: 71.37, timestamp: 101 } })).statusCode).toBe(409);
+        }
+        const before = messages.length;
+        expect((await send(event)).statusCode).toBe(200);
+        await vi.waitFor(() => expect(messages).toHaveLength(before + entry.topics.length));
+        expect(messages.slice(before)).toEqual(entry.topics.map((topic) => ({ type: "refresh", topic })));
+      }
+    }
+    finally { await app.close(); }
+  }, 30000);
+
   it("accepts a real parser notification after its board error is committed", async () =>
   {
     const pool = createPool({ ...settings, database });

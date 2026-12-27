@@ -9,7 +9,8 @@ import { downloadHistory, recentHistoryKinds, type RecentHistoryKind } from "./h
 import { readParserDiagnostics } from "./parserDiagnostics.ts";
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
-import { plantMoistureChange, storedPlantMoisture } from "./parserPlantChange.ts";
+import { environmentReadingChange, environmentReadingTopics, isEnvironmentReadingKind, plantMoistureChange,
+  storedEnvironmentReading, storedPlantMoisture } from "./parserReadingChange.ts";
 import type { BoardErrorSource } from "./parserBoardAlert.ts";
 
 declare module "fastify"
@@ -159,6 +160,25 @@ export async function createServer(
           return reply.code(409).send({ error: { code: "conflict", message: "Plant moisture reading is not stored" } });
         void topicHub.publish(["plant"]).catch((error: unknown) => {
           request.log.error({ err: error }, "Failed to publish plant moisture refresh");
+        });
+        return { accepted: true };
+      }
+      catch(error)
+      {
+        await databaseFailure(request, reply, error);
+        return reply;
+      }
+    }
+    if(isRecord(request.body) && request.body.type === "change" && isEnvironmentReadingKind(request.body.kind))
+    {
+      const event = environmentReadingChange(request.body);
+      if(!event) return reply.code(400).send({ error: { code: "validation", message: "Invalid environmental reading notification" } });
+      try
+      {
+        if(!await storedEnvironmentReading(pool, event))
+          return reply.code(409).send({ error: { code: "conflict", message: "Environmental reading is not stored" } });
+        void topicHub.publish(environmentReadingTopics(event)).catch((error: unknown) => {
+          request.log.error({ err: error }, "Failed to publish environmental reading refresh");
         });
         return { accepted: true };
       }

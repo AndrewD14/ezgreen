@@ -16,7 +16,8 @@ read-only API. The parser and website secrets must differ.
 `PARSER_NOTIFICATION_SECRET` configures the separate parser notification
 authentication boundary. Committed board-error reports can create grouped
 alerts and signal `alert` and applicable broad page topics. Verified, committed
-plant-moisture changes signal the broad `plant` topic without a resource ID.
+plant-moisture and environmental measurements signal their broad page topics
+without resource IDs; zone temperature and humidity also signal `dashboard`.
 Other parser events still return 503. The parser drops failed notifications. A separate database
 monitor reconciles post-baseline stored board errors in batches of up to 50
 about every five seconds, independently of parser diagnostics. It skips cleared
