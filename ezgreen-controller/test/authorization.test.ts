@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { createPool } from "../src/db.ts";
+import { authorize } from "../src/authorization.ts";
 import { createServer } from "../src/server.ts";
 
 const secret = "a".repeat(32);
 const trusted = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": "12" };
 
-describe("trusted developer identity", () =>
+describe("trusted identity and roles", () =>
 {
   it("denies missing, forged, duplicated, or invalid identity before querying PostgreSQL", async () =>
   {
@@ -38,8 +39,8 @@ describe("trusted developer identity", () =>
   {
     const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
     const query = vi.spyOn(pool, "query")
-      .mockResolvedValueOnce({ rows: [{ developer: true }] })
-      .mockResolvedValueOnce({ rows: [{ developer: false }] })
+      .mockResolvedValueOnce({ rows: [{ allowed: true }] })
+      .mockResolvedValueOnce({ rows: [{ allowed: false }] })
       .mockResolvedValueOnce({ rows: [] })
       .mockRejectedValueOnce(new Error("internal database detail"));
     const app = await createServer(pool, secret);
@@ -49,7 +50,7 @@ describe("trusted developer identity", () =>
       const first = await app.inject(request);
       expect(first.statusCode).toBe(200);
       expect(first.json()).toEqual({ userId: "12" });
-      expect(query.mock.calls[0]?.[1]).toEqual(["12"]);
+      expect(query.mock.calls[0]?.[1]).toEqual(["12", "USER"]);
       expect((await app.inject(request)).statusCode).toBe(403);
       expect((await app.inject(request)).statusCode).toBe(403);
       const unavailable = await app.inject(request);
@@ -66,7 +67,7 @@ describe("trusted developer identity", () =>
   it("rejects invalid units and reports preference database failures without exposing details", async () =>
   {
     const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
-    const query = vi.spyOn(pool, "query").mockResolvedValue({ rows: [{ developer: true }] });
+    const query = vi.spyOn(pool, "query").mockResolvedValue({ rows: [{ allowed: true }] });
     const app = await createServer(pool, secret);
     try
     {
@@ -76,11 +77,31 @@ describe("trusted developer identity", () =>
         expect(response.statusCode).toBe(400);
       }
       expect(query).toHaveBeenCalledTimes(5);
-      query.mockResolvedValueOnce({ rows: [{ developer: true }] })
+      query.mockResolvedValueOnce({ rows: [{ allowed: true }] })
         .mockRejectedValueOnce(new Error("private database detail"));
       const response = await app.inject({ method: "PUT", url: "/internal/me/temperature-unit", headers: trusted, payload: { unit: "C" } });
       expect(response.statusCode).toBe(503);
       expect(response.body).not.toContain("private database detail");
+    }
+    finally
+    {
+      await app.close();
+    }
+  });
+
+  it("requests ADMIN authorization for restricted actions", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const query = vi.spyOn(pool, "query").mockResolvedValue({ rows: [{ allowed: false }] });
+    const app = await createServer(pool, secret);
+    app.get("/test/admin", async (request, reply) => {
+      const userId = await authorize(request, reply, pool, secret, "ADMIN");
+      return userId === null ? reply : { userId };
+    });
+    try
+    {
+      expect((await app.inject({ method: "GET", url: "/test/admin", headers: trusted })).statusCode).toBe(403);
+      expect(query.mock.calls[0]?.[1]).toEqual(["12", "ADMIN"]);
     }
     finally
     {

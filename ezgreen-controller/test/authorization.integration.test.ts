@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
+import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { databaseSettings } from "../../ezgreen-parser/scripts/database.mjs";
 import { createPool } from "../src/db.ts";
 import { createServer } from "../src/server.ts";
+import { authorize } from "../src/authorization.ts";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
 const parserRoot = fileURLToPath(new URL("../../ezgreen-parser/", import.meta.url));
@@ -60,6 +62,10 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     const pool = createPool({ ...settings, database });
     const secret = "x".repeat(32);
     const app = await createServer(pool, secret);
+    app.get("/test/admin", async (request, reply) => {
+      const userId = await authorize(request, reply, pool, secret, "ADMIN");
+      return userId === null ? reply : { userId };
+    });
     try
     {
       const users = await pool.query(`
@@ -72,13 +78,38 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const role = (name: string): string => roles.rows.find((row) => row.code === name).id;
       await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2), ($3, $4)",
         [id("developer"), role("developer"), id("regular"), role("regular")]);
+      const migration = await readFile(join(parserRoot, "sql", "migrations", "012_application_role_names.sql"), "utf8");
+      await pool.query(migration);
+      const renamed = await pool.query("SELECT id, code FROM roles ORDER BY id");
+      expect(renamed.rows).toEqual([
+        { id: role("developer"), code: "ADMIN" },
+        { id: role("regular"), code: "USER" },
+      ]);
+      const client = await pool.connect();
+      try
+      {
+        await client.query("BEGIN");
+        await client.query("INSERT INTO roles (code) VALUES ('developer')");
+        await expect(client.query(migration)).rejects.toThrow("corresponding ADMIN or USER role already exists");
+        await client.query("ROLLBACK");
+      }
+      finally
+      {
+        client.release();
+      }
       const request = (userId: string) => app.inject({
         method: "GET", url: "/internal/me?role=developer&userId=1",
         headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": userId, "x-role": "developer" },
       });
 
       expect((await request(id("developer"))).json()).toEqual({ userId: id("developer") });
-      expect((await request(id("regular"))).statusCode).toBe(403);
+      expect((await request(id("regular"))).json()).toEqual({ userId: id("regular") });
+      const adminRequest = (userId: string) => app.inject({
+        method: "GET", url: "/test/admin",
+        headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": userId },
+      });
+      expect((await adminRequest(id("developer"))).statusCode).toBe(200);
+      expect((await adminRequest(id("regular"))).statusCode).toBe(403);
       const preference = (userId: string, method: "GET" | "PUT", payload?: object) => app.inject({
         method, url: "/internal/me/temperature-unit",
         headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": userId }, payload,
@@ -88,11 +119,12 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(update.statusCode).toBe(200);
       expect(update.json()).toEqual({ unit: "C" });
       expect((await preference(id("developer"), "GET")).json()).toEqual({ unit: "C" });
-      expect((await preference(id("regular"), "PUT", { unit: "C" })).statusCode).toBe(403);
+      expect((await preference(id("regular"), "GET")).json()).toEqual({ unit: "F" });
+      expect((await preference(id("regular"), "PUT", { unit: "C" })).statusCode).toBe(200);
       const stored = await pool.query("SELECT display_name, temperature_unit FROM app_users ORDER BY display_name");
       expect(stored.rows).toEqual([
         { display_name: "developer", temperature_unit: "C" },
-        { display_name: "regular", temperature_unit: "F" },
+        { display_name: "regular", temperature_unit: "C" },
       ]);
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [id("developer")]);
       expect((await request(id("developer"))).statusCode).toBe(403);

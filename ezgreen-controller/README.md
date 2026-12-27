@@ -12,6 +12,11 @@ Never commit the real secret.
 The parser API URL defaults to `http://127.0.0.1:8782`; the parser command
 API itself is not implemented yet.
 
+Apply the parser's database migrations before using this controller. Migration
+`012` renames active `developer` and `regular` roles to `ADMIN` and `USER`
+without changing role IDs or assignments. It stops if the corresponding new
+role already exists, so conflicting assignments can be reviewed before retrying.
+
 ```text
 npm install
 npm run dev
@@ -25,8 +30,10 @@ npm start
 readiness check. The trusted website server can call `GET /internal/me` with
 `x-ezgreen-secret` and the authenticated `x-ezgreen-user-id`. The website
 must discard those headers from incoming client requests and set them itself.
-the controller reloads the user's developer role for every request and denies
-all other roles until their permissions are decided.
+The controller reloads the user's role for every request. ADMIN and USER can
+read and change their own temperature preference. The shared role check
+supports restricting future operations to ADMIN. Google sign-in and
+approved-account onboarding are not implemented yet.
 
 `GET /internal/me/temperature-unit` returns the authenticated user's display
 preference as `{ "unit": "F" }` or `{ "unit": "C" }`.

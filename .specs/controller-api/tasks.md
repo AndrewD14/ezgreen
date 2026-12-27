@@ -51,9 +51,9 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   on every protected request and subscription. ADMIN can do everything;
   USER can use normal pages and controls but not ADMIN operations. Deny when
   roles cannot be loaded (API-010, API-022).
-  Progress: the current implementation checks the legacy `developer` role
-  and fails closed. It must be updated to ADMIN and USER, preserving existing
-  assignments, and applied to every route and subscription.
+  Progress: the shared role check supports ADMIN and USER and fails closed.
+  The existing routes accept either role; future ADMIN routes and
+  subscriptions must apply the appropriate check.
 - [ ] **CT-013 USER permissions.** Implement the approved USER access to
   normal pages and actions, including plants, windows, alarms, and the user's
   own preferences. Deny ADMIN pages and operations (WEB-006, API-010).
@@ -109,11 +109,10 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
 - [B] **CT-037 History range limit and export.** The longest range a
   history request may ask for, and export (for example CSV) if wanted.
   Blocked on the "History limits" decision.
-- [ ] **CT-038 Temperature unit setting.** Store, read, and change each
+- [x] **CT-038 Temperature unit setting.** Store, read, and change each
   user's own °F or °C display choice; every temperature in requests and
   responses stays in °F (API-034).
-  Progress: the legacy developer role can read and change its own preference.
-  Update authorization for both ADMIN and USER (CT-012 and CT-013).
+  ADMIN and USER can read and change only their own preference.
 - [B] **CT-039 Several zones on the dashboard.** How the dashboard read
   combines zones: greenhouse-wide averages, per zone, or both. Blocked on
   the "Multiple zones" decision.

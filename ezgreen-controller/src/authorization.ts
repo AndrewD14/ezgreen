@@ -28,11 +28,12 @@ function validUserId(value: string | null): value is string
   return value !== null && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
 }
 
-export async function authorizeDeveloper(
+export async function authorize(
   request: FastifyRequest,
   reply: FastifyReply,
   pool: pg.Pool,
   websiteSecret: string,
+  requiredRole: "ADMIN" | "USER",
 ): Promise<string | null>
 {
   const secret = singleHeader(request, "x-ezgreen-secret");
@@ -42,25 +43,25 @@ export async function authorizeDeveloper(
     await reply.code(401).send({ error: { code: "unauthorized", message: "Trusted identity is required" } });
     return null;
   }
-  let developer: boolean;
+  let allowed: boolean;
   try
   {
-    const result = await pool.query<{ developer: boolean }>(`
+    const result = await pool.query<{ allowed: boolean }>(`
       SELECT EXISTS (
         SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
         WHERE ur.user_id = u.id AND ur.deleted_at IS NULL
-          AND r.deleted_at IS NULL AND r.code = 'developer'
-      ) AS developer
+          AND r.deleted_at IS NULL AND (r.code = 'ADMIN' OR ($2 = 'USER' AND r.code = 'USER'))
+      ) AS allowed
       FROM app_users u WHERE u.id = $1::bigint AND u.enabled AND u.deleted_at IS NULL
-    `, [userId]);
-    developer = result.rows[0]?.developer === true;
+    `, [userId, requiredRole]);
+    allowed = result.rows[0]?.allowed === true;
   }
   catch(error)
   {
     await databaseFailure(request, reply, error);
     return null;
   }
-  if(!developer)
+  if(!allowed)
   {
     await reply.code(403).send({ error: { code: "forbidden", message: "Permission denied" } });
     return null;

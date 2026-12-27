@@ -59,10 +59,10 @@ implemented.
 The controller rejects missing, duplicate, or invalid headers and ignores
 user IDs and roles supplied in query parameters or request bodies.
 `GET /internal/me` returns the trusted ID only when the enabled, non-deleted
-user currently has an active `developer` role. This is the current implementation,
-not the newly selected role model: it must be changed to ADMIN and USER, with
-ADMIN-only operations restricted and normal operations available to both.
-Existing role assignments must be preserved safely during that change.
+user currently has an active ADMIN or USER role. The shared check can require
+ADMIN for restricted operations. A database migration renames active legacy
+`developer` and `regular` roles without changing their IDs or assignments;
+it stops if a corresponding ADMIN or USER role already exists.
 Permission lookup failures deny access.
 Error responses use `{ "error": { "code": "...", "message": "..." } }`
 without internal database details. Subscription authorization is not yet
@@ -163,9 +163,8 @@ Controller/API never converts.
 The trusted website server uses `GET /internal/me/temperature-unit` to read
 the current account's preference and `PUT` on the same path with
 `{"unit":"F"}` or `{"unit":"C"}` to change it. Both use the trusted
-identity headers and currently require the legacy developer role. A supplied
-body user ID is ignored; the authenticated identity determines the account.
-The implementation must grant this operation to both ADMIN and USER.
+identity headers and require ADMIN or USER. A supplied body user ID is ignored;
+the authenticated identity determines the account.
 
 ## Alarms (API-031)
 

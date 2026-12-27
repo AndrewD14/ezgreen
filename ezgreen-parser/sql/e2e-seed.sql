@@ -38,11 +38,11 @@ INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_en
   ('E2E developer', true, 'F', false, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
   ('E2E regular user', true, 'F', false, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
 
-INSERT INTO roles (code) VALUES ('developer'), ('regular');
+INSERT INTO roles (code) VALUES ('ADMIN'), ('USER');
 INSERT INTO user_roles (user_id, role_id)
 SELECT u.id, r.id FROM app_users u JOIN roles r
-ON (u.display_name = 'E2E developer' AND r.code = 'developer')
-OR (u.display_name = 'E2E regular user' AND r.code = 'regular');
+ON (u.display_name = 'E2E developer' AND r.code = 'ADMIN')
+OR (u.display_name = 'E2E regular user' AND r.code = 'USER');
 
 INSERT INTO alarms (name, measurement, zone_id, low_value, high_value, enabled, created_at, updated_at)
 SELECT 'E2E temperature', 'temperature', id, 50, 90, true, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
