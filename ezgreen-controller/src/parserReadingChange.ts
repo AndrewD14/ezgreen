@@ -108,3 +108,86 @@ export function environmentReadingTopics(event: EnvironmentReadingChange): strin
 {
   return environmentReadings[event.kind].dashboard ? ["environment", "dashboard"] : ["environment"];
 }
+
+type StateKind = "zoneFan" | "zoneHeat" | "zoneHumidifier" | "windowState" | "windowAutomatic";
+
+type StateChange =
+  | { kind: "zoneFan" | "zoneHeat" | "zoneHumidifier"; board: string; at: string; zone: number;
+      state: "on" | "off"; stage: number | null; timestamp: number }
+  | { kind: "windowState"; board: string; at: string; position: "front" | "side" | "top";
+      state: "open" | "closed"; timestamp: number }
+  | { kind: "windowAutomatic"; board: string; at: string; states: boolean[]; timestamp: number };
+
+export function isStateKind(value: unknown): value is StateKind
+{
+  return value === "zoneFan" || value === "zoneHeat" || value === "zoneHumidifier" ||
+    value === "windowState" || value === "windowAutomatic";
+}
+
+export function stateChange(value: unknown): StateChange | null
+{
+  if(!record(value) || !isStateKind(value.kind) || typeof value.board !== "string" || value.board.includes("\0") ||
+    typeof value.at !== "string" || !record(value.item)) return null;
+  const item = value.item;
+  if(item.kind !== value.kind || typeof item.timestamp !== "number" || !Number.isSafeInteger(item.timestamp)) return null;
+  const base = { board: value.board, at: value.at, timestamp: item.timestamp };
+  if(value.kind === "zoneFan" || value.kind === "zoneHeat" || value.kind === "zoneHumidifier")
+  {
+    if(!int32(item.zone) || item.zone < 0 || (item.state !== "on" && item.state !== "off") ||
+      value.key !== `${value.kind}:${item.zone}` ||
+      Object.keys(item).some((key) => !["kind", "zone", "state", "stage", "timestamp"].includes(key))) return null;
+    if(value.kind === "zoneHeat")
+    {
+      if(item.state === "off")
+        return item.stage === null ? { ...base, kind: value.kind, zone: item.zone, state: item.state, stage: null } : null;
+      if(item.stage !== 1 && item.stage !== 2) return null;
+      return { ...base, kind: value.kind, zone: item.zone, state: item.state, stage: item.stage };
+    }
+    if("stage" in item) return null;
+    return { ...base, kind: value.kind, zone: item.zone, state: item.state, stage: null };
+  }
+  if(value.kind === "windowState")
+  {
+    if((item.position !== "front" && item.position !== "side" && item.position !== "top") ||
+      (item.state !== "open" && item.state !== "closed") || value.key !== `windowState:${item.position}` ||
+      Object.keys(item).some((key) => !["kind", "position", "state", "timestamp"].includes(key))) return null;
+    return { ...base, kind: value.kind, position: item.position, state: item.state };
+  }
+  const fields = ["frontOpen", "frontClose", "sideOpen", "sideClose", "topOpen", "topClose"] as const;
+  if(value.key !== "windowAutomatic" || !fields.every((field) => typeof item[field] === "boolean") ||
+    Object.keys(item).some((key) => !["kind", "timestamp", ...fields].includes(key))) return null;
+  return { ...base, kind: value.kind, states: fields.map((field) => item[field] === true) };
+}
+
+export async function storedStateChange(pool: pg.Pool, event: StateChange): Promise<boolean>
+{
+  let sql: string;
+  let parameters: unknown[];
+  if(event.kind === "windowState")
+  {
+    sql = `SELECT 1 FROM window_position_readings r JOIN boards b ON b.id = r.board_id
+      WHERE b.name = $1 AND b.deleted_at IS NULL AND r.position = $2 AND r.state = $3
+        AND r.device_time = $4::bigint AND r.received_at = $5::timestamptz`;
+    parameters = [event.board, event.position, event.state, event.timestamp, event.at];
+  }
+  else if(event.kind === "windowAutomatic")
+  {
+    sql = `SELECT 1 FROM window_automatic_readings r JOIN boards b ON b.id = r.board_id
+      WHERE b.name = $1 AND b.deleted_at IS NULL
+        AND r.front_open = $2 AND r.front_close = $3 AND r.side_open = $4
+        AND r.side_close = $5 AND r.top_open = $6 AND r.top_close = $7
+        AND r.device_time = $8::bigint AND r.received_at = $9::timestamptz`;
+    parameters = [event.board, ...event.states, event.timestamp, event.at];
+  }
+  else
+  {
+    const equipment = { zoneFan: "fan", zoneHeat: "heater", zoneHumidifier: "humidifier" }[event.kind];
+    sql = `SELECT 1 FROM equipment_state_readings r JOIN boards b ON b.id = r.board_id
+      WHERE b.name = $1 AND b.deleted_at IS NULL AND r.zone_number = $2 AND r.equipment = $3
+        AND r.state = $4 AND r.stage IS NOT DISTINCT FROM $5::integer
+        AND r.device_time = $6::bigint AND r.received_at = $7::timestamptz`;
+    parameters = [event.board, event.zone, equipment, event.state, event.stage, event.timestamp, event.at];
+  }
+  const result = await pool.query<{ stored: boolean }>(`SELECT EXISTS (${sql}) AS stored`, parameters);
+  return result.rows[0]?.stored === true;
+}

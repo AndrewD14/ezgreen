@@ -82,7 +82,7 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   stable across recovery replay. The controller validates committed board-error
   reports, groups identical sources into one open alert, and transactionally
   deduplicates notification IDs. Validated, committed plant-moisture and
-  environmental measurement changes signal broad page topics; zone
+  environmental measurement, equipment-state, and window-state changes signal broad page topics; zone
   temperature and humidity also signal the dashboard. A database monitor reconciles new stored
   board errors after a migration baseline, records malformed reports for
   ADMIN diagnostics, and does not reopen already-cleared reports. Other event
@@ -97,7 +97,7 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   topic names in [design.md](design.md).
   Progress: the internal WebSocket supports authorized core topics, subscribe,
   unsubscribe, permission rechecks, and refresh delivery. Plant renames, alert
-  acknowledgements, plant and environmental measurement changes, and newly opened board alerts signal
+  acknowledgements, plant and environmental readings, equipment and window states, and newly opened board alerts signal
   internal topics after saving. Narrow moisture topics, remaining parser-event
   mapping, other mutations, website forwarding,
   remaining topics, and reconnect refresh remain. Subscription role checks
@@ -279,10 +279,10 @@ reports partial failures (API-015, API-019).
 - [ ] **CT-091** Notifications: a stored reading signals its topics after
   the write; a failed write produces an alert; clients that reconnect can
   fetch everything they missed.
-  Progress: committed plant-moisture and environmental measurement
-  notifications trigger broad refreshes; uncommitted or malformed
-  notifications do not. Other reading kinds, narrow topics, failure alerts,
-  and reconnect fetch remain.
+  Progress: committed plant-moisture, environmental measurement, equipment
+  state, and window state notifications trigger broad refreshes; uncommitted
+  or malformed notifications do not. Other reading kinds, narrow topics,
+  failure alerts, and reconnect fetch remain.
 - [ ] **CT-092** Soft delete: deleting and restoring keep all rows and
   history; no request removes rows.
 - [ ] **CT-093** Board removal flags its devices, and the next
