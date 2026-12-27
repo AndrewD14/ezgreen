@@ -142,6 +142,65 @@ export async function createServer(pool: pg.Pool, websiteSecret: string, history
       return reply;
     }
   });
+  app.get("/internal/environment/config", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    try
+    {
+      const { rows } = await pool.query<{ kind: "zone" | "window" | "alarm"; item: object }>(`
+        SELECT 'zone' AS kind, z.id AS sort_id, json_build_object(
+          'id', z.id::text, 'name', z.name, 'number', z.zone_number,
+          'boardId', z.board_id::text, 'boardName', b.name,
+          'disabled', b.id IS NULL OR b.deleted_at IS NOT NULL OR NOT COALESCE(b.enabled, false)
+            OR COALESCE(b.maintenance_disabled, false), 'connectionState', NULL,
+          'settings', json_build_object(
+            'dayCoolOn', z.day_cool_on, 'dayCoolOff', z.day_cool_off,
+            'nightCoolOn', z.night_cool_on, 'nightCoolOff', z.night_cool_off,
+            'dayHeatOn', z.day_heat_on, 'dayHeatOff', z.day_heat_off,
+            'nightHeatOn', z.night_heat_on, 'nightHeatOff', z.night_heat_off,
+            'stage2Differential', z.stage2_temperature_differential, 'stage2DelaySeconds', z.stage2_delay_seconds,
+            'dayHumidityTarget', z.day_humidity_target, 'nightHumidityTarget', z.night_humidity_target,
+            'lightThreshold', z.light_threshold, 'lightIntervalMs', z.light_interval_ms::text,
+            'climateIntervalMs', z.climate_interval_ms::text, 'automaticCooling', z.automatic_cooling,
+            'automaticHeating', z.automatic_heating, 'automaticHumidity', z.automatic_humidity,
+            'automaticLighting', z.automatic_lighting, 'lightingMode', z.lighting_mode,
+            'multiStageHeating', z.multi_stage_heating),
+          'schedules', COALESCE((SELECT json_agg(json_build_object(
+            'type', s.schedule_type, 'mode', s.mode, 'manualDayStart', s.manual_day_start::text,
+            'manualNightStart', s.manual_night_start::text) ORDER BY s.schedule_type)
+            FROM zone_schedules s WHERE s.zone_id = z.id), '[]'::json)
+        ) AS item FROM zones z LEFT JOIN boards b ON b.id = z.board_id WHERE z.deleted_at IS NULL
+        UNION ALL
+        SELECT 'window' AS kind, wb.board_id AS sort_id, json_build_object(
+          'boardId', wb.board_id::text, 'boardName', b.name, 'zoneId', wb.zone_id::text,
+          'zoneDeletedAt', z.deleted_at, 'returnToAutomatic', wb.return_to_automatic,
+          'disabled', NOT b.enabled OR b.maintenance_disabled, 'connectionState', NULL,
+          'settings', COALESCE((SELECT json_agg(json_build_object(
+            'position', ws.position, 'automaticOpen', ws.automatic_open, 'automaticClose', ws.automatic_close,
+            'openTemperature', ws.open_temperature, 'closeTemperature', ws.close_temperature) ORDER BY ws.position)
+            FROM window_settings ws WHERE ws.board_id = wb.board_id), '[]'::json)
+        ) AS item FROM window_boards wb JOIN boards b ON b.id = wb.board_id
+          LEFT JOIN zones z ON z.id = wb.zone_id WHERE b.deleted_at IS NULL
+        UNION ALL
+        SELECT 'alarm' AS kind, a.id AS sort_id, json_build_object(
+          'id', a.id::text, 'name', a.name, 'measurement', a.measurement, 'zoneId', a.zone_id::text,
+          'plantId', a.plant_id::text, 'lowValue', a.low_value, 'highValue', a.high_value, 'enabled', a.enabled,
+          'hasOpenAlert', EXISTS (SELECT 1 FROM alerts al WHERE al.alarm_id = a.id AND al.closed_at IS NULL)
+        ) AS item FROM alarms a WHERE a.deleted_at IS NULL
+        ORDER BY kind, sort_id
+      `);
+      return {
+        zones: rows.filter((row) => row.kind === "zone").map((row) => row.item),
+        windows: rows.filter((row) => row.kind === "window").map((row) => row.item),
+        alarms: rows.filter((row) => row.kind === "alarm").map((row) => row.item),
+      };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
   app.get<{ Querystring: Record<string, unknown> }>("/internal/plants/history", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;

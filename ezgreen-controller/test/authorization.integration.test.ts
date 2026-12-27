@@ -412,6 +412,83 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally { await app.close(); }
   }, 30000);
 
+  it("reads stored environment configuration for both roles without presenting it as live state", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    try
+    {
+      const users = await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('environment-user', true, 'F', false), ('environment-admin', true, 'F', false)
+        RETURNING id, display_name`);
+      const user = users.rows.find((row) => row.display_name === "environment-user").id;
+      const admin = users.rows.find((row) => row.display_name === "environment-admin").id;
+      for(const [id, code] of [[user, "USER"], [admin, "ADMIN"]])
+      {
+        const found = await pool.query("SELECT id FROM roles WHERE code = $1 AND deleted_at IS NULL", [code]);
+        const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ($1) RETURNING id", [code])).rows[0].id;
+        await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [id, role]);
+      }
+      const boards = await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate, enabled, deleted_at)
+        VALUES ('environment-config-board', 'environment', 'private-environment-port', 1000000, false, NULL),
+          ('environment-window-board', 'window', 'private-window-port', 1000000, true, NULL),
+          ('environment-deleted-window', 'window', 'private-deleted-port', 1000000, true, now())
+        RETURNING id, name`);
+      const boardId = (name: string) => boards.rows.find((row) => row.name === name).id;
+      const zone = (await pool.query(`INSERT INTO zones
+        (name, board_id, zone_number, day_cool_on, day_cool_off, automatic_cooling, light_interval_ms)
+        VALUES ('environment-config-zone', $1, 1, 80, 75, true, 4294967296) RETURNING id`,
+      [boardId("environment-config-board")])).rows[0].id;
+      await pool.query(`INSERT INTO zones (name, board_id, zone_number, deleted_at)
+        VALUES ('environment-deleted-zone', $1, 2, now())`, [boardId("environment-config-board")]);
+      await pool.query(`INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start)
+        VALUES ($1, 'temperature', 'manual', '07:15', '20:45'), ($1, 'humidity', 'automatic', '08:00', '21:00')`, [zone]);
+      await pool.query(`INSERT INTO window_boards (board_id, zone_id, return_to_automatic)
+        VALUES ($1, $3, true), ($2, $3, false)`, [boardId("environment-window-board"), boardId("environment-deleted-window"), zone]);
+      await pool.query(`INSERT INTO window_settings (board_id, position, automatic_open, automatic_close, open_temperature, close_temperature)
+        VALUES ($1, 'front', true, false, 85, 70)`, [boardId("environment-window-board")]);
+      const alarm = (await pool.query(`INSERT INTO alarms (name, measurement, zone_id, low_value, high_value, enabled)
+        VALUES ('environment-alarm', 'temperature', $1, 50, 90, true) RETURNING id`, [zone])).rows[0].id;
+      await pool.query("INSERT INTO alerts (kind, message, alarm_id) VALUES ('alarm', 'out of range', $1)", [alarm]);
+      await pool.query(`INSERT INTO alarms (name, measurement, zone_id, low_value, high_value, enabled, deleted_at)
+        VALUES ('environment-deleted-alarm', 'humidity', $1, 20, 80, false, now())`, [zone]);
+      const url = "/internal/environment/config";
+      expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const response = await app.inject({ method: "GET", url, headers });
+      expect(response.statusCode).toBe(200);
+      expect(response.body).not.toContain("private-environment-port");
+      const data = response.json();
+      const configuredZone = data.zones.find((item) => item.id === zone);
+      expect(configuredZone).toEqual(expect.objectContaining({
+        name: "environment-config-zone", disabled: true, connectionState: null,
+        settings: expect.objectContaining({ dayCoolOn: 80, dayCoolOff: 75, automaticCooling: true, lightIntervalMs: "4294967296" }),
+      }));
+      expect(configuredZone.schedules).toEqual([
+        { type: "humidity", mode: "automatic", manualDayStart: "08:00:00", manualNightStart: "21:00:00" },
+        { type: "temperature", mode: "manual", manualDayStart: "07:15:00", manualNightStart: "20:45:00" },
+      ]);
+      expect(data.zones.some((item) => item.name === "environment-deleted-zone")).toBe(false);
+      expect(data.windows).toContainEqual(expect.objectContaining({
+        boardId: boardId("environment-window-board"), zoneId: zone, returnToAutomatic: true,
+        disabled: false, connectionState: null,
+        settings: [{ position: "front", automaticOpen: true, automaticClose: false, openTemperature: 85, closeTemperature: 70 }],
+      }));
+      expect(data.windows.some((item) => item.boardId === boardId("environment-deleted-window"))).toBe(false);
+      expect(data.alarms).toContainEqual(expect.objectContaining({
+        id: alarm, zoneId: zone, lowValue: 50, highValue: 90, enabled: true, hasOpenAlert: true,
+      }));
+      expect(data.alarms.some((item) => item.name === "environment-deleted-alarm")).toBe(false);
+      expect((await app.inject({
+        method: "GET", url, headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": admin },
+      })).statusCode).toBe(200);
+      await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
+      expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);
+    }
+    finally { await app.close(); }
+  }, 30000);
+
   it("lists active and deleted plant history for either role with stable pagination", async () =>
   {
     const pool = createPool({ ...settings, database });

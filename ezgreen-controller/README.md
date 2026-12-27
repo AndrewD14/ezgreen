@@ -82,6 +82,17 @@ Board `connectionState` is currently null (unknown), not a live parser state.
 The inventory does not yet include live updates, last readings, or error
 history.
 
+`GET /internal/environment/config` lets ADMIN and USER read stored active
+zones, window-board settings, and alarms in one database snapshot. Zone
+settings include saved schedule modes and manual times; they do not establish
+which times are currently in effect on a board. Window automatic flags and
+return-to-automatic settings are configured values, not confirmed board
+state. Alarm `hasOpenAlert` means a stored alert is open, not that the
+unimplemented alarm engine has checked the current reading. Disabled or
+missing boards are flagged and `connectionState` is null (unknown). Current
+readings, reported equipment/window states, scheduled actions, and live
+refresh are not implemented by this route.
+
 `GET /internal/history/full` requires the trusted identity headers and permits
 both ADMIN and USER. It streams one consistent PostgreSQL snapshot as UTF-8
 newline-delimited JSON, with `Cache-Control: no-store`. Each line is one record:

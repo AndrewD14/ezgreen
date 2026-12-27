@@ -94,6 +94,11 @@ describe("trusted identity and roles", () =>
       });
       expect(rename.statusCode).toBe(503);
       expect(rename.body).not.toContain("private plant update detail");
+      query.mockResolvedValueOnce({ rows: [{ allowed: true }] })
+        .mockRejectedValueOnce(new Error("private environment detail"));
+      const environment = await app.inject({ method: "GET", url: "/internal/environment/config", headers: trusted });
+      expect(environment.statusCode).toBe(503);
+      expect(environment.body).not.toContain("private environment detail");
     }
     finally
     {

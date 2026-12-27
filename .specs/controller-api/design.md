@@ -190,6 +190,17 @@ and `disabled`; device, board, and maintenance disablement also set
 `disabled`. Board connection state is null until the parser supplies it.
 Last readings, error history, and live updates remain to be implemented.
 
+## Environment configuration
+
+`GET /internal/environment/config` returns stored active zone settings and
+schedules, window-board settings, and alarms in one database read to ADMIN
+and USER. Connection state is null until available from the parser. Schedule
+mode and retained manual times describe configuration, not the times confirmed
+in effect. Window flags describe desired configuration, not reported state;
+`hasOpenAlert` reports stored open alerts rather than an evaluated current
+reading. Current measurements, equipment and window states, scheduled actions,
+and live refresh remain to be implemented.
+
 ## Alerts and mobile notifications
 
 `GET` and `PUT /internal/me/notifications-enabled` read and change the
