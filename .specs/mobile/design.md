@@ -75,7 +75,8 @@ Screen behavior mirrors authorized website features:
   inputs or the stored values, Test, last reading, enable/disable, remove
   (confirmed first), calibration, and an error history list, using the same
   server operations and board commands as the website (see the website
-  design's "Devices and Config"). Readings flagged disabled by the server show
+  design's "Devices and Config"). Heater setup includes stage count and
+  second-stage wiring when applicable. Readings flagged disabled by the server show
   a disabled indicator on every screen (MOB-017).
 - Developer diagnostics and user management: available only to authorized users.
 

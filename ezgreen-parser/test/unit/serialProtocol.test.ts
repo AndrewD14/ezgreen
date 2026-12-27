@@ -1,0 +1,202 @@
+import { describe, expect, it } from "vitest";
+import { parseMessage } from "../../src/serial/serialProtocol.js";
+
+describe("parseMessage", () =>
+{
+  it("parses a scaled plant moisture reading", () =>
+  {
+    expect(parseMessage("pm;2;4321;1;1700000000")).toEqual({
+      kind: "plantMoisture",
+      plant: 2,
+      value: 43.21,
+      wateringAttempt: 1,
+      timestamp: 1700000000,
+    });
+  });
+
+  it.each([
+    ["gw;1;725;123", { kind: "waterLevel", sensor: 1, value: 7.25, timestamp: 123 }],
+    ["gh;1;5512;123", { kind: "humidity", sensor: 1, value: 55.12, timestamp: 123 }],
+    ["gl;1;15025;123", { kind: "light", sensor: 1, value: 150.25, timestamp: 123 }],
+    ["gt;1;-150;123", { kind: "temperature", sensor: 1, value: -1.5, timestamp: 123 }],
+    ["gZ;1;7012;123", { kind: "zoneTemperature", zone: 1, value: 70.12, timestamp: 123 }],
+    ["gH;1;6012;123", { kind: "zoneHumidity", zone: 1, value: 60.12, timestamp: 123 }],
+    ["gL;1;30025;123", { kind: "zoneLight", zone: 1, value: 300.25, timestamp: 123 }],
+    ["zF;1;on;123", { kind: "zoneFan", zone: 1, state: "on", timestamp: 123 }],
+    ["zH;1;off;123", { kind: "zoneHumidifier", zone: 1, state: "off", timestamp: 123 }],
+  ])("parses documented reading %s", (line, expected) =>
+  {
+    expect(parseMessage(line)).toEqual(expected);
+  });
+
+  it("recognizes cfgok, but not the outgoing dn command, as an acknowledgement", () =>
+  {
+    expect(parseMessage("cfgok\n")).toEqual({ kind: "ready" });
+    expect(parseMessage("dn\n").kind).toBe("unknown");
+    expect(parseMessage("cfgok;extra\n").kind).toBe("unknown");
+  });
+
+  it("distinguishes window position and automatic-control replies", () =>
+  {
+    expect(parseMessage("wc;f;o;123")).toEqual({
+      kind: "windowState", position: "front", state: "open", timestamp: 123,
+    });
+    expect(parseMessage("wc;1;0;true;false;1;0;123")).toEqual({
+      kind: "windowAutomatic", frontOpen: true, frontClose: false, sideOpen: true,
+      sideClose: false, topOpen: true, topClose: false, timestamp: 123,
+    });
+    for(const line of ["wc;f;o;123;extra", "wc;1;0;1;0;1;2;123", "wc;1;0;1;0;1;0"])
+    {
+      expect(parseMessage(line).kind).toBe("unknown");
+    }
+  });
+
+  it("only accepts documented heater states", () =>
+  {
+    expect(parseMessage("zT;1;off;12")).toMatchObject({ kind: "zoneHeat", state: "off", stage: null });
+    expect(parseMessage("zT;1;2;on;13")).toMatchObject({ kind: "zoneHeat", state: "on", stage: 2 });
+    for(const line of ["zT;1;0;on;12", "zT;1;1;off;12", "zT;1;off;12;extra"])
+    {
+      expect(parseMessage(line).kind).toBe("unknown");
+    }
+  });
+
+  it("rejects malformed readings and unknown prototype-like prefixes", () =>
+  {
+    for(const line of [
+      "gw;1;700;2;extra", "pm;1;100;2", "gZ;1;0x20;3", "gt;1;1e3;3",
+      "gh;9007199254740992;1;3", "wc;constructor;o;1", "toString;1", "constructor;1",
+    ])
+    {
+      expect(parseMessage(line).kind).toBe("unknown");
+    }
+  });
+
+  it.each([
+    ["dp;1;4550;8000", "plantSettings", [45.5, 80]],
+    ["ds;1;2;3;4;120;310", "plantSensor", [2, 3, 4, 1.2, 3.1]],
+    ["dv;1;2;3;4;5;6", "plantValve", [2, 3, 4, 5, 6]],
+    ["dw;1;2", "plantPumpAssignment", [2]],
+    ["dW;1;2;3;4", "waterPump", [2, 3, 4]],
+    ["dF;1;2;3;4;5", "fan", [2, 3, 4, 5]],
+    ["dT;1;2;3;4;5;6;7;8;9", "heater", [2, 3, 4, 5, 6, 7, 8, 9]],
+    ["dH;1;2;3;4;5", "humidifier", [2, 3, 4, 5]],
+    ["dh;1;s;2;3;4;5;4;4", "humidityTempSensor", ["s", 2, 3, 4, 5, "4", "4"]],
+    ["dL;1;2;3;4;5", "light", [2, 3, 4, 5]],
+  ])("parses device information %s with typed fields", (line, device, fields) =>
+  {
+    expect(parseMessage(line)).toEqual({ kind: "deviceInfo", device, id: 1, fields });
+  });
+
+  it("uses the board type to distinguish the two dl reply forms", () =>
+  {
+    expect(parseMessage("dl;1;2;3;4;120;310", "plant")).toEqual({
+      kind: "deviceInfo", device: "waterLevelSensor", id: 1, fields: [2, 3, 4, 1.2, 3.1],
+    });
+    expect(parseMessage("dl;1;2;3;4;5;4;4", "environment")).toEqual({
+      kind: "deviceInfo", device: "luminositySensor", id: 1, fields: [2, 3, 4, 5, "4", "4"],
+    });
+    for(const [line, board] of [
+      ["dl;1;2;3;4;120;310", undefined],
+      ["dl;1;2;3;4;120;310", "environment"],
+      ["dl;1;2;3;4;5;4;4", "plant"],
+      ["dp;1;bad;5000", "plant"],
+      ["dh;1;s;2;3;4;5;44;4", "environment"],
+      ["dh;1;s;2;3;4;5;\x07;4", "environment"],
+      ["U101;bad\0command", "plant"],
+    ] as const)
+    {
+      expect(parseMessage(line, board).kind).toBe("unknown");
+    }
+  });
+
+  it.each([
+    ["P001", "Plant not found", "plant"],
+    ["P002", "Water-level sensor not found", "waterLevelSensor"],
+    ["P003", "Water pump not found", "pump"],
+    ["P004", "Plant does not have the specified water pump assigned", "plant,pump"],
+    ["P005", "Moisture sensor for plant not found", "plant"],
+    ["P006", "Moisture sensor reading failed its range check", "plant"],
+    ["P007", "Moisture sensor is disconnected or open", "plant"],
+    ["P008", "Moisture sensor voltage is high or shorted to voltage", "plant"],
+    ["P009", "Moisture sensor voltage is low or shorted to ground", "plant"],
+    ["P010", "Watering attempts exceeded the threshold; watering is disabled for the plant", "plant"],
+    ["P011", "Unable to add plant; maximum plant count reached", ""],
+    ["P012", "Unable to add plant; plant number already exists", "plant"],
+    ["P013", "Unable to add water-level sensor; maximum sensor count reached", "waterLevelSensor"],
+    ["P014", "Unable to add water-level sensor; sensor number already exists", "waterLevelSensor"],
+    ["P015", "Unable to add water pump; maximum pump count reached", "pump"],
+    ["P016", "Unable to add water pump; pump number already exists", "pump"],
+    ["P017", "Unable to update plant; plant not found", "plant"],
+    ["P018", "Unable to assign water valve; plant not found", "plant"],
+    ["E001", "Zone not found", "zone"],
+    ["E002", "Unable to add zone; maximum zone count reached", "zone"],
+    ["E003", "Unable to add zone; zone number already exists", "zone"],
+    ["E004", "Fan not found", "fan"],
+    ["E005", "Unable to add fan; maximum fan count reached", "fan"],
+    ["E006", "Unable to add fan; fan number already exists", "fan"],
+    ["E007", "Heater not found", "heater"],
+    ["E008", "Unable to add heater; maximum heater count reached", "heater"],
+    ["E009", "Unable to add heater; heater number already exists", "heater"],
+    ["E010", "Humidifier not found", "humidifier"],
+    ["E011", "Unable to add humidifier; maximum humidifier count reached", "humidifier"],
+    ["E012", "Unable to add humidifier; humidifier number already exists", "humidifier"],
+    ["E013", "Humidity/temperature sensor not found", "humidityTempSensor"],
+    ["E014", "Unable to add humidity/temperature sensor; maximum sensor count reached", "humidityTempSensor"],
+    ["E015", "Unable to add humidity/temperature sensor; sensor number already exists", "humidityTempSensor"],
+    ["E016", "Luminosity sensor not found", "luminositySensor"],
+    ["E017", "Unable to add luminosity sensor; maximum sensor count reached", "luminositySensor"],
+    ["E018", "Unable to add luminosity sensor; sensor number already exists", "luminositySensor"],
+    ["E019", "Light not found", "light"],
+    ["E020", "Unable to add light; maximum light count reached", "light"],
+    ["E021", "Unable to add light; light number already exists", "light"],
+    ["E022", "Heating temperature not set; heat-on temperature must be lower than heat-off temperature", ""],
+    ["E023", "Cooling temperature not set; cooling-on temperature must be greater than cooling-off temperature", ""],
+    ["E024", "Unable to read humidity/temperature sensor", "humidityTempSensor"],
+    ["E025", "Unable to read luminosity sensor", "luminositySensor"],
+    ["E026", "Automatic heating, cooling, or humidity control was disabled because no valid sensor reading was available", "zone"],
+    ["E027", "Sensor-based automatic lighting was disabled; set the zone to timer mode", "zone"],
+    ["E028", "Unable to add humidity/temperature sensor; sensor type is invalid", "humidityTempSensor"],
+    ["W001", "Window open temperature must be greater than close temperature", ""],
+    ["U100", "Message timed out because no newline was received", ""],
+    ["U101", "Invalid command; the original message is returned", ""],
+    ["U102", "Invalid parsed data; the original message is returned", ""],
+    ["U103", "Invalid date while setting time; the original message is returned", ""],
+    ["U104", "Invalid time while setting time; the original message is returned", ""],
+  ])("parses documented error %s", (code, description, parameterList) =>
+  {
+    const parameters = parameterList ? parameterList.split(",") : [];
+    const fields = parameters.map((_, index) => String(index + 7));
+    const message = parseMessage([code, ...fields].join(";"));
+
+    expect(message).toMatchObject({
+      kind: "error",
+      code,
+      description,
+      scope: { P: "plant", E: "environment", W: "window", U: "board" }[code[0]],
+    });
+    if(message.kind !== "error") throw new Error("expected error");
+
+    parameters.forEach((parameter, index) =>
+    {
+      const expected = index + 7;
+
+      if(parameter === "plant") expect(message.plant).toBe(expected);
+      else if(parameter === "pump") expect(message.pump).toBe(expected);
+      else
+      {
+        expect(message.target).toBe(parameter);
+        expect(message.targetId).toBe(expected);
+      }
+    });
+  });
+
+  it("keeps an echoed command and rejects missing or invalid error parameters", () =>
+  {
+    expect(parseMessage("U101;bad;command")).toMatchObject({ kind: "error", detail: "bad;command" });
+    for(const line of ["P007", "P004;1", "E024;bad", "W001;1", "U100;extra"])
+    {
+      expect(parseMessage(line).kind).toBe("unknown");
+    }
+  });
+});

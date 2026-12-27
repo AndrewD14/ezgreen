@@ -29,7 +29,7 @@ export function pgSettingsFromEnv(env: NodeJS.ProcessEnv = process.env): PgSetti
 
 export function createPool(settings: PgSettings): pg.Pool
 {
-  const pool = new pg.Pool({ ...settings, max: 4 });
+  const pool = new pg.Pool({ ...settings, max: 4, connectionTimeoutMillis: 2000 });
 
   pool.on("error", (err) => {
     console.error("[pg] pool error:", err.message);

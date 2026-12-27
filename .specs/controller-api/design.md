@@ -85,6 +85,15 @@ resource to every relevant broad and narrow topic and relays refresh-only
 signals through the website server to authorized subscribers. Client payloads
 do not carry authoritative readings; clients re-fetch via normal routes.
 
+The internal endpoint is `POST /internal/parser/events`, on the loopback
+Controller/API listener (default parser URL `http://127.0.0.1:8781/internal/parser/events`).
+Events use the parser contract in [parser design](../parser/design.md):
+`change` carries `board`, `kind`, `key`, `item`, and `at`; `alert` carries
+`source`, `board`, `kind`, `key`, `message`, `at`, and optional board-error
+`detail`; `status` carries a board or database state. The endpoint must
+validate these payloads, handle duplicate or missed notifications safely,
+and return a successful HTTP status after accepting an event.
+
 Subscriptions are authorized when created and must be ended or re-evaluated
 when permissions change. On reconnect, clients re-fetch current state rather
 than depending on replay of missed signals.
@@ -173,7 +182,6 @@ timeouts remain deployment decisions.
 - Route and payload contracts, API versioning, and history limits.
 - Command confirmation, reply correlation, timeout, ordering, and safe retry
   rules.
-- Parser notification endpoint and event schema.
 - Topic names, authorization model, relay placement, and WebSocket fallback.
 - Alert taxonomy, important categories, background delivery mechanism, delay,
   and whether alerts should work away from the LAN.

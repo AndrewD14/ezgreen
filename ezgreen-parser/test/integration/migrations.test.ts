@@ -1,0 +1,903 @@
+import { randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { createServer } from "node:net";
+import pg from "pg";
+import { resetE2eDatabase } from "../../scripts/e2e-reset-runner.mjs";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { databaseSettings, loadEnv } from "../../scripts/database.mjs";
+import { PgSink } from "../../src/sinks/pgSink.js";
+import { messageKey, parseMessage } from "../../src/serial/serialProtocol.js";
+import { formatCommand } from "../../src/serial/commands.js";
+import { Collector } from "../../src/collector.js";
+import { E2E_BOARDS, Simulator } from "../../src/simulator/simulator.js";
+import { EventProcessor } from "../../src/notifications/eventProcessor.js";
+import { NotificationClient, type ParserNotification } from "../../src/notifications/client.js";
+import { loadSchedulePlan } from "../../src/sun/schedules.js";
+import { loadBoardRegistry } from "../../src/db/boardRegistry.js";
+import { loadPlantConfiguration } from "../../src/db/plantConfiguration.js";
+
+const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
+
+describe.skipIf(!enabled)("database migrations", () =>
+{
+  const suffix = randomUUID().replaceAll("-", "");
+  const databases = [`fresh_${suffix}_e2e`, `legacy_${suffix}_e2e`, `invalid_${suffix}_e2e`, `seed_${suffix}_e2e`, `schedule_${suffix}_e2e`, `registry_${suffix}_e2e`, `plant_${suffix}_e2e`];
+  const created: string[] = [];
+  let settings: ReturnType<typeof databaseSettings>;
+  let admin: pg.Client;
+
+  function runScript(script: string, env: NodeJS.ProcessEnv)
+  {
+    const result = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
+
+    expect(result.status, result.stderr).toBe(0);
+  }
+
+  async function connect(database: string)
+  {
+    const client = new pg.Client({ ...settings, database });
+
+    await client.connect();
+    return client;
+  }
+
+  beforeAll(async () =>
+  {
+    loadEnv();
+    settings = databaseSettings();
+    admin = new pg.Client({
+      ...settings,
+      database: "postgres",
+      user: process.env.E2E_ADMIN_USER || settings.user,
+      password: process.env.E2E_ADMIN_PASSWORD || settings.password,
+    });
+    await admin.connect();
+
+    for(const database of databases)
+    {
+      const exists = await admin.query("SELECT 1 FROM pg_database WHERE datname = $1", [database]);
+
+      if(exists.rowCount) throw new Error(`Refusing to use existing test database ${database}`);
+      runScript("scripts/create-e2e-db.mjs", { ...process.env, E2E_DB_NAME: database });
+      created.push(database);
+    }
+  }, 30000);
+
+  afterAll(async () =>
+  {
+    if(!admin) return;
+    try
+    {
+      for(const database of created)
+      {
+        await admin.query(`DROP DATABASE ${pg.escapeIdentifier(database)}`);
+      }
+    }
+    finally
+    {
+      await admin.end();
+    }
+  }, 30000);
+
+  it("creates the schema on an empty database and runs only once", async () =>
+  {
+    const env = { ...process.env, PGDB: databases[0] };
+
+    runScript("scripts/migrate.mjs", env);
+    runScript("scripts/migrate.mjs", env);
+    const client = await connect(databases[0]);
+    try
+    {
+      const tables = await client.query("SELECT to_regclass('public.plants') AS plants, to_regclass('public.device_errors') AS errors");
+      const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
+
+      expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }]);
+      await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
+      await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP2MCU', 1000000)")).rejects.toThrow();
+      await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-2', 'plant', '/dev/ttyP1MCU', 1000000)")).rejects.toThrow();
+      await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('invalid', 'other', '/dev/test', 1000000)")).rejects.toThrow();
+      await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('invalid', 'plant', '/dev/test', 0)")).rejects.toThrow();
+      const board = await client.query("SELECT enabled, maintenance_disabled FROM boards WHERE name = 'plant-1'");
+      expect(board.rows).toEqual([{ enabled: true, maintenance_disabled: false }]);
+      await client.query("UPDATE boards SET deleted_at = now() WHERE name = 'plant-1'");
+      await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
+      await expect(client.query("UPDATE boards SET deleted_at = NULL WHERE deleted_at IS NOT NULL")).rejects.toThrow();
+      const currentBoard = await client.query("SELECT id FROM boards WHERE deleted_at IS NULL");
+      await client.query("UPDATE boards SET plant_read_interval_seconds = 60 WHERE id = $1", [currentBoard.rows[0].id]);
+      await expect(client.query("UPDATE boards SET plant_read_interval_seconds = -1 WHERE id = $1", [currentBoard.rows[0].id])).rejects.toThrow();
+      await client.query("INSERT INTO board_relay_expanders (board_id, serial_bus, expander_board, relay_count) VALUES ($1, 1, 2, 4)", [currentBoard.rows[0].id]);
+      await expect(client.query("INSERT INTO board_relay_expanders (board_id, serial_bus, expander_board, relay_count) VALUES ($1, 1, 2, 4)", [currentBoard.rows[0].id])).rejects.toThrow();
+      await client.query(`INSERT INTO devices
+        (name, device_type, serial_bus, expander_board, relay, heater_stage_count, stage2_serial_bus, stage2_expander_board, stage2_relay)
+        VALUES ('heater-config', 'heater', 1, 2, 3, 2, 1, 2, 4)`);
+      await expect(client.query("UPDATE devices SET stage2_relay = NULL WHERE name = 'heater-config'")).rejects.toThrow();
+      await expect(client.query("UPDATE devices SET heater_stage_count = NULL WHERE name = 'heater-config'")).rejects.toThrow();
+      await expect(client.query("INSERT INTO devices (name, device_type, serial_bus, expander_board, relay, heater_stage_count) VALUES ('bad-fan', 'fan', 1, 2, 3, 1)")).rejects.toThrow();
+      await client.query("UPDATE devices SET heater_stage_count = 1, stage2_serial_bus = NULL, stage2_expander_board = NULL, stage2_relay = NULL WHERE name = 'heater-config'");
+      await client.query("INSERT INTO devices (name, device_type, board_id, serial_bus, expander_board, port) VALUES ('moisture', 'moisture_sensor', $1, 0, 0, 1)", [currentBoard.rows[0].id]);
+      await client.query("INSERT INTO devices (name, device_type) VALUES ('spare', 'water_level_sensor')");
+      const devices = await client.query("SELECT name, board_id FROM devices WHERE name IN ('moisture', 'spare') ORDER BY name");
+      expect(devices.rows).toEqual([{ name: "moisture", board_id: currentBoard.rows[0].id }, { name: "spare", board_id: null }]);
+      await expect(client.query("INSERT INTO devices (name, device_type) VALUES ('bad', 'unknown')")).rejects.toThrow();
+      await expect(client.query("INSERT INTO devices (name, device_type, board_id) VALUES ('bad', 'fan', -1)")).rejects.toThrow();
+      const zone = await client.query("INSERT INTO zones (name, board_id, zone_number) VALUES ('zone', $1, 1) RETURNING id", [currentBoard.rows[0].id]);
+      await client.query("UPDATE zones SET day_heat_on = 65, day_heat_off = 70, day_cool_on = 80, day_cool_off = 75, climate_interval_ms = 4294967296 WHERE id = $1", [zone.rows[0].id]);
+      await expect(client.query("UPDATE zones SET day_heat_on = 71 WHERE id = $1", [zone.rows[0].id])).rejects.toThrow();
+      await expect(client.query("UPDATE zones SET day_humidity_target = 101 WHERE id = $1", [zone.rows[0].id])).rejects.toThrow();
+      await client.query("INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start) VALUES ($1, 'temperature', 'manual', '07:00', '20:00')", [zone.rows[0].id]);
+      await client.query("UPDATE zone_schedules SET mode = 'automatic' WHERE zone_id = $1 AND schedule_type = 'temperature'", [zone.rows[0].id]);
+      const schedule = await client.query("SELECT mode, manual_day_start::text, manual_night_start::text FROM zone_schedules WHERE zone_id = $1", [zone.rows[0].id]);
+      expect(schedule.rows).toEqual([{ mode: "automatic", manual_day_start: "07:00:00", manual_night_start: "20:00:00" }]);
+      await expect(client.query("INSERT INTO zone_schedules (zone_id, schedule_type, mode) VALUES ($1, 'humidity', 'manual')", [zone.rows[0].id])).rejects.toThrow();
+      await expect(client.query("INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start) VALUES ($1, 'light', 'manual', '24:00', '20:00')", [zone.rows[0].id])).rejects.toThrow();
+      await client.query("INSERT INTO devices (name, device_type, board_id, assigned_zone_id) VALUES ('fan', 'fan', $1, $2)", [currentBoard.rows[0].id, zone.rows[0].id]);
+      await client.query("UPDATE devices SET board_id = NULL WHERE name = 'fan'");
+      const orphan = await client.query("SELECT board_id, assigned_zone_id FROM devices WHERE name = 'fan'");
+      expect(orphan.rows).toEqual([{ board_id: null, assigned_zone_id: zone.rows[0].id }]);
+      const plant = await client.query("INSERT INTO plants (name, device, plant, board_id) VALUES ('plant', 'plant-1', 1, $1) RETURNING id", [currentBoard.rows[0].id]);
+      await client.query("UPDATE devices SET assigned_plant_id = $1 WHERE name = 'moisture'", [plant.rows[0].id]);
+      await expect(client.query("INSERT INTO devices (name, device_type, assigned_plant_id) VALUES ('duplicate sensor', 'moisture_sensor', $1)", [plant.rows[0].id])).rejects.toThrow();
+      await client.query("UPDATE plants SET deleted_at = now() WHERE name = 'plant'");
+      const replacement = await client.query("INSERT INTO plants (name, device, plant, board_id) VALUES ('replacement', 'plant-1', 1, $1) RETURNING id", [currentBoard.rows[0].id]);
+      await client.query("UPDATE devices SET assigned_plant_id = $1 WHERE name = 'moisture'", [replacement.rows[0].id]);
+      await expect(client.query("UPDATE plants SET deleted_at = NULL WHERE name = 'plant'")).rejects.toThrow();
+      const pump = await client.query("INSERT INTO devices (name, device_type) VALUES ('pump', 'water_pump') RETURNING id");
+      await client.query("INSERT INTO plant_water_pumps (plant_id, pump_device_id) VALUES ($1, $3), ($2, $3)", [plant.rows[0].id, replacement.rows[0].id, pump.rows[0].id]);
+      const assignments = await client.query("SELECT COUNT(*)::int AS count FROM plant_water_pumps WHERE pump_device_id = $1", [pump.rows[0].id]);
+      expect(assignments.rows[0].count).toBe(2);
+      await expect(client.query("INSERT INTO plant_water_pumps (plant_id, pump_device_id) VALUES ($1, $2)", [replacement.rows[0].id, pump.rows[0].id])).rejects.toThrow();
+      await client.query("UPDATE plant_water_pumps SET deleted_at = now() WHERE plant_id = $1", [replacement.rows[0].id]);
+      await client.query("INSERT INTO plant_water_pumps (plant_id, pump_device_id) VALUES ($1, $2)", [replacement.rows[0].id, pump.rows[0].id]);
+      const assignmentHistory = await client.query("SELECT COUNT(*)::int AS count FROM plant_water_pumps WHERE plant_id = $1", [replacement.rows[0].id]);
+      expect(assignmentHistory.rows[0].count).toBe(2);
+      const windowBoard = await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('window', 'window', '/dev/ttyWinMCU', 1000000) RETURNING id");
+      await expect(client.query("UPDATE boards SET plant_read_interval_seconds = 60 WHERE id = $1", [windowBoard.rows[0].id])).rejects.toThrow();
+      await client.query("INSERT INTO window_boards (board_id, zone_id, return_to_automatic) VALUES ($1, $2, true)", [windowBoard.rows[0].id, zone.rows[0].id]);
+      await client.query("INSERT INTO window_settings (board_id, position, automatic_open, automatic_close, open_temperature, close_temperature) VALUES ($1, 'front', true, true, 80, 70)", [windowBoard.rows[0].id]);
+      await expect(client.query("UPDATE window_settings SET open_temperature = 65 WHERE board_id = $1 AND position = 'front'", [windowBoard.rows[0].id])).rejects.toThrow();
+      await expect(client.query("INSERT INTO window_settings (board_id, position, automatic_open, automatic_close) VALUES ($1, 'front', true, true)", [windowBoard.rows[0].id])).rejects.toThrow();
+      await client.query("INSERT INTO window_position_readings (board_id, position, state, device_time) VALUES ($1, 'front', 'open', 1700000000)", [windowBoard.rows[0].id]);
+      await expect(client.query("INSERT INTO window_position_readings (board_id, position, state, device_time) VALUES ($1, 'front', 'moving', 1700000000)", [windowBoard.rows[0].id])).rejects.toThrow();
+      await client.query("INSERT INTO equipment_state_readings (board_id, zone_number, equipment, state, stage, device_time) VALUES ($1, 1, 'heater', 'on', 2, 1700000000)", [currentBoard.rows[0].id]);
+      await expect(client.query("INSERT INTO equipment_state_readings (board_id, zone_number, equipment, state, stage, device_time) VALUES ($1, 1, 'fan', 'on', 2, 1700000000)", [currentBoard.rows[0].id])).rejects.toThrow();
+      await expect(client.query("INSERT INTO equipment_state_readings (board_id, zone_number, equipment, state, device_time) VALUES ($1, 1, 'heater', 'on', 1700000000)", [currentBoard.rows[0].id])).rejects.toThrow();
+      await client.query("INSERT INTO water_level_readings (board_id, sensor_number, value, device_time) VALUES ($1, 1, 4.5, 1700000000)", [currentBoard.rows[0].id]);
+      await client.query("INSERT INTO device_information_replies (board_id, reply_type, source_number, fields, raw_line) VALUES ($1, 'dp', 1, '[20, 80]'::jsonb, 'dp;1;20;80')", [currentBoard.rows[0].id]);
+      const user = await client.query("INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled) VALUES ('tester', true, 'C', false) RETURNING id");
+      await client.query("INSERT INTO notification_preferences (user_id, category, enabled) VALUES ($1, 'test', false)", [user.rows[0].id]);
+      await expect(client.query("INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled) VALUES ('bad', true, 'K', false)")).rejects.toThrow();
+      const alarm = await client.query("INSERT INTO alarms (name, measurement, zone_id, low_value, high_value, enabled) VALUES ('temperature', 'temperature', $1, 50, 90, true) RETURNING id", [zone.rows[0].id]);
+      await expect(client.query("INSERT INTO alarms (name, measurement, zone_id, low_value, high_value, enabled) VALUES ('invalid', 'temperature', $1, 90, 50, true)", [zone.rows[0].id])).rejects.toThrow();
+      await client.query("INSERT INTO alerts (kind, message, alarm_id) VALUES ('alarm', 'out of range', $1)", [alarm.rows[0].id]);
+      await expect(client.query("INSERT INTO alerts (kind, message, alarm_id) VALUES ('alarm', 'duplicate', $1)", [alarm.rows[0].id])).rejects.toThrow();
+      await client.query("UPDATE alerts SET closed_at = now(), closing_reason = 'returned' WHERE alarm_id = $1", [alarm.rows[0].id]);
+      await client.query("INSERT INTO alerts (kind, message, alarm_id) VALUES ('alarm', 'new excursion', $1)", [alarm.rows[0].id]);
+    }
+    finally
+    {
+      await client.end();
+    }
+  }, 30000);
+
+  it("seeds current development fixtures safely and refuses repeat runs", async () =>
+  {
+    const env = { ...process.env, PGDB: databases[3], NODE_ENV: "development" };
+    runScript("scripts/migrate.mjs", env);
+    const client = await connect(databases[3]);
+    try
+    {
+      await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('existing', 'plant', 'sim://127.0.0.1:18602', 1000000)");
+      const failed = spawnSync(process.execPath, ["scripts/seed-dev-data.mjs"], { env, encoding: "utf8" });
+      expect(failed.status).not.toBe(0);
+      expect((await client.query("SELECT COUNT(*)::int AS count FROM boards WHERE name LIKE 'seed:%'")).rows[0].count).toBe(0);
+      await client.query("DELETE FROM boards WHERE name = 'existing'");
+      await client.query("ALTER TABLE temperature ADD CONSTRAINT reject_seed CHECK (device <> 'seed:environment')");
+      const lateFailure = spawnSync(process.execPath, ["scripts/seed-dev-data.mjs"], { env, encoding: "utf8" });
+      expect(lateFailure.status).not.toBe(0);
+      expect((await client.query("SELECT COUNT(*)::int AS count FROM boards WHERE name LIKE 'seed:%'")).rows[0].count).toBe(0);
+      expect((await client.query("SELECT COUNT(*)::int AS count FROM app_users")).rows[0].count).toBe(0);
+      await client.query("ALTER TABLE temperature DROP CONSTRAINT reject_seed");
+
+      runScript("scripts/seed-dev-data.mjs", env);
+      const fixture = await client.query(`
+        SELECT (SELECT count(*)::int FROM boards WHERE name LIKE 'seed:%' AND NOT enabled) AS boards,
+               (SELECT count(*)::int FROM devices WHERE name LIKE 'Seed %') AS devices,
+               (SELECT count(*)::int FROM plants WHERE name = 'Seed basil') AS plants,
+               (SELECT count(*)::int FROM zones WHERE name = 'Seed greenhouse') AS zones,
+               (SELECT count(*)::int FROM zone_schedules) AS schedules,
+               (SELECT count(*)::int FROM window_settings) AS windows,
+               (SELECT count(*)::int FROM alarms) AS alarms,
+               (SELECT count(*)::int FROM user_roles) AS users,
+               (SELECT count(*)::int FROM temperature WHERE device = 'seed:environment') AS readings,
+               (SELECT count(*)::int FROM humidity WHERE device = 'seed:environment') AS humidity,
+               (SELECT count(*)::int FROM luminosity WHERE device = 'seed:environment') AS luminosity,
+               (SELECT count(*)::int FROM plant_moisture WHERE device = 'seed:plant') AS moisture
+      `);
+      expect(fixture.rows[0]).toEqual({ boards: 3, devices: 4, plants: 1, zones: 1, schedules: 3, windows: 3, alarms: 1, users: 2, readings: 720, humidity: 720, luminosity: 720, moisture: 720 });
+      const repeat = spawnSync(process.execPath, ["scripts/seed-dev-data.mjs"], { env, encoding: "utf8" });
+      expect(repeat.status).not.toBe(0);
+      expect(repeat.stderr).toContain("already exist");
+      expect((await client.query("SELECT COUNT(*)::int AS count FROM temperature WHERE device = 'seed:environment'")).rows[0].count).toBe(720);
+      const clear = spawnSync(process.execPath, ["scripts/seed-dev-data.mjs", "--clear"], { env, encoding: "utf8" });
+      expect(clear.status).not.toBe(0);
+      expect((await client.query("SELECT COUNT(*)::int AS count FROM boards WHERE name LIKE 'seed:%'")).rows[0].count).toBe(3);
+
+      for(const rejectedEnv of [{ ...env, NODE_ENV: "production" }, { ...env, PGDB: "ezgreen" }])
+      {
+        const rejected = spawnSync(process.execPath, ["scripts/seed-dev-data.mjs"], { env: rejectedEnv, encoding: "utf8" });
+        expect(rejected.status).not.toBe(0);
+        expect(rejected.stderr).toContain("requires NODE_ENV=development");
+      }
+    }
+    finally
+    {
+      await client.end();
+    }
+  }, 30000);
+
+  it("loads board schedules and location-specific sun times from PostgreSQL", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[4] });
+    const pool = new pg.Pool({ ...settings, database: databases[4] });
+    const now = new Date(2026, 4, 10, 2);
+    try
+    {
+      const board = await pool.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('environment', 'environment', '/dev/test', 1000000) RETURNING id");
+      const boardId: string = board.rows[0].id;
+      const zone = await pool.query("INSERT INTO zones (name, board_id, zone_number) VALUES ('active', $1, 1), ('deleted', $1, 2) RETURNING id, zone_number", [boardId]);
+      await pool.query("UPDATE zones SET deleted_at = now() WHERE zone_number = 2");
+      await pool.query(`
+        INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start)
+        VALUES ($1, 'temperature', 'automatic', '09:00', '19:00'),
+               ($1, 'humidity', 'manual', '07:15', '20:45'),
+               ($2, 'light', 'automatic', NULL, NULL)
+      `, [zone.rows.find((row) => row.zone_number === 1).id, zone.rows.find((row) => row.zone_number === 2).id]);
+      await pool.query(`
+        INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
+        VALUES ('2026-05-09', 1, 2, 'UTC', '+00:00', 'normal', $1, $2, '{}'),
+               ('2026-05-10', 1, 2, 'UTC', '+00:00', 'normal', $3, $4, '{}'),
+               ('2026-05-10', 3, 4, 'UTC', '+00:00', 'normal', $5, $6, '{}'),
+               ('2026-05-11', 1, 2, 'UTC', '+00:00', 'normal', $5, $6, '{}')
+      `, [
+        new Date(2026, 4, 9, 5, 15), new Date(2026, 4, 9, 19, 45),
+        new Date(2026, 4, 10, 6, 20), new Date(2026, 4, 10, 20, 40),
+        new Date(2026, 4, 10, 9, 0), new Date(2026, 4, 10, 18, 0),
+      ]);
+      const current = await loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "initialization");
+      expect(current).toEqual({ commands: ["Ht;1;7;15;20;45\n", "Tt;1;6;20;20;40\n"], notices: [] });
+      await pool.query("UPDATE sun_times SET sunrise = NULL WHERE day = '2026-05-10' AND lat = 1 AND lng = 2");
+      const fallback = await loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "initialization");
+      expect(fallback.commands).toEqual(["Ht;1;7;15;20;45\n", "Tt;1;5;15;19;45\n"]);
+      expect(fallback.notices[0].message).toContain("2026-05-09");
+      const daily = await loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "daily");
+      expect(daily.commands).toEqual([]);
+      expect(daily.notices).toHaveLength(1);
+      await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [boardId]);
+      await expect(loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "initialization")).rejects.toThrow("unavailable");
+      expect((await pool.query("SELECT 1 AS ok")).rows[0].ok).toBe(1);
+    }
+    finally
+    {
+      await pool.end();
+    }
+  }, 30000);
+
+  it("loads current board registry changes while retaining disabled boards for diagnostics", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[5] });
+    const pool = new pg.Pool({ ...settings, database: databases[5] });
+    try
+    {
+      expect(await loadBoardRegistry(pool)).toEqual([]);
+      const inserted = await pool.query(`
+        INSERT INTO boards (name, board_type, port_path, baud_rate, enabled, maintenance_disabled)
+        VALUES ('plant', 'plant', '/dev/plant', 1000000, true, false),
+               ('environment', 'environment', '/dev/environment', 1000000, false, false),
+               ('window', 'window', '/dev/window', 1000000, true, true)
+        RETURNING id, name
+      `);
+      const id = (name: string): string => inserted.rows.find((row) => row.name === name).id;
+      expect(await loadBoardRegistry(pool)).toEqual([
+        { id: id("plant"), name: "plant", type: "plant", portPath: "/dev/plant", baudRate: 1000000, enabled: true, maintenanceDisabled: false },
+        { id: id("environment"), name: "environment", type: "environment", portPath: "/dev/environment", baudRate: 1000000, enabled: false, maintenanceDisabled: false },
+        { id: id("window"), name: "window", type: "window", portPath: "/dev/window", baudRate: 1000000, enabled: true, maintenanceDisabled: true },
+      ]);
+      await pool.query("UPDATE boards SET port_path = '/dev/new-plant', baud_rate = 57600 WHERE name = 'plant'");
+      await pool.query("UPDATE boards SET deleted_at = now() WHERE name = 'window'");
+      const changed = await loadBoardRegistry(pool);
+      expect(changed).toHaveLength(2);
+      expect(changed[0]).toMatchObject({ id: id("plant"), portPath: "/dev/new-plant", baudRate: 57600 });
+    }
+    finally
+    {
+      await pool.end();
+    }
+  }, 30000);
+
+  it("plans plant configuration from active board assignments and reports unavailable hardware", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[6] });
+    const pool = new pg.Pool({ ...settings, database: databases[6] });
+    try
+    {
+      const board = await pool.query(`
+        INSERT INTO boards (name, board_type, port_path, baud_rate, plant_read_interval_seconds)
+        VALUES ('plant', 'plant', '/dev/plant', 1000000, 60) RETURNING id
+      `);
+      const boardId: string = board.rows[0].id;
+      await pool.query("INSERT INTO board_relay_expanders (board_id, serial_bus, expander_board, relay_count) VALUES ($1, 1, 2, 4)", [boardId]);
+      const plants = await pool.query(`
+        INSERT INTO plants (name, device, plant, board_id, moisture_low, moisture_high, watering_enabled, pot_size, plant_type)
+        VALUES ('configured', 'plant', 1, $1, 40, 70, true, 3, 4),
+               ('no board sensor', 'plant', 2, $1, 30, 60, false, NULL, NULL),
+               ('deleted', 'plant', 3, $1, 30, 60, false, NULL, NULL)
+        RETURNING id, plant
+      `, [boardId]);
+      const plantId = (number: number): string => plants.rows.find((row) => row.plant === number).id;
+      await pool.query("UPDATE plants SET deleted_at = now() WHERE id = $1", [plantId(3)]);
+      const devices = await pool.query(`
+        INSERT INTO devices (name, device_type, board_id, device_number, serial_bus, expander_board, port, relay,
+                             calibration_low, calibration_high, assigned_plant_id, enabled)
+        VALUES ('moisture', 'moisture_sensor', $1, NULL, 1, 2, 3, NULL, 1, 3, $2, true),
+               ('valve', 'valve', $1, NULL, 1, 2, NULL, 5, NULL, NULL, $2, true),
+               ('pump', 'water_pump', $1, 7, 1, 2, NULL, 6, NULL, NULL, NULL, true),
+               ('water', 'water_level_sensor', $1, 8, 1, 2, 4, NULL, NULL, NULL, NULL, true),
+               ('disabled water', 'water_level_sensor', $1, 9, 1, 2, 5, NULL, NULL, NULL, NULL, false),
+               ('orphan sensor', 'moisture_sensor', NULL, NULL, 1, 2, 6, NULL, 1, 3, $3, true)
+        RETURNING id, name
+      `, [boardId, plantId(1), plantId(2)]);
+      const pumpId: string = devices.rows.find((row) => row.name === "pump").id;
+      await pool.query("INSERT INTO plant_water_pumps (plant_id, pump_device_id) VALUES ($1, $2)", [plantId(1), pumpId]);
+      const plan = await loadPlantConfiguration(pool, boardId);
+      expect(plan.commands).toEqual([
+        "re;1;2;4\n", "pt;60\n", "aW;7;1;2;6\n", "aw;8;1;2;4\n",
+        "ap;1;1;2;3;1;3;40;70\n", "pe;1;1\n", "pv;1;3;4;2;5;7\n",
+      ]);
+      expect(plan.notices).toEqual([{ plant: 2, message: expect.stringContaining("No enabled moisture sensor") }]);
+      await pool.query("UPDATE plants SET moisture_low = 45 WHERE id = $1", [plantId(1)]);
+      expect((await loadPlantConfiguration(pool, boardId)).commands).toContain("ap;1;1;2;3;1;3;45;70\n");
+      await pool.query("UPDATE devices SET enabled = false WHERE id = $1", [pumpId]);
+      const missingPump = await loadPlantConfiguration(pool, boardId);
+      expect(missingPump.commands.some((command) => command.startsWith("aW;") || command.startsWith("pv;"))).toBe(false);
+      expect(missingPump.notices).toContainEqual({ plant: 1, message: expect.stringContaining("unavailable") });
+      await pool.query("UPDATE devices SET enabled = true WHERE id = $1", [pumpId]);
+      await pool.query("UPDATE devices SET calibration_low = NULL WHERE name = 'moisture'");
+      await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("dry calibration");
+      await pool.query("UPDATE devices SET calibration_low = 1 WHERE name = 'moisture'");
+      await pool.query(`
+        INSERT INTO devices (name, device_type, board_id, device_number, serial_bus, expander_board, port)
+        VALUES ('duplicate water', 'water_level_sensor', $1, 8, 1, 2, 9)
+      `, [boardId]);
+      await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("Duplicate water_level_sensor number 8");
+      await pool.query("UPDATE devices SET deleted_at = now() WHERE name = 'duplicate water'");
+      await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [boardId]);
+      await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("unavailable");
+      expect((await pool.query("SELECT 1 AS ok")).rows[0].ok).toBe(1);
+    }
+    finally
+    {
+      await pool.end();
+    }
+  }, 30000);
+
+  it("preserves NUL and other control characters in unparsed lines", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    const line = "bad;\0;\x07;\r";
+    try
+    {
+      await sink.unparsed({
+        device: "test-board", path: "test-port", line, reason: "invalid\0", gapMs: 42, chunkBytes: 16,
+        receivedAt: new Date("2026-01-01T00:00:00Z"),
+      });
+      const result = await pool.query("SELECT line, raw_line, reason, gap_ms, chunk_bytes FROM unparsed_messages WHERE device = 'test-board'");
+      expect(result.rows).toEqual([{
+        line: "bad;\\0;\x07;\r", raw_line: Buffer.from(line, "utf8"), reason: "invalid\\0", gap_ms: 42, chunk_bytes: 16,
+      }]);
+    }
+    finally
+    {
+      await sink.close();
+    }
+  }, 30000);
+
+  it("stores window position and automatic-control replies for their registered board", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    try
+    {
+      await pool.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('window-test', 'window', 'test-window-port', 1000000)");
+      for(const line of ["wc;s;c;123", "wc;1;0;0;1;1;1;124"])
+      {
+        const message = parseMessage(line);
+        await sink.reading({
+          device: "window-test", key: messageKey(message), kind: message.kind,
+          line, message, receivedAt: new Date("2026-01-01T00:00:00Z"),
+        });
+      }
+      const position = await pool.query(`SELECT p.position, p.state, p.device_time
+        FROM window_position_readings p JOIN boards b ON b.id = p.board_id WHERE b.name = 'window-test'`);
+      const automatic = await pool.query(`SELECT a.front_open, a.front_close, a.side_open, a.side_close,
+        a.top_open, a.top_close, a.device_time FROM window_automatic_readings a
+        JOIN boards b ON b.id = a.board_id WHERE b.name = 'window-test'`);
+      expect(position.rows).toEqual([{ position: "side", state: "closed", device_time: "123" }]);
+      expect(automatic.rows).toEqual([{
+        front_open: true, front_close: false, side_open: false, side_close: true,
+        top_open: true, top_close: true, device_time: "124",
+      }]);
+    }
+    finally
+    {
+      await sink.close();
+    }
+  }, 30000);
+
+  it("stores equipment states, water levels, and device information", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    try
+    {
+      await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES
+        ('equipment-test', 'environment', 'test-equipment-port', 1000000),
+        ('water-test', 'plant', 'test-water-port', 1000000)`);
+      for(const [device, line] of [
+        ["equipment-test", "zF;2;on;125"],
+        ["equipment-test", "zT;2;2;on;126"],
+        ["equipment-test", "zT;2;off;127"],
+        ["equipment-test", "zH;2;off;128"],
+        ["equipment-test", "dF;3;1;2;3;2"],
+        ["water-test", "gw;4;725;129"],
+      ])
+      {
+        const message = parseMessage(line);
+        await sink.reading({
+          device, key: messageKey(message), kind: message.kind,
+          line, message, receivedAt: new Date("2026-01-01T00:00:00Z"),
+        });
+      }
+      const equipment = await pool.query(`SELECT e.zone_number, e.equipment, e.state, e.stage, e.device_time
+        FROM equipment_state_readings e JOIN boards b ON b.id = e.board_id
+        WHERE b.name = 'equipment-test' ORDER BY e.device_time`);
+      expect(equipment.rows).toEqual([
+        { zone_number: 2, equipment: "fan", state: "on", stage: null, device_time: "125" },
+        { zone_number: 2, equipment: "heater", state: "on", stage: 2, device_time: "126" },
+        { zone_number: 2, equipment: "heater", state: "off", stage: null, device_time: "127" },
+        { zone_number: 2, equipment: "humidifier", state: "off", stage: null, device_time: "128" },
+      ]);
+      const water = await pool.query(`SELECT w.sensor_number, w.value, w.device_time
+        FROM water_level_readings w JOIN boards b ON b.id = w.board_id WHERE b.name = 'water-test'`);
+      expect(water.rows).toEqual([{ sensor_number: 4, value: 7.25, device_time: "129" }]);
+      const info = await pool.query(`SELECT d.reply_type, d.source_number, d.fields, d.raw_line
+        FROM device_information_replies d JOIN boards b ON b.id = d.board_id WHERE b.name = 'equipment-test'`);
+      expect(info.rows).toEqual([{
+        reply_type: "fan", source_number: 3, fields: [1, 2, 3, 2], raw_line: "dF;3;1;2;3;2",
+      }]);
+      const missing = parseMessage("gw;4;725;130");
+      await expect(sink.reading({
+        device: "missing-board", key: messageKey(missing), kind: missing.kind,
+        line: "gw;4;725;130", message: missing, receivedAt: new Date("2026-01-01T00:00:00Z"),
+      })).rejects.toThrow();
+    }
+    finally
+    {
+      await sink.close();
+    }
+  }, 30000);
+
+  it("deduplicates only successfully stored values and resets after reconnect", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    const record = (line: string) =>
+    {
+      const message = parseMessage(line);
+      return {
+        device: "dedup-test", key: messageKey(message), kind: message.kind,
+        line, message, receivedAt: new Date("2026-01-01T00:00:00Z"),
+      };
+    };
+    try
+    {
+      await expect(sink.reading(record("gw;1;700;1"))).rejects.toThrow();
+      await pool.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('dedup-test', 'plant', 'test-dedup-port', 1000000)");
+      const concurrent = await Promise.all([
+        sink.reading(record("gw;1;700;2")),
+        sink.reading(record("gw;1;700;3")),
+      ]);
+      expect(concurrent).toEqual([true, false]);
+      expect(await sink.reading(record("gw;1;800;4"))).toBe(true);
+      await sink.connection({ device: "dedup-test", path: "test-dedup-port", event: "disconnected", at: new Date() });
+      await sink.connection({ device: "dedup-test", path: "test-dedup-port", event: "connected", at: new Date() });
+      expect(await sink.reading(record("gw;1;800;5"))).toBe(true);
+      expect(await sink.reading(record("gw;2;800;6"))).toBe(true);
+      await sink.reading(record("P007;1"));
+      await sink.reading(record("P007;1"));
+      await sink.reading(record("dF;3;1;2;3;2"));
+      await sink.reading(record("dF;3;1;2;3;2"));
+      const restarted = new PgSink(new pg.Pool({ ...settings, database: databases[0] }));
+      try
+      {
+        expect(await restarted.reading(record("gw;1;800;7"))).toBe(true);
+      }
+      finally
+      {
+        await restarted.close();
+      }
+      const water = await pool.query(`SELECT w.sensor_number, w.value, w.device_time FROM water_level_readings w
+        JOIN boards b ON b.id = w.board_id WHERE b.name = 'dedup-test' ORDER BY w.device_time`);
+      expect(water.rows).toEqual([
+        { sensor_number: 1, value: 7, device_time: "2" }, { sensor_number: 1, value: 8, device_time: "4" },
+        { sensor_number: 1, value: 8, device_time: "5" }, { sensor_number: 2, value: 8, device_time: "6" },
+        { sensor_number: 1, value: 8, device_time: "7" },
+      ]);
+      const errors = await pool.query("SELECT COUNT(*)::int AS count FROM device_errors WHERE device = 'dedup-test'");
+      expect(errors.rows).toEqual([{ count: 2 }]);
+      const info = await pool.query(`SELECT COUNT(*)::int AS count FROM device_information_replies d
+        JOIN boards b ON b.id = d.board_id WHERE b.name = 'dedup-test'`);
+      expect(info.rows).toEqual([{ count: 2 }]);
+    }
+    finally
+    {
+      await sink.close();
+    }
+  }, 30000);
+
+  it("upgrades an older schema without deleting legacy tables or error rows", async () =>
+  {
+    const client = await connect(databases[1]);
+    try
+    {
+      await client.query(`CREATE TABLE device_errors (
+        id BIGSERIAL PRIMARY KEY, device TEXT NOT NULL, scope TEXT NOT NULL,
+        code TEXT NOT NULL, description TEXT NOT NULL, plant INTEGER, pump INTEGER,
+        received_at TIMESTAMPTZ NOT NULL DEFAULT now(), cleared_at TIMESTAMPTZ
+      )`);
+      await client.query("INSERT INTO device_errors (device, scope, code, description) VALUES ('test', 'plant', 'P001', 'preserve')");
+      await client.query("CREATE TABLE readings (value INTEGER NOT NULL); INSERT INTO readings VALUES (42)");
+      await client.query("CREATE TABLE sensors (value INTEGER NOT NULL); INSERT INTO sensors VALUES (43)");
+      await client.query(`CREATE TABLE unparsed_messages (
+        id BIGSERIAL PRIMARY KEY, device TEXT NOT NULL, path TEXT NOT NULL, line TEXT NOT NULL,
+        reason TEXT NOT NULL, gap_ms INTEGER NOT NULL, chunk_bytes INTEGER NOT NULL,
+        received_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`);
+      await client.query("INSERT INTO unparsed_messages (device, path, line, reason, gap_ms, chunk_bytes) VALUES ('old-board', 'port', $1, 'invalid', 2, 4)", ["old;\x07"]);
+      await client.query(`CREATE TABLE plant_sensors (
+        id BIGSERIAL PRIMARY KEY, device TEXT NOT NULL, serial_bus INTEGER NOT NULL,
+        board INTEGER NOT NULL, port INTEGER NOT NULL, calibration_dry REAL,
+        calibration_wet REAL, enabled BOOLEAN NOT NULL DEFAULT true,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (device, serial_bus, board, port)
+      )`);
+      await client.query("INSERT INTO plant_sensors (device, serial_bus, board, port) VALUES ('old-board', 1, 1, 1)");
+    }
+    finally
+    {
+      await client.end();
+    }
+
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[1] });
+    const upgraded = await connect(databases[1]);
+    try
+    {
+      const errors = await upgraded.query("SELECT description, target_type, target, detail FROM device_errors");
+      const readings = await upgraded.query("SELECT value FROM readings");
+      const sensors = await upgraded.query("SELECT value FROM sensors");
+      const oldSensors = await upgraded.query("SELECT device FROM plant_sensors");
+      const newDevices = await upgraded.query("SELECT id FROM devices");
+      const oldLine = await upgraded.query("SELECT raw_line FROM unparsed_messages");
+
+      expect(errors.rows).toEqual([{ description: "preserve", target_type: null, target: null, detail: null }]);
+      expect(readings.rows).toEqual([{ value: 42 }]);
+      expect(sensors.rows).toEqual([{ value: 43 }]);
+      expect(oldSensors.rows).toEqual([{ device: "old-board" }]);
+      expect(newDevices.rows).toEqual([]);
+      expect(oldLine.rows).toEqual([{ raw_line: Buffer.from("old;\x07", "utf8") }]);
+    }
+    finally
+    {
+      await upgraded.end();
+    }
+  }, 30000);
+
+  it("rolls back all schema changes when an existing row violates a constraint", async () =>
+  {
+    const client = await connect(databases[2]);
+    try
+    {
+      await client.query(`CREATE TABLE device_errors (
+        id BIGSERIAL PRIMARY KEY, device TEXT NOT NULL, scope TEXT NOT NULL,
+        code TEXT NOT NULL, description TEXT NOT NULL, plant INTEGER, pump INTEGER,
+        received_at TIMESTAMPTZ NOT NULL DEFAULT now(), cleared_at TIMESTAMPTZ
+      )`);
+      await client.query("INSERT INTO device_errors (device, scope, code, description) VALUES ('test', 'invalid', 'P001', 'preserve')");
+    }
+    finally
+    {
+      await client.end();
+    }
+
+    const result = spawnSync(process.execPath, ["scripts/migrate.mjs"], {
+      env: { ...process.env, PGDB: databases[2] },
+      encoding: "utf8",
+    });
+
+    expect(result.status).not.toBe(0);
+    const unchanged = await connect(databases[2]);
+    try
+    {
+      const tables = await unchanged.query("SELECT to_regclass('public.plants') AS plants, to_regclass('public.schema_migrations') AS migrations");
+      const rows = await unchanged.query("SELECT description FROM device_errors");
+
+      expect(tables.rows[0]).toEqual({ plants: null, migrations: null });
+      expect(rows.rows).toEqual([{ description: "preserve" }]);
+    }
+    finally
+    {
+      await unchanged.end();
+    }
+  }, 30000);
+
+  it("resets only a separate E2E database to the same fixed fixtures", async () =>
+  {
+    const env = { ...process.env, E2E_DB_NAME: databases[0] };
+    const snapshot = async () =>
+    {
+      const client = await connect(databases[0]);
+      try
+      {
+        const result = await client.query(`SELECT
+          (SELECT json_agg(row_to_json(b) ORDER BY b.name)
+             FROM (SELECT name, board_type, port_path FROM boards) b) AS boards,
+          (SELECT json_agg(row_to_json(p) ORDER BY p.name)
+             FROM (SELECT name, device, plant, moisture_low, moisture_high FROM plants) p) AS plants,
+          (SELECT json_agg(row_to_json(u) ORDER BY u.display_name)
+             FROM (SELECT display_name, temperature_unit, notifications_enabled FROM app_users) u) AS users`);
+        return result.rows[0];
+      }
+      finally
+      {
+        await client.end();
+      }
+    };
+
+    runScript("scripts/reset-e2e-db.mjs", env);
+    const first = await snapshot();
+    expect(first.boards).toHaveLength(3);
+    expect(first.plants).toHaveLength(1);
+    expect(first.users).toHaveLength(2);
+    const client = await connect(databases[0]);
+    try
+    {
+      await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('temporary', 'plant', 'sim://temporary', 1000000)");
+    }
+    finally
+    {
+      await client.end();
+    }
+    runScript("scripts/reset-e2e-db.mjs", env);
+    expect(await snapshot()).toEqual(first);
+
+    const refused = spawnSync(process.execPath, ["scripts/reset-e2e-db.mjs"], {
+      env: { ...process.env, PGDB: databases[0], E2E_DB_NAME: databases[0] },
+      encoding: "utf8",
+    });
+    expect(refused.status).not.toBe(0);
+    expect(await snapshot()).toEqual(first);
+
+    const invalid = spawnSync(process.execPath, ["scripts/reset-e2e-db.mjs"], {
+      env: { ...process.env, E2E_DB_NAME: "not_a_test_database" },
+      encoding: "utf8",
+    });
+    expect(invalid.status).not.toBe(0);
+
+    const rollbackClient = await connect(databases[0]);
+    try
+    {
+      await expect(resetE2eDatabase(rollbackClient, databases[0], settings.database,
+        "INSERT INTO nonexistent_seed_table VALUES (1)")).rejects.toThrow();
+    }
+    finally
+    {
+      await rollbackClient.end();
+    }
+    expect(await snapshot()).toEqual(first);
+  }, 30000);
+
+  it("uses the seeded simulator identities to store readings and an injected P007", async () =>
+  {
+    runScript("scripts/reset-e2e-db.mjs", { ...process.env, E2E_DB_NAME: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    const simulator = new Simulator([{ name: "e2e:plant", type: "plant", port: 0 }], 0, 25);
+    let collector: Collector | undefined;
+    const failures: unknown[] = [];
+    const notifications: ParserNotification[] = [];
+    const processor = new EventProcessor(sink, { send: (event) => notifications.push(event) });
+    try
+    {
+      const seeded = await pool.query("SELECT name, board_type, port_path FROM boards ORDER BY name");
+      const expected = E2E_BOARDS.map((item) => ({
+        name: item.name, board_type: item.type, port_path: `sim://127.0.0.1:${item.port}`,
+      })).sort((a, b) => a.name.localeCompare(b.name));
+      expect(seeded.rows).toEqual(expected);
+
+      await simulator.start();
+      collector = new Collector({
+        simulatorEnabled: true,
+        configs: [{ name: "e2e:plant", boardType: "plant", port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      });
+      collector.on("reading", (record) => {
+        void processor.reading(record).catch((error: unknown) => failures.push(error));
+      });
+      collector.on("connection", (record) => { void processor.connection(record).catch((error: unknown) => failures.push(error)); });
+      collector.on("status", (event) => processor.boardStatus(event));
+      collector.on("deviceError", ({ error }) => failures.push(error));
+      await collector.start();
+      await collector.send("e2e:plant", formatCommand("plant.addPlant", 1, 1, 1, 1, 1.2, 3.1, 40, 70).slice(0, -1));
+      await collector.send("e2e:plant", formatCommand("plant.done").slice(0, -1));
+      await vi.waitFor(async () => {
+        const readings = await pool.query("SELECT plant, value FROM plant_moisture WHERE device = 'e2e:plant'");
+        expect(readings.rows).toEqual([{ plant: 1, value: 2.25 }]);
+      });
+      const response = await fetch(`http://127.0.0.1:${simulator.port}/boards/e2e%3Aplant/action`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "send", line: "P007;1" }),
+      });
+      expect(response.status).toBe(200);
+      await vi.waitFor(async () => {
+        const errors = await pool.query("SELECT code, plant FROM device_errors WHERE device = 'e2e:plant'");
+        expect(errors.rows).toEqual([{ code: "P007", plant: 1 }]);
+      });
+      await vi.waitFor(() => {
+        expect(notifications.some((event) => event.type === "change" && event.board === "e2e:plant" && event.kind === "plantMoisture")).toBe(true);
+        expect(notifications.some((event) => event.type === "alert" && event.source === "board" && event.board === "e2e:plant")).toBe(true);
+      });
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      try
+      {
+        const missing = parseMessage("gw;1;725;130");
+        await processor.reading({
+          device: "not-registered", key: messageKey(missing), kind: missing.kind,
+          line: "gw;1;725;130", message: missing, receivedAt: new Date("2026-01-01T00:00:00Z"),
+        });
+        expect(notifications.some((event) => event.type === "alert" && event.source === "database" && event.board === "not-registered")).toBe(true);
+        expect(notifications.some((event) => event.type === "change" && event.board === "not-registered")).toBe(false);
+        expect(notifications.some((event) => event.type === "status" && event.component === "database" && event.state === "disconnected")).toBe(false);
+      }
+      finally
+      {
+        log.mockRestore();
+      }
+      expect(failures).toEqual([]);
+    }
+    finally
+    {
+      if(collector) await collector.stop();
+      await simulator.stop();
+      await sink.close();
+    }
+  }, 30000);
+
+  it("keeps another simulated board reading during a disconnect and reconnect", async () =>
+  {
+    runScript("scripts/reset-e2e-db.mjs", { ...process.env, E2E_DB_NAME: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    const simulator = new Simulator([
+      { name: "e2e:plant", type: "plant", port: 0 },
+      { name: "e2e:environment", type: "environment", port: 0 },
+    ], 0, 25);
+    let collector: Collector | undefined;
+    const failures: unknown[] = [];
+    const processor = new EventProcessor(sink, { send: () => {} });
+    try
+    {
+      await simulator.start();
+      collector = new Collector({
+        simulatorEnabled: true,
+        discoveryIntervalMs: 5000,
+        configs: simulator.boards.map((board) => ({
+          name: board.config.name, boardType: board.config.type,
+          port: `sim://127.0.0.1:${board.port}`, baudRate: 1000000,
+        })),
+      });
+      collector.on("reading", (record) => { void processor.reading(record).catch((error: unknown) => failures.push(error)); });
+      collector.on("connection", (record) => { void processor.connection(record).catch((error: unknown) => failures.push(error)); });
+      await collector.start();
+      await collector.send("e2e:plant", "ap;1;1;1;1;1.2;3.1;40;70");
+      await collector.send("e2e:plant", "dn");
+      await collector.send("e2e:environment", "az;1");
+      await collector.send("e2e:environment", "dn");
+      await vi.waitFor(async () => {
+        expect((await pool.query("SELECT COUNT(*)::int AS count FROM plant_moisture WHERE device = 'e2e:plant'")).rows[0].count).toBe(1);
+        expect((await pool.query("SELECT COUNT(*)::int AS count FROM temperature WHERE device = 'e2e:environment' AND value = 72")).rows[0].count).toBe(1);
+      });
+
+      simulator.boards[0].setSilent(true);
+      simulator.boards[0].disconnect();
+      await vi.waitFor(async () => {
+        const events = await pool.query("SELECT event FROM connection_events WHERE device = 'e2e:plant' ORDER BY id");
+        expect(events.rows.map((row) => row.event)).toEqual(["connected", "disconnected"]);
+      });
+      simulator.boards[1].send("gZ;1;7600;1770000000");
+      await vi.waitFor(async () => {
+        expect((await pool.query("SELECT COUNT(*)::int AS count FROM temperature WHERE device = 'e2e:environment' AND value = 76")).rows[0].count).toBe(1);
+      });
+
+      await collector.sync();
+      await vi.waitFor(async () => {
+        const events = await pool.query("SELECT event FROM connection_events WHERE device = 'e2e:plant' ORDER BY id");
+        expect(events.rows.map((row) => row.event)).toEqual(["connected", "disconnected", "connected"]);
+      });
+      simulator.boards[0].setSilent(false);
+      await collector.send("e2e:plant", "ap;1;1;1;1;1.2;3.1;40;70");
+      await collector.send("e2e:plant", "dn");
+      await vi.waitFor(async () => {
+        expect((await pool.query("SELECT COUNT(*)::int AS count FROM plant_moisture WHERE device = 'e2e:plant'")).rows[0].count).toBe(2);
+      });
+      expect(failures).toEqual([]);
+    }
+    finally
+    {
+      if(collector) await collector.stop();
+      await simulator.stop();
+      await sink.close();
+    }
+  }, 30000);
+
+  it("keeps storing simulated readings when the Controller/API is unavailable", async () =>
+  {
+    runScript("scripts/reset-e2e-db.mjs", { ...process.env, E2E_DB_NAME: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    const simulator = new Simulator([{ name: "e2e:plant", type: "plant", port: 0 }], 0, 25);
+    const unavailable = createServer((socket) => socket.destroy());
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failures: unknown[] = [];
+    let collector: Collector | undefined;
+    try
+    {
+      await new Promise<void>((resolve, reject) => {
+        unavailable.once("error", reject);
+        unavailable.listen(0, "127.0.0.1", resolve);
+      });
+      const address = unavailable.address();
+      if(!address || typeof address === "string") throw new Error("Missing test listener address");
+      const processor = new EventProcessor(sink, new NotificationClient(`http://127.0.0.1:${address.port}/events`, 250));
+      await simulator.start();
+      collector = new Collector({
+        simulatorEnabled: true,
+        configs: [{ name: "e2e:plant", boardType: "plant", port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      });
+      collector.on("reading", (record) => { void processor.reading(record).catch((error: unknown) => failures.push(error)); });
+      await collector.start();
+      await collector.send("e2e:plant", "ap;1;1;1;1;1.2;3.1;40;70");
+      await collector.send("e2e:plant", "dn");
+      await vi.waitFor(async () => {
+        expect((await pool.query("SELECT COUNT(*)::int AS count FROM plant_moisture WHERE device = 'e2e:plant' AND value = 2.25")).rows[0].count).toBe(1);
+        expect(log).toHaveBeenCalledWith("[controller] notification dropped:", expect.any(String));
+      });
+      simulator.boards[0].send("pm;1;250;1;1770000000");
+      await vi.waitFor(async () => {
+        expect((await pool.query("SELECT COUNT(*)::int AS count FROM plant_moisture WHERE device = 'e2e:plant' AND value = 2.5")).rows[0].count).toBe(1);
+      });
+      expect(failures).toEqual([]);
+    }
+    finally
+    {
+      if(collector) await collector.stop();
+      await simulator.stop();
+      await sink.close();
+      if(unavailable.listening) await new Promise<void>((resolve, reject) => unavailable.close((error) => error ? reject(error) : resolve()));
+      log.mockRestore();
+    }
+  }, 30000);
+});

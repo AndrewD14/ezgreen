@@ -1,13 +1,14 @@
 import { EventEmitter } from "node:events";
 import { realpathSync } from "node:fs";
 import { deviceConfigs } from "./serial/devices.config.js";
-import { messageKey, parseMessage, type ParsedMessage } from "./serial/serialProtocol.js";
+import { messageKey, parseMessage } from "./serial/serialProtocol.js";
 import {
   listPorts,
   SerialDevice,
   type PortInfo,
   type SerialDeviceConfig,
   type SerialDeviceStatus,
+  type BoardType,
 } from "./serial/serialUsb.js";
 import type { ConnectionEventKind, ConnectionRecord, ReadingRecord, UnparsedRecord } from "./sinks/sink.js";
 
@@ -40,6 +41,7 @@ export interface CollectorEvents
 export interface CollectorOptions
 {
   configs?: SerialDeviceConfig[];
+  simulatorEnabled?: boolean;
   /** How often to re-scan ports and (re)open configured devices. */
   discoveryIntervalMs?: number;
 }
@@ -54,14 +56,12 @@ export interface DeviceSnapshot
   readings: ReadingRecord[];
 }
 
-/**
- * Owns the serial ports. Emits a "reading" only when a message's value differs from the
- * last one seen for that device + key; the Arduino timestamp field is ignored for that check.
- */
+/** Owns serial ports and emits every parsed reading. */
 export class Collector extends EventEmitter<CollectorEvents>
 {
   private readonly configs: SerialDeviceConfig[];
   private readonly discoveryIntervalMs: number;
+  private readonly simulatorEnabled: boolean;
   private readonly devices = new Map<string, SerialDevice>();
   private readonly latestByDevice = new Map<string, Map<string, ReadingRecord>>();
   private readonly everConnected = new Set<string>();
@@ -76,6 +76,7 @@ export class Collector extends EventEmitter<CollectorEvents>
 
     this.configs = options.configs ?? deviceConfigs;
     this.discoveryIntervalMs = options.discoveryIntervalMs ?? 5000;
+    this.simulatorEnabled = options.simulatorEnabled ?? false;
     this.setMaxListeners(0);
   }
 
@@ -160,13 +161,30 @@ export class Collector extends EventEmitter<CollectorEvents>
   {
     if(!this.running) return;
 
-    const ports = await listPorts();
+    let ports: PortInfo[] | null = [];
+
+    if(this.configs.some((config) => !config.port.startsWith("sim://")))
+    {
+      try
+      {
+        ports = await listPorts();
+      }
+      catch(error)
+      {
+        ports = null;
+        this.emit("deviceError", {
+          device: "serial-discovery", path: "",
+          error: error instanceof Error ? error : new Error(String(error)),
+        });
+      }
+    }
 
     for(const config of this.configs)
     {
       if(!this.running) return;
 
       const existing = this.devices.get(config.name);
+      if(!config.port.startsWith("sim://") && !ports) continue;
       const resolvedPath = resolvePath(config, ports);
 
       if(!resolvedPath)
@@ -202,12 +220,12 @@ export class Collector extends EventEmitter<CollectorEvents>
 
   private async openDevice(config: SerialDeviceConfig): Promise<void>
   {
-    const device = new SerialDevice(config);
+    const device = new SerialDevice(config, this.simulatorEnabled);
 
     this.devices.set(config.name, device);
 
     device.on("data", (line) => {
-      this.handleLine(config.name, device, line);
+      this.handleLine(config.name, device, line, config.boardType);
     });
 
     device.on("status", (status) => {
@@ -229,10 +247,10 @@ export class Collector extends EventEmitter<CollectorEvents>
     await this.tryOpen(device);
   }
 
-  private handleLine(name: string, device: SerialDevice, line: string): void
+  private handleLine(name: string, device: SerialDevice, line: string, boardType?: BoardType): void
   {
     const receivedAt = new Date();
-    const message = parseMessage(line);
+    const message = parseMessage(line, boardType);
 
     if(message.kind === "unknown")
     {
@@ -254,14 +272,11 @@ export class Collector extends EventEmitter<CollectorEvents>
     const key = messageKey(message);
     const record: ReadingRecord = { device: name, key, kind: message.kind, line, message, receivedAt };
 
-    if(!this.store(record)) return;
-
+    this.store(record);
     this.emit("reading", record);
   }
 
-  // Only sensor/actuator messages (those carrying a timestamp) are deduplicated;
-  // ready/error/deviceInfo always pass through.
-  private store(record: ReadingRecord): boolean
+  private store(record: ReadingRecord): void
   {
     let byKey = this.latestByDevice.get(record.device);
 
@@ -271,13 +286,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       this.latestByDevice.set(record.device, byKey);
     }
 
-    const previous = byKey.get(record.key);
-
     byKey.set(record.key, record);
-
-    if(!("timestamp" in record.message) || !previous) return true;
-
-    return valueSignature(previous.message) !== valueSignature(record.message);
   }
 
   // Only log real transitions: "connecting" and repeated "disconnected"/"error" are noise.
@@ -322,16 +331,10 @@ export class Collector extends EventEmitter<CollectorEvents>
   }
 }
 
-/** Everything in the message except the Arduino's timestamp, for change detection. */
-function valueSignature(message: ParsedMessage): string
+function resolvePath(config: SerialDeviceConfig, ports: PortInfo[] | null): string | null
 {
-  const { timestamp: _timestamp, ...rest } = message as ParsedMessage & { timestamp?: number };
-
-  return JSON.stringify(rest);
-}
-
-function resolvePath(config: SerialDeviceConfig, ports: PortInfo[]): string | null
-{
+  if(config.port.startsWith("sim://")) return config.port;
+  if(!ports) return null;
   if(config.serialNumber)
   {
     const bySerial = ports.find((p) => p.serialNumber === config.serialNumber);

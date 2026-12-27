@@ -1,0 +1,75 @@
+import { once } from "node:events";
+import { createServer, type Socket } from "node:net";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SerialPort } from "serialport";
+import { Collector } from "../../src/collector.js";
+import { SerialDevice } from "../../src/serial/serialUsb.js";
+import { simulatorEnabledFromEnv } from "../../src/serial/simulatorTransport.js";
+
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+describe("simulator transport", () =>
+{
+  it("uses a loopback TCP connection for reading and ordered commands", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    vi.spyOn(SerialPort, "list").mockRejectedValue(new Error("discovery unavailable"));
+    const collector = new Collector({
+      simulatorEnabled: true,
+      configs: [
+        { name: "simulated", boardType: "plant", port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 },
+        { name: "serial", port: "unused-test-port", baudRate: 1000000 },
+      ],
+    });
+    const reading = vi.fn();
+    const discoveryError = vi.fn();
+    collector.on("reading", reading);
+    collector.on("deviceError", discoveryError);
+    const connected = once(server, "connection");
+    let peer: Socket | undefined;
+    try
+    {
+      await collector.start();
+      expect(discoveryError).toHaveBeenCalledWith(expect.objectContaining({ device: "serial-discovery" }));
+      [peer] = await connected;
+      peer!.write("gw;1;");
+      peer!.write("725;42\n");
+      await vi.waitFor(() => expect(reading).toHaveBeenCalledOnce());
+      expect(reading.mock.calls[0][0].message).toMatchObject({ kind: "waterLevel", value: 7.25, timestamp: 42 });
+      const received = once(peer!, "data");
+      await collector.send("simulated", "sp;1");
+      const [data] = await received;
+      expect(data.toString()).toBe("sp;1\n");
+    }
+    finally
+    {
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("requires explicit development or test configuration", () =>
+  {
+    expect(simulatorEnabledFromEnv({})).toBe(false);
+    expect(simulatorEnabledFromEnv({ SIMULATOR_ENABLED: "1", NODE_ENV: "test" })).toBe(true);
+    expect(() => simulatorEnabledFromEnv({ SIMULATOR_ENABLED: "1", NODE_ENV: "production" })).toThrow();
+    expect(() => simulatorEnabledFromEnv({ SIMULATOR_ENABLED: "1" })).toThrow();
+    expect(() => simulatorEnabledFromEnv({ SIMULATOR_ENABLED: "yes", NODE_ENV: "test" })).toThrow();
+  });
+
+  it("rejects disabled, production, and non-loopback transports before connecting", async () =>
+  {
+    const board = (port: string, enabled: boolean) => new SerialDevice({ name: "test", port, baudRate: 1000000 }, enabled);
+    await expect(board("sim://127.0.0.1:1234", false).open()).rejects.toThrow("disabled");
+    await expect(board("sim://192.0.2.1:1234", true).open()).rejects.toThrow("loopback");
+    await expect(board("sim://127.0.0.1:0", true).open()).rejects.toThrow("valid port");
+    vi.stubEnv("NODE_ENV", "production");
+    await expect(board("sim://127.0.0.1:1234", true).open()).rejects.toThrow("disabled");
+  });
+});

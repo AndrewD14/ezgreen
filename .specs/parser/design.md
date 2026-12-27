@@ -22,6 +22,11 @@ commands. It runs independently of the website and Controller/API.
 - A failure involving one board or the database must not stop other boards'
   serial loops.
 
+An example systemd unit runs the parser under a dedicated account with a
+separate environment file. Its Linux installation and udev rules still need
+verification on the target server, and the service must not be enabled for
+hardware until registry synchronization and initialization are complete.
+
 ## Main components
 
 1. **Board registry synchronizer** loads enabled board definitions and notices
@@ -33,7 +38,9 @@ commands. It runs independently of the website and Controller/API.
    maintenance-disabled or removed from the registry.
 3. **Per-board command sequencer** serializes initialization and requested
    writes for that board. Different boards progress independently. No automatic
-   retry is allowed unless the command is explicitly safe to repeat.
+   retry is allowed unless the command is explicitly safe to repeat. A queued
+   write is rejected rather than sent if its original serial port has closed or
+   been replaced before the write begins.
 4. **Protocol decoder and data writer** turns complete newline-terminated
    messages into typed records, handles documented error parameters and
    scaled values, persists supported message types, and stores malformed input
@@ -48,6 +55,16 @@ commands. It runs independently of the website and Controller/API.
 7. **Daily scheduler** sends the daily clock correction and current automatic
    schedule times near 02:00 local time. It does not replace manually selected
    schedule times.
+
+The schedule planner produces protocol commands without sending them. On
+initialization it selects each manual schedule's stored times or today's
+sunrise/sunset for automatic schedules; if today's sun times are unavailable,
+it selects the most recent usable earlier day and reports the fallback. Daily
+updates skip manual schedules and report missing current-day sun times instead
+of falling back. Its PostgreSQL loader reads an enabled environmental board's
+active zone schedules and sun times for the configured location in a
+repeatable-read snapshot. The caller must report notices and deliver commands
+only to appropriately initialized boards; delivery is not implemented yet.
 
 ## Data and command flows
 
@@ -67,6 +84,36 @@ Measurement and equipment-state deduplication compares the typed value for
 the same board and source, not the board timestamp. The first value after a
 parser start or board reconnect is always recorded. Board errors, device
 information, and malformed lines are not deduplicated.
+Database events are ordered per board. A value enters the deduplication
+cache only after its write succeeds, so a failed write cannot suppress a
+later identical reading. An unchanged value does not trigger a change
+notification.
+Device-information fields are stored in documented order with numeric values
+decoded, including scaled fields. The `dl` reply requires a board type to
+distinguish plant water-level information from environmental light-sensor
+information. The unresolved `dZ` field list is retained as raw fields.
+The shared `ezgreen-parser/protocol` export provides the command formatter
+and reply parser without starting the parser or opening a serial port.
+Command names include the board type, and formatting validates field types,
+documented ranges, and the calendar date before appending the newline.
+`sim://` transports connect only to loopback TCP addresses and require
+`SIMULATOR_ENABLED=1` plus `NODE_ENV=development` or `test`; production
+and unspecified environments refuse simulator connections.
+The simulator control API listens on loopback. `GET /boards` lists simulated
+boards and their ports; `POST /boards/{name}/action` accepts `send` with
+`line`, `disconnect`, or `silent` / `skipCfgok` with a boolean `enabled`.
+Its default boards match the E2E seed. Unsupported commands explicitly return
+`U101` and are logged; the command reference does not define acknowledgements
+for clock and configuration commands, so the simulator does not invent them.
+On reconnect, simulated configuration is cleared; window position is retained
+as physical state rather than treating reconnection as a window movement.
+`GET /boards/{name}/commands` returns the last 1,024 received commands with
+their connection numbers and the count dropped from history, allowing tests to
+verify initialization order and reconnects.
+The simulator retains plant settings, pump and environmental equipment wiring,
+and I2C sensor addresses for their documented device-information replies.
+DHT22 information remains unsupported because the reference does not specify
+its unused I2C fields. Unsupported information types return `U101`.
 
 ### Board initialization
 
@@ -85,11 +132,35 @@ Every successful serial open starts a fresh initialization generation:
 
 A disconnect invalidates outstanding initialization work. A reconnect always
 starts from the current database configuration rather than resuming a partial
-send. Other boards continue reading while one board initializes.
+send. The user confirmed that a board's configuration is empty after its USB
+connection is reopened. Other boards continue reading while one board initializes.
+
+The plant configuration loader reads a repeatable-read snapshot and plans
+relay expanders, reading intervals, enabled water sensors and pumps, and
+active plant/sensor/valve assignments. Plants without an enabled sensor on
+the board and unavailable watering hardware are omitted with notices; the
+board skips hardware that was not configured. Invalid required values and
+duplicate water-sensor or pump numbers fail the plan instead of being silently
+ignored. The loader does not send commands or signal initialization success.
 
 The `dn`/`cfgok` handshake for window boards is not established by the command
 reference and remains an open decision; no distinct completion behavior is
 assumed here.
+
+### Controller notifications
+
+The parser posts JSON to the loopback `CONTROLLER_NOTIFICATION_URL`, default
+`http://127.0.0.1:8781/internal/parser/events`. A `change` includes `board`,
+`kind`, `key`, `item`, and ISO-8601 `at`; it is sent only after a successful
+write. Board-reported errors are `alert` events with `source: "board"` and the
+parsed error in `detail`. A failed write sends an `alert` with
+`source: "database"` instead of a change; serial failures use `source: "serial"`.
+Alerts also include `board`, `kind`, `key`, `message`, and `at`.
+`status` events identify either `component: "board"` with board state, path,
+and `wasConnected`, or `component: "database"` with connected/disconnected
+state. Notifications are fire-and-forget with a one-second timeout, logged and
+dropped on failure, and are not retried. Database connectivity is probed every
+10 seconds without stopping serial collection.
 
 ### Controller/API commands
 
@@ -103,6 +174,59 @@ storage and notification handling.
 ## Persistence and availability
 
 PostgreSQL is the source for board registry and current board configuration.
+Ordered SQL migrations run in a single transaction under an advisory lock, with
+applied versions recorded in `schema_migrations`. The initial migration creates
+the current schema and upgrades older error-table columns without dropping
+legacy tables or data.
+The E2E reset verifies an explicitly separate `_e2e` database, then recreates
+its public schema, applies migrations, and seeds fixed simulator fixtures in
+one transaction. It never resets the database named by `PGDB`.
+The development seed is separate: it inserts current-schema demonstration
+fixtures and hourly history in one transaction, requires `NODE_ENV=development`
+and an `_dev` or `_e2e` database name, refuses existing seed board names, and
+never deletes existing data. Its simulator boards start disabled.
+The `boards` registry stores a stable row ID, name, board type, configured
+port path, baud rate, enabled and maintenance-disabled flags, timestamps, and
+soft-deletion time. Names and port paths are unique among non-deleted boards;
+restoring a board with a conflicting active name or path must fail. Production
+port paths must be udev symlinks; simulator paths require the simulator switch.
+The registry loader returns disabled boards for diagnostics, excludes
+soft-deleted boards, and propagates database errors. Collector reconciliation
+with the loaded registry is not implemented yet.
+The new `devices` registry begins empty rather than importing the legacy sensor
+tables. It records hardware type, optional board, address, calibration, enabled
+state, soft-deletion time, and plant or zone assignment. Assignments reference
+stable plant or zone IDs so they remain identifiable when a device has no board.
+Board-wide plant-reading intervals and relay-expander counts are stored on
+`boards` and in `board_relay_expanders`. Heater records can represent one or
+two stages, including the second stage's serial bus, expander board, and relay;
+unconfigured heaters remain nullable until their wiring is provided.
+The `zones` table stores set points, intervals, and automatic-control flags.
+`zone_schedules` stores independent temperature, humidity, and lighting modes
+and retains manual times while a schedule uses automatic sun times.
+Legacy sensor tables remain untouched until the parser switches to the new
+registry.
+Plants keep the existing image, moisture-range, watering, and legacy fields,
+and gain board, pot-size, plant-type, and soft-deletion fields. Moisture sensor
+and valve assignments live on the device, with at most one of each per plant.
+The `plant_water_pumps` table assigns at most one pump per plant while allowing
+a pump to serve multiple plants; removing an assignment preserves its row.
+Active plants cannot share a plant number on
+a board.
+The existing device-name field remains for the old parser until it is migrated;
+the board ID is authoritative for the new registry.
+`window_boards` records each window controller's zone and
+return-to-automatic setting. `window_settings` records each position's
+independent opening and closing modes and temperature thresholds; open
+temperature must exceed close temperature. `window_position_readings` keeps
+reported positions with board and receive timestamps.
+Equipment and water-level readings retain board and receive timestamps; device
+information replies retain their parsed fields, raw line, and receive time.
+Window automatic-mode replies have their own reading table.
+Application tables store users, role and permission assignments, temperature
+unit and notification preferences, alarms, and alerts. Category values and
+authentication remain undecided; the schema does not invent them. Alarm
+alerts have at most one open row per alarm while retaining closed history.
 The parser continues serial work for other boards through one board's failures.
 When PostgreSQL is unavailable, the parser exposes the database-link failure,
 does not claim writes succeeded, and sends an alert to the Controller/API when
@@ -119,6 +243,10 @@ parser start, latest message per source, and source errors until cleared.
 Persist connect/disconnect events and malformed input with raw control
 characters, reason, timing, port path, and chunk size. Report database
 availability separately from board connection state.
+The `raw_line` bytea column stores the complete UTF-8 line, including NUL.
+The text `line` and `reason` columns represent NUL as `\0`, because
+PostgreSQL text cannot contain NUL. For a line spanning reads,
+the gap and chunk size describe the read that completed the line.
 
 Maintenance disable closes the selected serial port and prevents automatic
 reopening. Resume returns it to normal discovery. One board's maintenance

@@ -1,0 +1,160 @@
+import { formatCommand } from "../serial/commands.js";
+import type pg from "pg";
+import { localDay, type SunTimesSettings } from "./sunTimes.js";
+
+export interface ZoneSchedule
+{
+  zone: number;
+  type: "temperature" | "humidity" | "light";
+  mode: "automatic" | "manual";
+  manualDayStart: string | null;
+  manualNightStart: string | null;
+}
+
+export interface ScheduleSunDay
+{
+  day: string;
+  sunrise: Date | null;
+  sunset: Date | null;
+}
+
+export interface SchedulePlan
+{
+  commands: string[];
+  notices: { zone: number; type: ZoneSchedule["type"]; message: string }[];
+}
+
+function manualTime(time: string | null): [number, number]
+{
+  const match = time?.match(/^(\d{2}):(\d{2})(?::00(?:\.0+)?)?$/);
+
+  if(!match) throw new Error("Manual schedule must contain an hour and minute");
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+
+  if(hour > 23 || minute > 59) throw new Error("Manual schedule time is out of range");
+  return [hour, minute];
+}
+
+function usableSunDay(day: ScheduleSunDay): day is ScheduleSunDay & { sunrise: Date; sunset: Date }
+{
+  return day.sunrise instanceof Date && Number.isFinite(day.sunrise.getTime()) &&
+    day.sunset instanceof Date && Number.isFinite(day.sunset.getTime());
+}
+
+/** Plans commands only; the connection supervisor is responsible for sending and reporting notices. */
+export function planSchedules(
+  schedules: readonly ZoneSchedule[],
+  sunDays: readonly ScheduleSunDay[],
+  now: Date,
+  purpose: "initialization" | "daily",
+): SchedulePlan
+{
+  if(!Number.isFinite(now.getTime())) throw new Error("Invalid schedule date");
+  const today = localDay(now);
+  const exact = sunDays.find((day) => day.day === today && usableSunDay(day));
+  const fallback = purpose === "initialization"
+    ? sunDays.filter((day) => day.day < today && usableSunDay(day)).sort((a, b) => b.day.localeCompare(a.day))[0]
+    : undefined;
+  const plan: SchedulePlan = { commands: [], notices: [] };
+
+  for(const schedule of schedules)
+  {
+    if(!Number.isSafeInteger(schedule.zone) || schedule.zone < 0) throw new Error("Invalid schedule zone");
+    let start: [number, number];
+    let end: [number, number];
+
+    if(schedule.mode === "manual")
+    {
+      if(purpose === "daily") continue;
+      start = manualTime(schedule.manualDayStart);
+      end = manualTime(schedule.manualNightStart);
+    }
+    else
+    {
+      const selected = exact ?? fallback;
+
+      if(!selected || !usableSunDay(selected))
+      {
+        plan.notices.push({ zone: schedule.zone, type: schedule.type, message: `No usable sunrise and sunset for ${today}` });
+        continue;
+      }
+      if(selected.day !== today)
+      {
+        plan.notices.push({ zone: schedule.zone, type: schedule.type, message: `Using sunrise and sunset from ${selected.day} instead of ${today}` });
+      }
+      start = [selected.sunrise.getHours(), selected.sunrise.getMinutes()];
+      end = [selected.sunset.getHours(), selected.sunset.getMinutes()];
+    }
+
+    const args = [schedule.zone, ...start, ...end] as const;
+    switch(schedule.type)
+    {
+      case "temperature": plan.commands.push(formatCommand("environment.temperatureSchedule", ...args)); break;
+      case "humidity": plan.commands.push(formatCommand("environment.humiditySchedule", ...args)); break;
+      case "light": plan.commands.push(formatCommand("environment.lightSchedule", ...args)); break;
+    }
+  }
+  return plan;
+}
+
+/** Loads one consistent configuration snapshot. This does not send commands. */
+export async function loadSchedulePlan(
+  pool: pg.Pool,
+  boardId: string,
+  location: SunTimesSettings | null,
+  now: Date,
+  purpose: "initialization" | "daily",
+): Promise<SchedulePlan>
+{
+  if(!/^[1-9]\d*$/.test(boardId)) throw new Error("Invalid board ID");
+  if(!Number.isFinite(now.getTime())) throw new Error("Invalid schedule date");
+  if(location && (!Number.isFinite(location.lat) || location.lat < -90 || location.lat > 90 ||
+    !Number.isFinite(location.lng) || location.lng < -180 || location.lng > 180))
+  {
+    throw new Error("Invalid sun-times location");
+  }
+
+  const client = await pool.connect();
+  try
+  {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const board = await client.query<{ board_type: string; enabled: boolean; maintenance_disabled: boolean; deleted_at: Date | null }>(
+      "SELECT board_type, enabled, maintenance_disabled, deleted_at FROM boards WHERE id = $1", [boardId],
+    );
+    const selected = board.rows[0];
+
+    if(!selected || selected.board_type !== "environment" || !selected.enabled || selected.maintenance_disabled || selected.deleted_at)
+    {
+      throw new Error(`Environmental board ${boardId} is unavailable`);
+    }
+
+    const schedules = await client.query<ZoneSchedule>(`
+      SELECT z.zone_number AS zone, s.schedule_type AS type, s.mode,
+             s.manual_day_start::text AS "manualDayStart", s.manual_night_start::text AS "manualNightStart"
+      FROM zones z JOIN zone_schedules s ON s.zone_id = z.id
+      WHERE z.board_id = $1 AND z.deleted_at IS NULL
+      ORDER BY z.zone_number, s.schedule_type
+    `, [boardId]);
+    const sunDays = location ? await client.query<ScheduleSunDay>(`
+      SELECT to_char(day, 'YYYY-MM-DD') AS day, sunrise, sunset
+      FROM sun_times
+      WHERE lat = $1 AND lng = $2 AND day <= $3::date AND sunrise IS NOT NULL AND sunset IS NOT NULL
+      ORDER BY day DESC LIMIT 1
+    `, [location.lat, location.lng, localDay(now)]) : { rows: [] };
+    const plan = planSchedules(schedules.rows, sunDays.rows, now, purpose);
+
+    await client.query("COMMIT");
+    return plan;
+  }
+  catch(error)
+  {
+    try { await client.query("ROLLBACK"); }
+    catch(rollbackError) { console.error("[schedule] rollback failed:", rollbackError); }
+    throw error;
+  }
+  finally
+  {
+    client.release();
+  }
+}

@@ -1,0 +1,253 @@
+import { once } from "node:events";
+import { createConnection, type Socket } from "node:net";
+import { createInterface, type Interface } from "node:readline";
+import { describe, expect, it, vi } from "vitest";
+import { parseMessage } from "../../src/serial/serialProtocol.js";
+import { Simulator } from "../../src/simulator/simulator.js";
+
+describe("board simulator", () =>
+{
+  it("supports readings, control actions, disconnects, and missing cfgok", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 25);
+    await simulator.start();
+    const sockets: Socket[] = [];
+    const readers: Interface[] = [];
+    const connect = async () =>
+    {
+      const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+      sockets.push(socket);
+      const lines: string[] = [];
+      const reader = createInterface({ input: socket });
+      readers.push(reader);
+      reader.on("line", (line) => lines.push(line));
+      await once(socket, "connect");
+      return { socket, lines };
+    };
+    const action = (data: object) => fetch(`http://127.0.0.1:${simulator.port}/boards/plant/action`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data),
+    });
+
+    try
+    {
+      const first = await connect();
+      first.socket.write("ap;1;1;1;1;1.2;3.1;40;70\ndn\n");
+      await vi.waitFor(() => {
+        expect(first.lines).toContain("cfgok");
+        expect(first.lines.some((line) => line.startsWith("pm;1;225;0;"))).toBe(true);
+      });
+      expect((await action({ action: "send", line: "P007;1" })).status).toBe(200);
+      await vi.waitFor(() => expect(first.lines).toContain("P007;1"));
+      expect((await action({ action: "silent", enabled: true })).status).toBe(200);
+      expect((await action({ action: "send", line: "P007;1" })).status).toBe(409);
+      expect((await action({ action: "silent", enabled: false })).status).toBe(200);
+      expect((await action({ action: "skipCfgok", enabled: true })).status).toBe(200);
+      const closed = once(first.socket, "close");
+      expect((await action({ action: "disconnect" })).status).toBe(200);
+      await closed;
+      const second = await connect();
+      second.socket.write("ap;1;1;1;1;1.2;3.1;40;70\ndn\n");
+      await vi.waitFor(() => expect(second.lines.some((line) => line.startsWith("pm;1;"))).toBe(true));
+      expect(second.lines).not.toContain("cfgok");
+      const historyUrl = `http://127.0.0.1:${simulator.port}/boards/plant/commands`;
+      const history = await (await fetch(historyUrl)).json();
+      expect(history).toEqual({ commands: [
+        { connection: 1, line: "ap;1;1;1;1;1.2;3.1;40;70" }, { connection: 1, line: "dn" },
+        { connection: 2, line: "ap;1;1;1;1;1.2;3.1;40;70" }, { connection: 2, line: "dn" },
+      ], dropped: 0 });
+      expect((await fetch(`http://127.0.0.1:${simulator.port}/boards/missing/commands`)).status).toBe(404);
+      second.socket.write("sp;1\n".repeat(1024));
+      await vi.waitFor(async () => {
+        const capped = await (await fetch(historyUrl)).json();
+        expect(capped.dropped).toBe(4);
+        expect(capped.commands).toHaveLength(1024);
+        expect(capped.commands.every((command: { connection: number; line: string }) =>
+          command.connection === 2 && command.line === "sp;1")).toBe(true);
+      });
+    }
+    finally
+    {
+      for(const reader of readers) reader.close();
+      for(const socket of sockets) socket.destroy();
+      await simulator.stop();
+    }
+  }, 10000);
+
+  it("reports unsupported commands and serves window automatic state", async () =>
+  {
+    const simulator = new Simulator([{ name: "window", type: "window", port: 0 }], 0, 1000);
+    await simulator.start();
+    const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const lines: string[] = [];
+    const reader = createInterface({ input: socket });
+    reader.on("line", (line) => lines.push(line));
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try
+    {
+      await once(socket, "connect");
+      socket.write("am;f;o;1\nsa\nst;f;80;70\n");
+      await vi.waitFor(() => {
+        expect(lines.some((line) => line.startsWith("wc;1;0;0;0;0;0;"))).toBe(true);
+        expect(lines).toContain("U101;st;f;80;70");
+      });
+
+      expect(warning).toHaveBeenCalled();
+    }
+    finally
+    {
+      warning.mockRestore();
+      reader.close();
+      socket.destroy();
+      await simulator.stop();
+    }
+  });
+
+  it("clears automatic window configuration on reconnect without moving the window", async () =>
+  {
+    const simulator = new Simulator([{ name: "window", type: "window", port: 0 }], 0, 25);
+    await simulator.start();
+    const first = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const firstReader = createInterface({ input: first });
+    const firstLines: string[] = [];
+    firstReader.on("line", (line) => firstLines.push(line));
+    let second: Socket | undefined;
+    let secondReader: Interface | undefined;
+    try
+    {
+      await once(first, "connect");
+      first.write("am;f;o;1\ncw;f;o\nsa\n");
+      await vi.waitFor(() => {
+        expect(firstLines.some((line) => line.startsWith("wc;1;0;0;0;0;0;"))).toBe(true);
+        expect(firstLines.some((line) => line.startsWith("wc;f;o;"))).toBe(true);
+      });
+      const closed = once(first, "close");
+      simulator.boards[0].disconnect();
+      await closed;
+      second = createConnection(simulator.boards[0].port, "127.0.0.1");
+      const secondLines: string[] = [];
+      secondReader = createInterface({ input: second });
+      secondReader.on("line", (line) => secondLines.push(line));
+      await once(second, "connect");
+      second.write("sa\n");
+      await vi.waitFor(() => {
+        expect(secondLines.some((line) => line.startsWith("wc;0;0;0;0;0;0;"))).toBe(true);
+        expect(secondLines.some((line) => line.startsWith("wc;f;o;"))).toBe(true);
+      });
+    }
+    finally
+    {
+      firstReader.close();
+      first.destroy();
+      secondReader?.close();
+      second?.destroy();
+      await simulator.stop();
+    }
+  });
+
+  it("reports current plant and sensor configuration, including updates and missing plants", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 1000);
+    await simulator.start();
+    const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const lines: string[] = [];
+    const reader = createInterface({ input: socket });
+    reader.on("line", (line) => lines.push(line));
+    try
+    {
+      await once(socket, "connect");
+      socket.write("ap;3;1;2;4;1.25;3.5;40;75\nap;3;1;2;4;1.25;3.5;40;75\naW;7;1;2;3\naW;7;1;2;3\naw;6;1;2;4\naw;6;1;2;4\ndi;W;7\ndi;p;3\ndi;s;3\n");
+      await vi.waitFor(() => {
+        expect(lines).toContain("P012;3");
+        expect(lines).toContain("P016;7");
+        expect(lines).toContain("P014;6");
+        expect(lines).toContain("dW;7;1;2;3");
+        expect(lines).toContain("dp;3;4000;7500");
+        expect(lines).toContain("ds;3;1;2;4;125;350");
+      });
+      socket.write("up;3;p;2;3;5;1.1;3.2;45;70\ndi;p;3\ndi;s;3\nrd;p;3\ndi;p;3\ndi;s;3\nrd;W;7\ndi;W;7\nrd;w;6\nrd;w;6\n");
+      await vi.waitFor(() => {
+        expect(lines).toContain("dp;3;4500;7000");
+        expect(lines).toContain("ds;3;2;3;5;110;320");
+        expect(lines).toContain("P001;3");
+        expect(lines).toContain("P005;3");
+        expect(lines).toContain("P003;7");
+        expect(lines).toContain("P002;6");
+      });
+    }
+    finally
+    {
+      reader.close();
+      socket.destroy();
+      await simulator.stop();
+    }
+  });
+
+  it("reports configured environmental equipment and errors for missing or duplicate devices", async () =>
+  {
+    const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 1000);
+    await simulator.start();
+    const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const lines: string[] = [];
+    const reader = createInterface({ input: socket });
+    reader.on("line", (line) => lines.push(line));
+    try
+    {
+      await once(socket, "connect");
+      socket.write("aF;1;2;3;4;5\naH;2;2;3;4;6\naL;3;2;3;4;7\naT;4;2;2;3;4;8;3;4;9\naF;1;2;3;4;5\ndi;F;1\ndi;H;2\ndi;L;3\ndi;T;4\n");
+      await vi.waitFor(() => {
+        expect(lines).toContain("E006;1");
+        expect(lines).toContain("dF;1;3;4;5;2");
+        expect(lines).toContain("dH;2;3;4;6;2");
+        expect(lines).toContain("dL;3;3;4;7;2");
+        expect(lines).toContain("dT;4;2;2;3;4;8;3;4;9");
+      });
+      socket.write("rd;F;1\ndi;F;1\nrd;T;4\ndi;T;4\n");
+      await vi.waitFor(() => {
+        expect(lines).toContain("E004;1");
+        expect(lines).toContain("E007;4");
+      });
+    }
+    finally
+    {
+      reader.close();
+      socket.destroy();
+      await simulator.stop();
+    }
+  });
+
+  it("reports I2C sensor information and keeps DHT22's undocumented address fields unsupported", async () =>
+  {
+    const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 1000);
+    await simulator.start();
+    const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const lines: string[] = [];
+    const reader = createInterface({ input: socket });
+    reader.on("line", (line) => lines.push(line));
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try
+    {
+      await once(socket, "connect");
+      socket.write("ah;1;s;2;3;4;5;4;4\nal;2;2;3;4;6;2;3\nah;3;d;2;3;4;7\nah;1;s;2;3;4;5;4;4\ndi;h;1\ndi;l;2\ndi;h;3\n");
+      await vi.waitFor(() => {
+        expect(lines).toContain("E015;1");
+        expect(lines).toContain("dh;1;s;3;4;5;2;4;4");
+        expect(lines).toContain("dl;2;3;4;6;2;2;3");
+        expect(lines).toContain("U101;di;h;3");
+      });
+      expect(parseMessage(lines.find((line) => line.startsWith("dh;"))!, "environment").kind).toBe("deviceInfo");
+      expect(parseMessage(lines.find((line) => line.startsWith("dl;"))!, "environment").kind).toBe("deviceInfo");
+      socket.write("rd;h;1\nrd;l;2\ndi;h;1\ndi;l;2\n");
+      await vi.waitFor(() => {
+        expect(lines).toContain("E013;1");
+        expect(lines).toContain("E016;2");
+      });
+    }
+    finally
+    {
+      warning.mockRestore();
+      reader.close();
+      socket.destroy();
+      await simulator.stop();
+    }
+  });
+});

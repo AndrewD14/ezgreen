@@ -1,0 +1,47 @@
+import type { ParsedMessage } from "../serial/serialProtocol.js";
+import type { SerialDeviceStatus } from "../serial/serialUsb.js";
+
+export type ParserNotification =
+  | { type: "change"; board: string; kind: string; key: string; item: ParsedMessage | { reason: string; path: string } | { event: "connected" | "disconnected"; path: string }; at: string }
+  | { type: "alert"; source: "board" | "database" | "serial"; board: string; message: string; kind: string; key: string; at: string; detail?: ParsedMessage }
+  | { type: "status"; component: "board"; board: string; state: SerialDeviceStatus; path: string; wasConnected: boolean; at: string }
+  | { type: "status"; component: "database"; state: "connected" | "disconnected"; at: string };
+
+export interface NotificationPublisher
+{
+  send(event: ParserNotification): void;
+}
+
+export class NotificationClient implements NotificationPublisher
+{
+  private readonly url: URL;
+
+  constructor(address: string, private readonly timeoutMs = 1000)
+  {
+    const url = new URL(address);
+
+    if(url.protocol !== "http:" || url.username || url.password || url.hash ||
+       !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
+    {
+      throw new Error("Controller notification URL must be an HTTP loopback address without credentials or fragment");
+    }
+    if(!Number.isInteger(timeoutMs) || timeoutMs < 1) throw new Error("Notification timeout must be a positive integer");
+    if(url.hostname === "localhost") url.hostname = "127.0.0.1";
+    this.url = url;
+  }
+
+  send(event: ParserNotification): void
+  {
+    void fetch(this.url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(event),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    }).then(async (response) => {
+      if(response.body) await response.body.cancel();
+      if(!response.ok) throw new Error(`Controller returned HTTP ${response.status}`);
+    }).catch((error: unknown) => {
+      console.error("[controller] notification dropped:", error instanceof Error ? error.message : error);
+    });
+  }
+}
