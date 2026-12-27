@@ -82,6 +82,8 @@ export class SimulatedBoard
   private readonly equipment = new Map<string, number[]>();
   private readonly automatic = new Map<string, boolean>();
   private readonly windows = new Map<string, string>([["f", "c"], ["s", "c"], ["t", "c"]]);
+  private readonly windowTemperatures = new Map<string, { open: number; close: number }>();
+  private windowZone: number | null = null;
   private configured = false;
   private silent = false;
   private skipCfgok = false;
@@ -138,6 +140,15 @@ export class SimulatedBoard
     return { commands: this.commands.map((command) => ({ ...command })), dropped: this.droppedCommands };
   }
 
+  windowConfiguration(): { zone: number | null; temperatures: Record<string, { open: number; close: number }> }
+  {
+    if(this.config.type !== "window") throw new SimulatorStateError("Board is not a window controller");
+    return {
+      zone: this.windowZone,
+      temperatures: Object.fromEntries([...this.windowTemperatures].map(([position, values]) => [position, { ...values }])),
+    };
+  }
+
   disconnect(): void
   {
     if(!this.socket || this.socket.destroyed) throw new SimulatorStateError("Board is not connected");
@@ -170,6 +181,8 @@ export class SimulatedBoard
     this.lightSensors.clear();
     this.equipment.clear();
     this.automatic.clear();
+    this.windowTemperatures.clear();
+    this.windowZone = null;
     this.reader = createInterface({ input: socket, crlfDelay: Infinity });
     this.reader.on("line", (line) => this.handleLine(line));
     socket.on("error", (error) => console.error(`[sim:${this.config.name}] ${error.message}`));
@@ -424,6 +437,16 @@ export class SimulatedBoard
         this.automatic.set(`${stringArg(command, 0)}${stringArg(command, 1)}`, booleanArg(command, 2));
         break;
       case "window.readAutomatic": this.outputAutomatic(time); break;
+      case "window.temperatures":
+      {
+        const position = stringArg(command, 0);
+        const open = numberArg(command, 1);
+        const close = numberArg(command, 2);
+        if(open <= close) this.output("W001");
+        else this.windowTemperatures.set(position, { open, close });
+        break;
+      }
+      case "window.zone": this.windowZone = numberArg(command, 0); break;
       case "window.control":
       {
         const position = stringArg(command, 0);

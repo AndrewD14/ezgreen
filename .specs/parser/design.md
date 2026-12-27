@@ -110,6 +110,9 @@ as physical state rather than treating reconnection as a window movement.
 `GET /boards/{name}/commands` returns the last 1,024 received commands with
 their connection numbers and the count dropped from history, allowing tests to
 verify initialization order and reconnects.
+Window zone and temperature settings are retained until reconnect, with
+`W001` for an open threshold no higher than its close threshold. They do not
+yet drive simulated automatic motion.
 The simulator retains plant settings, pump and environmental equipment wiring,
 and I2C sensor addresses for their documented device-information replies.
 DHT22 information remains unsupported because the reference does not specify

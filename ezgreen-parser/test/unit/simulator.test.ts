@@ -73,7 +73,7 @@ describe("board simulator", () =>
     }
   }, 10000);
 
-  it("reports unsupported commands and serves window automatic state", async () =>
+  it("stores window configuration and rejects invalid open and close temperatures", async () =>
   {
     const simulator = new Simulator([{ name: "window", type: "window", port: 0 }], 0, 1000);
     await simulator.start();
@@ -81,21 +81,22 @@ describe("board simulator", () =>
     const lines: string[] = [];
     const reader = createInterface({ input: socket });
     reader.on("line", (line) => lines.push(line));
-    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     try
     {
       await once(socket, "connect");
-      socket.write("am;f;o;1\nsa\nst;f;80;70\n");
+      socket.write("am;f;o;1\nst;f;80;70\nst;s;90.5;68.5\nsz;3\nst;f;70;70\nst;f;69;70\nsa\n");
       await vi.waitFor(() => {
         expect(lines.some((line) => line.startsWith("wc;1;0;0;0;0;0;"))).toBe(true);
-        expect(lines).toContain("U101;st;f;80;70");
+        expect(lines.filter((line) => line === "W001")).toHaveLength(2);
       });
-
-      expect(warning).toHaveBeenCalled();
+      expect(lines.some((line) => line.startsWith("U101;"))).toBe(false);
+      const state = simulator.boards[0].windowConfiguration();
+      expect(state).toEqual({ zone: 3, temperatures: { f: { open: 80, close: 70 }, s: { open: 90.5, close: 68.5 } } });
+      state.temperatures.f.open = 0;
+      expect(simulator.boards[0].windowConfiguration().temperatures.f.open).toBe(80);
     }
     finally
     {
-      warning.mockRestore();
       reader.close();
       socket.destroy();
       await simulator.stop();
@@ -115,7 +116,7 @@ describe("board simulator", () =>
     try
     {
       await once(first, "connect");
-      first.write("am;f;o;1\ncw;f;o\nsa\n");
+      first.write("am;f;o;1\nst;f;80;70\nsz;3\ncw;f;o\nsa\n");
       await vi.waitFor(() => {
         expect(firstLines.some((line) => line.startsWith("wc;1;0;0;0;0;0;"))).toBe(true);
         expect(firstLines.some((line) => line.startsWith("wc;f;o;"))).toBe(true);
@@ -133,6 +134,7 @@ describe("board simulator", () =>
         expect(secondLines.some((line) => line.startsWith("wc;0;0;0;0;0;0;"))).toBe(true);
         expect(secondLines.some((line) => line.startsWith("wc;f;o;"))).toBe(true);
       });
+      expect(simulator.boards[0].windowConfiguration()).toEqual({ zone: null, temperatures: {} });
     }
     finally
     {

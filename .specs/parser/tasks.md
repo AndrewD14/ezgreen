@@ -172,7 +172,8 @@ then the [website tasks](../website/tasks.md) and
   Progress: the loopback simulator, control API, periodic readings, selected
   configuration and test commands, plant, environmental equipment, and I2C sensor
   device-information replies, command history across reconnects, and error
-  injection are implemented and tested.
+  injection are implemented and tested. Window temperature and zone settings
+  are stored and invalid thresholds return W001; automatic motion is not modeled.
   Remaining commands and device-information types explicitly report unsupported;
   full configuration handling remains.
 
