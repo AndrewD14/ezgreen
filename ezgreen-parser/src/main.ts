@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Collector } from "./collector.js";
 import { createPool, pgSettingsFromEnv } from "./db/pg.js";
 import { NotificationClient } from "./notifications/client.js";
@@ -6,6 +7,9 @@ import { ConsoleSink } from "./sinks/consoleSink.js";
 import { PgSink } from "./sinks/pgSink.js";
 import { SunTimesUpdater, sunTimesSettingsFromEnv } from "./sun/sunTimes.js";
 import { simulatorEnabledFromEnv } from "./serial/simulatorTransport.js";
+import { RecoveryJournal } from "./recovery/journal.js";
+import { RecoveryQueue } from "./recovery/queue.js";
+import type { RecoveryEvent } from "./recovery/record.js";
 
 const DEFAULT_NOTIFICATION_URL = "http://127.0.0.1:8781/internal/parser/events";
 
@@ -54,6 +58,27 @@ async function main(): Promise<void>
   const database = pool ? new PgSink(pool) : null;
   const notifications = new NotificationClient(process.env.CONTROLLER_NOTIFICATION_URL ?? DEFAULT_NOTIFICATION_URL);
   const processor = new EventProcessor(database, notifications, process.env.LOG_READINGS === "1" ? new ConsoleSink() : undefined);
+  const recoveryPath = process.env.PARSER_RECOVERY_DIR;
+  const recovery = recoveryPath ? new RecoveryQueue(
+    await RecoveryJournal.open(recoveryPath),
+    (event) => {
+      switch(event.type)
+      {
+        case "reading": return processor.reading(event.record, event.id);
+        case "unparsed": return processor.unparsed(event.record, event.id);
+        case "connection": return processor.connection(event.record, event.id);
+      }
+    },
+    (error) => {
+      console.error("[recovery] storage or replay failed:", error instanceof Error ? error.message : error);
+      notifications.send({
+        type: "alert", source: "database", board: "recovery", kind: "recovery", key: "storage",
+        message: "Recovery storage or replay failed; intervention may be required", at: new Date().toISOString(),
+      });
+    },
+  ) : null;
+  if(!recovery) console.error("[main] PARSER_RECOVERY_DIR not set; failed database writes will be lost");
+  recovery?.retry();
   const sunTimes = createSunTimesUpdater(pool);
   let probing = false;
   let probeTimer: NodeJS.Timeout | null = null;
@@ -61,7 +86,10 @@ async function main(): Promise<void>
   const probeDatabase = (): void => {
     if(!pool || probing) return;
     probing = true;
-    void pool.query("SELECT 1").then(() => processor.databaseLink(true)).catch((error: unknown) => {
+    void pool.query("SELECT 1").then(() => {
+      processor.databaseLink(true);
+      recovery?.retry();
+    }).catch((error: unknown) => {
       processor.databaseLink(false);
       console.error("[pg] connection check failed:", error instanceof Error ? error.message : error);
     }).finally(() => { probing = false; });
@@ -81,9 +109,20 @@ async function main(): Promise<void>
   const reportFailure = (error: unknown): void => {
     console.error("[main] event processing failed:", error instanceof Error ? error.message : error);
   };
-  collector.on("reading", (record) => { void processor.reading(record).catch(reportFailure); });
-  collector.on("unparsed", (record) => { void processor.unparsed(record).catch(reportFailure); });
-  collector.on("connection", (record) => { void processor.connection(record).catch(reportFailure); });
+  const stage = (event: RecoveryEvent): void => { void recovery?.stage(event).catch(reportFailure); };
+  collector.on("reading", (record) => {
+    if(record.message.kind === "ready") return;
+    if(recovery) stage({ id: randomUUID(), type: "reading", record });
+    else void processor.reading(record).catch(reportFailure);
+  });
+  collector.on("unparsed", (record) => {
+    if(recovery) stage({ id: randomUUID(), type: "unparsed", record });
+    else void processor.unparsed(record).catch(reportFailure);
+  });
+  collector.on("connection", (record) => {
+    if(recovery) stage({ id: randomUUID(), type: "connection", record });
+    else void processor.connection(record).catch(reportFailure);
+  });
   collector.on("status", (event) => processor.boardStatus(event));
   collector.on("deviceError", (event) => processor.deviceError(event));
 
@@ -98,6 +137,7 @@ async function main(): Promise<void>
     if(probeTimer) clearInterval(probeTimer);
     sunTimes?.stop();
     await collector.stop();
+    await recovery?.close();
     await database?.close();
 
     process.exit(0);

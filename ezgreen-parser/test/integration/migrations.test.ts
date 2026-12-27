@@ -1,11 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import pg from "pg";
 import { resetE2eDatabase } from "../../scripts/e2e-reset-runner.mjs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { databaseSettings, loadEnv } from "../../scripts/database.mjs";
 import { PgSink } from "../../src/sinks/pgSink.js";
+import type { ReadingSink } from "../../src/sinks/sink.js";
 import { messageKey, parseMessage } from "../../src/serial/serialProtocol.js";
 import { formatCommand } from "../../src/serial/commands.js";
 import { Collector } from "../../src/collector.js";
@@ -15,6 +19,9 @@ import { NotificationClient, type ParserNotification } from "../../src/notificat
 import { loadSchedulePlan } from "../../src/sun/schedules.js";
 import { loadBoardRegistry } from "../../src/db/boardRegistry.js";
 import { loadPlantConfiguration } from "../../src/db/plantConfiguration.js";
+import { RecoveryJournal } from "../../src/recovery/journal.js";
+import { RecoveryQueue } from "../../src/recovery/queue.js";
+import type { RecoveryEvent } from "../../src/recovery/record.js";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
 
@@ -449,6 +456,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       expect(counts.rows).toEqual([{ readings: 1, diagnostics: 1, connections: 1 }]);
       const newer = { ...record, line: "gw;1;800;3", message: parseMessage("gw;1;800;3") };
       expect(await sink.reading(newer, randomUUID())).toBe(true);
+      await expect(sink.reading(changed, eventId)).rejects.toThrow("conflicts with a different record");
       expect(await sink.reading(record, eventId)).toBe(true);
       await sink.connection(connection, connectionId);
       expect(await sink.reading(newer, randomUUID())).toBe(false);
@@ -457,6 +465,149 @@ describe.skipIf(!enabled)("database migrations", () =>
     {
       await sink.close();
     }
+  }, 30000);
+
+  it("replays staged readings after restart and an uncertain committed write", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
+    const path = await mkdtemp(join(tmpdir(), "ezgreen-replay-test-"));
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    const disconnectedServer = createServer((socket) => socket.destroy());
+    await new Promise<void>((resolve, reject) => {
+      disconnectedServer.once("error", reject);
+      disconnectedServer.listen(0, "127.0.0.1", resolve);
+    });
+    const disconnectedAddress = disconnectedServer.address();
+    if(!disconnectedAddress || typeof disconnectedAddress === "string") throw new Error("Expected TCP address");
+    const unavailable = new PgSink(new pg.Pool({
+      ...settings, host: "127.0.0.1", port: disconnectedAddress.port, database: databases[0], connectionTimeoutMillis: 1000,
+    }));
+    const send = vi.fn();
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    let queue: RecoveryQueue | undefined;
+    const handlerFor = (processor: EventProcessor) => (event: RecoveryEvent): Promise<boolean> => {
+      switch(event.type)
+      {
+        case "reading": return processor.reading(event.record, event.id);
+        case "unparsed": return processor.unparsed(event.record, event.id);
+        case "connection": return processor.connection(event.record, event.id);
+      }
+    };
+    const record = (line: string, receivedAt: Date): RecoveryEvent => {
+      const message = parseMessage(line);
+      return {
+        id: randomUUID(), type: "reading",
+        record: { device: "replay-test", key: messageKey(message), kind: message.kind, line, message, receivedAt },
+      };
+    };
+    try
+    {
+      await pool.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('replay-test', 'plant', 'test-replay-port', 1000000)");
+      let journal = await RecoveryJournal.open(path, async () => {});
+      queue = new RecoveryQueue(journal, handlerFor(new EventProcessor(unavailable, { send })), () => {}, 60000);
+      const first = record("gw;1;700;1", new Date("2026-01-01T00:00:00Z"));
+      const second = record("gw;1;800;2", new Date("2026-01-01T00:01:00Z"));
+      await Promise.all([queue.stage(first), queue.stage(second)]);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "alert", source: "database" })));
+      expect(send.mock.calls.some(([event]) => event.type === "change")).toBe(false);
+      await queue.close();
+
+      let uncertain = true;
+      const sometimesUncertain: ReadingSink = {
+        reading: async (reading, id) => {
+          const result = await sink.reading(reading, id);
+          if(uncertain)
+          {
+            uncertain = false;
+            throw Object.assign(new Error("connection lost after commit"), { code: "ECONNRESET" });
+          }
+          return result;
+        },
+        unparsed: (reading, id) => sink.unparsed(reading, id),
+        connection: (reading, id) => sink.connection(reading, id),
+        close: async () => {},
+      };
+      journal = await RecoveryJournal.open(path, async () => {});
+      queue = new RecoveryQueue(journal, handlerFor(new EventProcessor(sometimesUncertain, { send })), () => {}, 60000);
+      send.mockClear();
+      queue.retry();
+      await vi.waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "alert", source: "database" })));
+      expect(send.mock.calls.some(([event]) => event.type === "change")).toBe(false);
+      expect((await journal.entries()).map((entry) => entry.event.id)).toEqual([first.id, second.id]);
+      queue.retry();
+      await vi.waitFor(async () => expect(await journal.entries()).toHaveLength(0));
+      const rows = await pool.query(`SELECT w.value, w.received_at FROM water_level_readings w
+        JOIN boards b ON b.id = w.board_id WHERE b.name = 'replay-test' ORDER BY w.device_time`);
+      expect(rows.rows).toEqual([
+        { value: 7, received_at: new Date("2026-01-01T00:00:00Z") },
+        { value: 8, received_at: new Date("2026-01-01T00:01:00Z") },
+      ]);
+      expect(send.mock.calls.filter(([event]) => event.type === "change")).toHaveLength(2);
+    }
+    finally
+    {
+      await queue?.close();
+      await unavailable.close();
+      await new Promise<void>((resolve, reject) => disconnectedServer.close((error) => error ? reject(error) : resolve()));
+      await sink.close();
+      errorLog.mockRestore();
+      await rm(path, { recursive: true, force: true });
+    }
+  }, 30000);
+
+  it("restores change-only state after the sink loses a successful commit response", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    try
+    {
+      await pool.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('uncertain-test', 'plant', 'test-uncertain-port', 1000000)");
+      const line = "gw;1;700;1";
+      const message = parseMessage(line);
+      const reading = {
+        device: "uncertain-test", key: messageKey(message), kind: message.kind,
+        line, message, receivedAt: new Date("2026-01-01T00:00:00Z"),
+      };
+      const client = await pool.connect();
+      const query = client.query.bind(client);
+      let loseResponse = true;
+      vi.spyOn(client, "query").mockImplementation(async (...args) => {
+        const result = await query(...args);
+        if(args[0] === "COMMIT" && loseResponse)
+        {
+          loseResponse = false;
+          throw Object.assign(new Error("lost commit response"), { code: "ECONNRESET" });
+        }
+        return result;
+      });
+      const connect = vi.spyOn(pool, "connect").mockResolvedValueOnce(client);
+      const id = randomUUID();
+      await expect(sink.reading(reading, id)).rejects.toThrow("lost commit response");
+      connect.mockRestore();
+      expect(await sink.reading(reading, id)).toBe(true);
+      const unchanged = { ...reading, line: "gw;1;700;2", message: parseMessage("gw;1;700;2") };
+      expect(await sink.reading(unchanged, randomUUID())).toBe(false);
+      const rows = await pool.query(`SELECT count(*)::int AS count FROM water_level_readings w
+        JOIN boards b ON b.id = w.board_id WHERE b.name = 'uncertain-test'`);
+      expect(rows.rows).toEqual([{ count: 1 }]);
+      const newer = { ...reading, line: "gw;1;800;3", message: parseMessage("gw;1;800;3") };
+      expect(await sink.reading(newer, randomUUID())).toBe(true);
+      const duplicateClient = await pool.connect();
+      const duplicateQuery = duplicateClient.query.bind(duplicateClient);
+      vi.spyOn(duplicateClient, "query").mockImplementation(async (...args) => {
+        const result = await duplicateQuery(...args);
+        if(args[0] === "COMMIT") throw new Error("lost duplicate commit response");
+        return result;
+      });
+      const duplicateConnect = vi.spyOn(pool, "connect").mockResolvedValueOnce(duplicateClient);
+      await expect(sink.reading(reading, id)).rejects.toThrow("lost duplicate commit response");
+      duplicateConnect.mockRestore();
+      expect(await sink.reading(reading, id)).toBe(true);
+      expect(await sink.reading(newer, randomUUID())).toBe(false);
+    }
+    finally { await sink.close(); }
   }, 30000);
 
   it("stores window position and automatic-control replies for their registered board", async () =>

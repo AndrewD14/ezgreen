@@ -97,6 +97,20 @@ are sent as alerts and status events. Failed or slow notifications are logged
 and dropped. The Controller/API endpoint and parser command API still need
 implementation in their respective projects.
 
+On Linux, set `PARSER_RECOVERY_DIR` to an existing, private directory on a
+filesystem that supports syncing directories. A single parser process must own
+it. The example systemd service provides `/var/lib/ezgreen-parser`. With this
+setting, records are staged before database writes, retried after failure, and
+replayed after restart using ingestion receipts from migration 013. Recovery
+storage and replay failures are logged and notifications are attempted to the Controller/API;
+monitor disk space and retain any damaged or incomplete files for diagnosis.
+The parser refuses to start with a configured recovery directory it cannot
+sync. Directory syncing through Node fails in the current Windows environment;
+do not configure recovery there. Without `PARSER_RECOVERY_DIR`, failed writes
+remain unprotected and can be lost. Filesystem crash durability and the full
+outage flow and sustained write throughput still need verification on the target
+Linux server.
+
 ## Shared protocol
 
 After building the parser, another local project can depend on it with

@@ -38,12 +38,13 @@ export class EventProcessor
     });
   }
 
-  async reading(record: ReadingRecord): Promise<void>
+  async reading(record: ReadingRecord, eventId?: string): Promise<boolean>
   {
-    if(record.message.kind === "ready") return;
-    const stored = await this.write(record.device, record.kind, record.key, (database) => database.reading(record));
+    if(record.message.kind === "ready") return true;
+    const stored = await this.write(record.device, record.kind, record.key, (database) => database.reading(record, eventId));
 
-    if(stored === null || stored === false) return;
+    if(stored === null) return false;
+    if(stored === false) return true;
     const at = record.receivedAt.toISOString();
 
     if(record.message.kind === "error")
@@ -60,30 +61,33 @@ export class EventProcessor
       });
     }
     await this.consoleSink?.reading(record);
+    return true;
   }
 
-  async unparsed(record: UnparsedRecord): Promise<void>
+  async unparsed(record: UnparsedRecord, eventId?: string): Promise<boolean>
   {
-    const stored = await this.write(record.device, "unparsed", "diagnostic", (database) => database.unparsed(record));
+    const stored = await this.write(record.device, "unparsed", "diagnostic", (database) => database.unparsed(record, eventId));
 
-    if(stored === null) return;
+    if(stored === null) return false;
     this.notifications.send({
       type: "change", board: record.device, kind: "unparsed", key: "diagnostic",
       item: { reason: record.reason, path: record.path }, at: record.receivedAt.toISOString(),
     });
     await this.consoleSink?.unparsed(record);
+    return true;
   }
 
-  async connection(record: ConnectionRecord): Promise<void>
+  async connection(record: ConnectionRecord, eventId?: string): Promise<boolean>
   {
-    const stored = await this.write(record.device, "connection", record.event, (database) => database.connection(record));
+    const stored = await this.write(record.device, "connection", record.event, (database) => database.connection(record, eventId));
 
-    if(stored === null) return;
+    if(stored === null) return false;
     this.notifications.send({
       type: "change", board: record.device, kind: "connection", key: record.event,
       item: { event: record.event, path: record.path }, at: record.at.toISOString(),
     });
     await this.consoleSink?.connection(record);
+    return true;
   }
 
   private async write(
@@ -116,7 +120,7 @@ export class EventProcessor
       console.error("[pg] write failed:", error instanceof Error ? error.message : error);
       this.notifications.send({
         type: "alert", source: "database", board, kind, key,
-        message: "Database write failed; data was not stored", at: new Date().toISOString(),
+        message: "Database write failed or its outcome is unknown", at: new Date().toISOString(),
       });
       return null;
     }

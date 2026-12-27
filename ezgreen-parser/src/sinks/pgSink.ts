@@ -9,6 +9,7 @@ export class PgSink implements ReadingSink
 {
   private readonly lastStored = new Map<string, Map<string, string>>();
   private readonly pending = new Map<string, Promise<void>>();
+  private readonly uncertainReading = new Map<string, { id: string; record: string }>();
 
   constructor(private readonly pool: pg.Pool)
   {
@@ -17,6 +18,10 @@ export class PgSink implements ReadingSink
   reading(record: ReadingRecord, eventId?: string): Promise<boolean>
   {
     return this.enqueue(record.device, async () => {
+      const serialized = JSON.stringify(record);
+      const priorUncertain = this.uncertainReading.get(record.device);
+      if(priorUncertain && (priorUncertain.id !== eventId || priorUncertain.record !== serialized))
+        this.uncertainReading.delete(record.device);
       const m = record.message;
 
       if(!("timestamp" in m))
@@ -36,8 +41,12 @@ export class PgSink implements ReadingSink
         if(previous?.get(record.key) === signature) return false;
         await this.writeReading(database, record);
         return true;
+      }, () => {
+        if(eventId !== undefined) this.uncertainReading.set(record.device, { id: eventId, record: serialized });
       });
-      if(!result.stored || !result.applied) return result.stored;
+      const uncertain = eventId !== undefined && this.uncertainReading.get(record.device)?.id === eventId;
+      this.uncertainReading.delete(record.device);
+      if(!result.stored || (!result.applied && !uncertain)) return result.stored;
       const stored = previous ?? new Map<string, string>();
 
       stored.set(record.key, signature);
@@ -146,6 +155,7 @@ export class PgSink implements ReadingSink
   connection(record: ConnectionRecord, eventId?: string): Promise<void>
   {
     return this.enqueue(record.device, async () => {
+      this.uncertainReading.delete(record.device);
       try
       {
         const result = await this.persist(eventId, "connection", record, async (database) => {
@@ -230,6 +240,7 @@ export class PgSink implements ReadingSink
     kind: "reading" | "unparsed" | "connection",
     record: ReadingRecord | UnparsedRecord | ConnectionRecord,
     operation: (database: Queryable) => Promise<boolean>,
+    onUncertainCommit?: () => void,
   ): Promise<{ stored: boolean; applied: boolean }>
   {
     if(eventId === undefined) return { stored: await operation(this.pool), applied: true };
@@ -262,7 +273,12 @@ export class PgSink implements ReadingSink
         stored = await operation(client);
         await client.query("UPDATE ingestion_receipts SET stored = $2 WHERE event_id = $1", [eventId, stored]);
       }
-      await client.query("COMMIT");
+      try { await client.query("COMMIT"); }
+      catch(error)
+      {
+        if(inserted.rowCount !== 0) onUncertainCommit?.();
+        throw error;
+      }
       return { stored, applied: inserted.rowCount !== 0 };
     }
     catch(error)

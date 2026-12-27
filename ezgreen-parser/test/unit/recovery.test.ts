@@ -1,0 +1,203 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { RecoveryJournal } from "../../src/recovery/journal.js";
+import { RecoveryQueue } from "../../src/recovery/queue.js";
+import { decodeRecoveryEvent, type RecoveryEvent } from "../../src/recovery/record.js";
+import { messageKey, parseMessage } from "../../src/serial/serialProtocol.js";
+
+const directories: string[] = [];
+
+async function directory(): Promise<string>
+{
+  const path = await mkdtemp(join(tmpdir(), "ezgreen-recovery-test-"));
+  directories.push(path);
+  return path;
+}
+
+function connection(): RecoveryEvent
+{
+  return { id: randomUUID(), type: "connection", record: {
+    device: "board", path: "port", event: "connected", at: new Date("2026-01-02T03:04:05.000Z"),
+  } };
+}
+
+afterEach(async () => {
+  for(const path of directories.splice(0)) await rm(path, { recursive: true, force: true });
+});
+
+describe("recovery records", () =>
+{
+  it("round-trips original records and timestamps without changing their serialized form", () =>
+  {
+    const line = "dl;1;2;3;4;120;310";
+    const message = parseMessage(line, "plant");
+    const at = new Date("2026-01-02T03:04:05.000Z");
+    const events: RecoveryEvent[] = [
+      { id: randomUUID(), type: "reading", record: {
+        device: "board", key: messageKey(message), kind: message.kind, line, message, receivedAt: at,
+      } },
+      { id: randomUUID(), type: "unparsed", record: {
+        device: "board", path: "port", line: "\0broken", reason: "invalid", receivedAt: at, gapMs: 3, chunkBytes: 7,
+      } },
+      { id: randomUUID(), type: "connection", record: {
+        device: "board", path: "port", event: "disconnected", at,
+      } },
+    ];
+    for(const event of events)
+    {
+      const serialized = JSON.stringify(event);
+      const decoded = decodeRecoveryEvent(serialized);
+      expect(decoded).toEqual(event);
+      expect(JSON.stringify(decoded.record)).toBe(JSON.stringify(event.record));
+    }
+  });
+
+  describe("recovery journal", () =>
+  {
+    it("orders staged events and retains them across reopening until removed", async () =>
+    {
+      const path = await directory();
+      const sync = vi.fn(async () => {});
+      const journal = await RecoveryJournal.open(path, sync);
+      const events = [connection(), connection(), connection()];
+      const names = await Promise.all(events.map((event) => journal.stage(event)));
+      expect(names).toEqual([...names].sort());
+      const reopened = await RecoveryJournal.open(path, sync);
+      expect((await reopened.entries()).map((entry) => entry.event)).toEqual(events);
+      await reopened.remove(names[0]);
+      expect((await reopened.entries()).map((entry) => entry.event)).toEqual(events.slice(1));
+      const next = await reopened.stage(connection());
+      expect(next > names[2]).toBe(true);
+      expect(sync).toHaveBeenCalledWith(path);
+    });
+
+    describe("recovery queue", () =>
+    {
+      it("preserves order per board while allowing other boards to progress", async () =>
+      {
+        const path = await directory();
+        const journal = await RecoveryJournal.open(path, async () => {});
+        const first = connection();
+        const second = connection();
+        const other = connection();
+        other.record.device = "other";
+        let failed = true;
+        const process = vi.fn(async (event: RecoveryEvent) => !(event.id === first.id && failed));
+        const report = vi.fn();
+        const queue = new RecoveryQueue(journal, process, report, 60000);
+        try
+        {
+          await Promise.all([queue.stage(first), queue.stage(second), queue.stage(other)]);
+          await vi.waitFor(() => expect(process.mock.calls.some(([event]) => event.id === other.id)).toBe(true));
+          expect(process.mock.calls.map(([event]) => event.id)).toEqual([first.id, other.id]);
+          expect((await journal.entries()).map((entry) => entry.event.id)).toEqual([first.id, second.id]);
+          failed = false;
+          queue.retry();
+          await vi.waitFor(async () => expect(await journal.entries()).toHaveLength(0));
+          expect(process.mock.calls.map(([event]) => event.id)).toEqual([first.id, other.id, first.id, second.id]);
+          expect(report).not.toHaveBeenCalled();
+        }
+        finally { await queue.close(); }
+      });
+
+      it("replays pending events after a restart", async () =>
+      {
+        const path = await directory();
+        const journal = await RecoveryJournal.open(path, async () => {});
+        const process = vi.fn(async () => false);
+        const queue = new RecoveryQueue(journal, process, vi.fn(), 60000);
+        const event = connection();
+        await queue.stage(event);
+        await vi.waitFor(() => expect(process).toHaveBeenCalledOnce());
+        await queue.close();
+        const reopened = await RecoveryJournal.open(path, async () => {});
+        const replay = vi.fn(async () => true);
+        const next = new RecoveryQueue(reopened, replay, vi.fn(), 60000);
+        try
+        {
+          next.retry();
+          await vi.waitFor(async () => expect(await reopened.entries()).toHaveLength(0));
+          expect(replay).toHaveBeenCalledWith(event);
+        }
+        finally { await next.close(); }
+      });
+
+      it("reports replay corruption and preserves the file", async () =>
+      {
+        const path = await directory();
+        const journal = await RecoveryJournal.open(path, async () => {});
+        const name = await journal.stage(connection());
+        await writeFile(join(path, name), "corrupted");
+        const report = vi.fn();
+        const queue = new RecoveryQueue(journal, vi.fn(), report, 60000);
+        try
+        {
+          queue.retry();
+          await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
+          expect(await readdir(path)).toEqual([name]);
+        }
+        finally { await queue.close(); }
+      });
+    });
+
+    it("recovers a complete temporary file and rejects damaged files without deleting them", async () =>
+    {
+      const path = await directory();
+      const sync = async () => {};
+      const journal = await RecoveryJournal.open(path, sync);
+      const event = connection();
+      const name = await journal.stage(event);
+      const temporary = name.replace(/\.json$/, ".tmp");
+      await rename(join(path, name), join(path, temporary));
+      const reopened = await RecoveryJournal.open(path, sync);
+      expect(await reopened.entries()).toEqual([{ name, event }]);
+      const file = join(path, name);
+      const original = await readFile(file, "utf8");
+      await writeFile(file, original.replace("connected", "disconnect"));
+      await expect(reopened.entries()).rejects.toThrow("checksum");
+      expect(await readdir(path)).toEqual([name]);
+    });
+
+    it("reports directory flush failures and preserves the staged file", async () =>
+    {
+      const path = await directory();
+      const sync = vi.fn(async () => {});
+      const journal = await RecoveryJournal.open(path, sync);
+      sync.mockRejectedValueOnce(new Error("disk failure"));
+      const event = connection();
+      await expect(journal.stage(event)).rejects.toThrow("disk failure");
+      sync.mockRejectedValueOnce(new Error("still unavailable"));
+      await expect(journal.entries()).rejects.toThrow("still unavailable");
+      const reopened = await RecoveryJournal.open(path, async () => {});
+      expect((await reopened.entries()).map((entry) => entry.event)).toEqual([event]);
+    });
+
+    it("fails explicitly on incomplete temporary files", async () =>
+    {
+      const path = await directory();
+      const name = `00000000000000000001-${randomUUID()}.tmp`;
+      await writeFile(join(path, name), "{");
+      await expect(RecoveryJournal.open(path, async () => {})).rejects.toThrow();
+      expect(await readdir(path)).toEqual([name]);
+    });
+  });
+
+  it("rejects malformed or inconsistent events instead of replaying them", () =>
+  {
+    const message = parseMessage("gw;1;700;1");
+    const event = {
+      id: randomUUID(), type: "reading", record: {
+        device: "board", key: messageKey(message), kind: message.kind, line: "gw;1;700;1",
+        message, receivedAt: "2026-01-02T03:04:05.000Z",
+      },
+    };
+    expect(() => decodeRecoveryEvent(JSON.stringify({ ...event, id: "invalid" }))).toThrow();
+    expect(() => decodeRecoveryEvent(JSON.stringify({ ...event, record: { ...event.record, receivedAt: "not a date" } }))).toThrow();
+    expect(() => decodeRecoveryEvent(JSON.stringify({ ...event, record: { ...event.record, line: "gw;1;800;1" } }))).toThrow();
+    expect(() => decodeRecoveryEvent(JSON.stringify({ ...event, record: { ...event.record, key: "wrong" } }))).toThrow();
+    expect(() => decodeRecoveryEvent("{")).toThrow();
+  });
+});

@@ -238,6 +238,20 @@ are committed. Report file, capacity, and replay errors explicitly rather than
 claiming data is safe. Notifications themselves remain fire-and-forget under
 PAR-032; replayed committed data generates new change notifications.
 
+The current opt-in implementation uses `PARSER_RECOVERY_DIR`, a pre-existing
+private directory owned by one parser process. Each version-1 file contains a
+checksummed, structured event and UUID. The parser flushes the temporary file,
+renames it, and flushes the directory before attempting a PostgreSQL write.
+On startup it validates and promotes complete temporary files; incomplete or
+corrupt files are retained and explicitly reported. Replay preserves board
+order, skips a board whose write failed, and retries pending work. Migration
+013 records the event UUID and fingerprint in the same transaction as the
+write, so a retry after an uncertain commit does not insert that event twice.
+The directory and its ancestors are synced on startup; unsupported directory
+sync is an explicit startup failure. Target Linux crash testing is still
+required. Without this setting, the legacy direct-write path remains and failed
+writes are not retained.
+
 Historical rows are retained unless a separate database cleanup operation is
 performed directly in PostgreSQL. Parser and Controller/API application
 operations do not hard-delete history.

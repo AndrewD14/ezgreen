@@ -267,10 +267,13 @@ then the [website tasks](../website/tasks.md) and
   commits and restarts. Emit change notifications only after committed replay;
   remove files only after successful processing. Surface disk and replay
   failures explicitly (PAR-033).
-  Progress: migration 013 and the PostgreSQL sink support transactional
-  ingestion receipts for idempotent retries, including conflicting-ID
-  detection. Recovery files, replay, and integration into event processing
-  are not implemented; failed writes are not yet retained.
+  Progress: migration 013, the PostgreSQL sink, and an opt-in Linux recovery
+  journal stage events before writes and replay them with transactional
+  receipts. Simulated failures, restart, and uncertain commits are tested
+  against disposable PostgreSQL. Actual target-filesystem crash durability,
+  live service outage behavior, sustained throughput, and complete end-to-end
+  coverage remain to be verified. Without the recovery directory, failed
+  writes are still lost.
 
 ## 8. Deployment
 
@@ -323,6 +326,9 @@ Run against simulated boards (PT-041), the `ezgreen_e2e` database
   restart in recovery files, one outage notice is delivered, and no change
   notification is sent before commit. Recovery inserts each record once;
   file or replay failures are reported.
+  Progress: a disposable-database test exercises staged readings, restart,
+  an uncertain committed write, and replay. Actual PostgreSQL shutdown,
+  simulator collection throughout the outage, and target Linux storage remain.
 - [x] **PT-099** Controller/API down: reading and storing continue. Verified
   with a loopback endpoint that rejects notification connections.
 - [ ] **PT-100** Registry changes in the database take effect without a
