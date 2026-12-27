@@ -255,7 +255,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const info = await pool.query(`SELECT d.reply_type, d.source_number, d.fields, d.raw_line
         FROM device_information_replies d JOIN boards b ON b.id = d.board_id WHERE b.name = 'equipment-test'`);
       expect(info.rows).toEqual([{
-        reply_type: "fan", source_number: 3, fields: ["1", "2", "3", "2"], raw_line: "dF;3;1;2;3;2",
+        reply_type: "fan", source_number: 3, fields: [1, 2, 3, 2], raw_line: "dF;3;1;2;3;2",
       }]);
       const missing = parseMessage("gw;4;725;130");
       await expect(sink.reading({

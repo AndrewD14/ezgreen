@@ -4,10 +4,10 @@ import type { SerialDeviceConfig } from "./serialUsb.js";
 export const DEFAULT_BAUD_RATE = 1000000;
 
 const piDevices: SerialDeviceConfig[] = [
-  { name: "p1MCU", port: "/dev/ttyP1MCU", baudRate: DEFAULT_BAUD_RATE },
-  { name: "p2MCU", port: "/dev/ttyP2MCU", baudRate: DEFAULT_BAUD_RATE },
-  { name: "envMCU", port: "/dev/ttyEnvMCU", baudRate: DEFAULT_BAUD_RATE },
-  { name: "winMCU", port: "/dev/ttyWinMCU", baudRate: DEFAULT_BAUD_RATE },
+  { name: "p1MCU", boardType: "plant", port: "/dev/ttyP1MCU", baudRate: DEFAULT_BAUD_RATE },
+  { name: "p2MCU", boardType: "plant", port: "/dev/ttyP2MCU", baudRate: DEFAULT_BAUD_RATE },
+  { name: "envMCU", boardType: "environment", port: "/dev/ttyEnvMCU", baudRate: DEFAULT_BAUD_RATE },
+  { name: "winMCU", boardType: "window", port: "/dev/ttyWinMCU", baudRate: DEFAULT_BAUD_RATE },
 ];
 
 // Dev boards on the Windows machine; serial numbers pin them even if COM numbers change.

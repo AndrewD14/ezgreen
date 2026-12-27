@@ -8,6 +8,7 @@ import {
   type PortInfo,
   type SerialDeviceConfig,
   type SerialDeviceStatus,
+  type BoardType,
 } from "./serial/serialUsb.js";
 import type { ConnectionEventKind, ConnectionRecord, ReadingRecord, UnparsedRecord } from "./sinks/sink.js";
 
@@ -204,7 +205,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     this.devices.set(config.name, device);
 
     device.on("data", (line) => {
-      this.handleLine(config.name, device, line);
+      this.handleLine(config.name, device, line, config.boardType);
     });
 
     device.on("status", (status) => {
@@ -226,10 +227,10 @@ export class Collector extends EventEmitter<CollectorEvents>
     await this.tryOpen(device);
   }
 
-  private handleLine(name: string, device: SerialDevice, line: string): void
+  private handleLine(name: string, device: SerialDevice, line: string, boardType?: BoardType): void
   {
     const receivedAt = new Date();
-    const message = parseMessage(line);
+    const message = parseMessage(line, boardType);
 
     if(message.kind === "unknown")
     {

@@ -73,6 +73,10 @@ Database events are ordered per board. A value enters the deduplication
 cache only after its write succeeds, so a failed write cannot suppress a
 later identical reading. An unchanged value does not trigger a change
 notification.
+Device-information fields are stored in documented order with numeric values
+decoded, including scaled fields. The `dl` reply requires a board type to
+distinguish plant water-level information from environmental light-sensor
+information. The unresolved `dZ` field list is retained as raw fields.
 
 ### Board initialization
 

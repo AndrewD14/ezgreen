@@ -47,6 +47,44 @@ describe("parseMessage", () =>
   });
 
   it.each([
+    ["dp;1;4550;8000", "plantSettings", [45.5, 80]],
+    ["ds;1;2;3;4;120;310", "plantSensor", [2, 3, 4, 1.2, 3.1]],
+    ["dv;1;2;3;4;5;6", "plantValve", [2, 3, 4, 5, 6]],
+    ["dw;1;2", "plantPumpAssignment", [2]],
+    ["dW;1;2;3;4", "waterPump", [2, 3, 4]],
+    ["dF;1;2;3;4;5", "fan", [2, 3, 4, 5]],
+    ["dT;1;2;3;4;5;6;7;8;9", "heater", [2, 3, 4, 5, 6, 7, 8, 9]],
+    ["dH;1;2;3;4;5", "humidifier", [2, 3, 4, 5]],
+    ["dh;1;s;2;3;4;5;4;4", "humidityTempSensor", ["s", 2, 3, 4, 5, "4", "4"]],
+    ["dL;1;2;3;4;5", "light", [2, 3, 4, 5]],
+  ])("parses device information %s with typed fields", (line, device, fields) =>
+  {
+    expect(parseMessage(line)).toEqual({ kind: "deviceInfo", device, id: 1, fields });
+  });
+
+  it("uses the board type to distinguish the two dl reply forms", () =>
+  {
+    expect(parseMessage("dl;1;2;3;4;120;310", "plant")).toEqual({
+      kind: "deviceInfo", device: "waterLevelSensor", id: 1, fields: [2, 3, 4, 1.2, 3.1],
+    });
+    expect(parseMessage("dl;1;2;3;4;5;4;4", "environment")).toEqual({
+      kind: "deviceInfo", device: "luminositySensor", id: 1, fields: [2, 3, 4, 5, "4", "4"],
+    });
+    for(const [line, board] of [
+      ["dl;1;2;3;4;120;310", undefined],
+      ["dl;1;2;3;4;120;310", "environment"],
+      ["dl;1;2;3;4;5;4;4", "plant"],
+      ["dp;1;bad;5000", "plant"],
+      ["dh;1;s;2;3;4;5;44;4", "environment"],
+      ["dh;1;s;2;3;4;5;\x07;4", "environment"],
+      ["U101;bad\0command", "plant"],
+    ] as const)
+    {
+      expect(parseMessage(line, board).kind).toBe("unknown");
+    }
+  });
+
+  it.each([
     ["P001", "Plant not found", "plant"],
     ["P002", "Water-level sensor not found", "waterLevelSensor"],
     ["P003", "Water pump not found", "pump"],

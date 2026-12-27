@@ -16,6 +16,7 @@ export type SerialDeviceStatus =
 export interface SerialDeviceConfig
 {
   name: string;
+  boardType?: BoardType;
   /** Expected OS path; used as fallback when serialNumber is absent or not found. */
   port: string;
   baudRate: number;

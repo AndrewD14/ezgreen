@@ -128,7 +128,9 @@ then the [website tasks](../website/tasks.md) and
   dependency.
   Progress: `cfgok` is recognized as the board acknowledgement; `dn` is
   not treated as an incoming acknowledgement. Both `wc` window reply forms
-  are parsed. Formatting and remaining reply types are still outstanding.
+  are parsed, as are documented plant and environmental device-information
+  replies other than the unresolved `dZ` fields. Formatting and remaining
+  reply types are still outstanding.
 - [x] **PT-031 Error codes.** Parse every `P###`, `E###`, `W###`, and
   `U###` code with parameters read per the code's parameter column and the
   description from the command reference (PAR-014). Keep the existing

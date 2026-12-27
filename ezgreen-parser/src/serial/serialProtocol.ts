@@ -1,6 +1,8 @@
 // Parses replies from the greenhouse Arduinos ("Greenhouse Serial Message Formatting").
 // Outgoing commands are not handled here.
 
+import type { BoardType } from "./serialUsb.js";
+
 export type OnOff = "on" | "off";
 export type WindowPosition = "front" | "side" | "top";
 export type WindowState = "open" | "closed";
@@ -13,7 +15,13 @@ export type DeviceInfoType =
   | "humidityTempSensor"
   | "light"
   | "luminositySensor"
-  | "zone";
+  | "zone"
+  | "plantSettings"
+  | "plantSensor"
+  | "plantValve"
+  | "plantPumpAssignment"
+  | "waterLevelSensor"
+  | "waterPump";
 
 export type ParsedMessage =
   | { kind: "plantMoisture"; plant: number; value: number; wateringAttempt: number; timestamp: number }
@@ -29,7 +37,7 @@ export type ParsedMessage =
   | { kind: "zoneHumidifier"; zone: number; state: OnOff; timestamp: number }
   | { kind: "windowState"; position: WindowPosition; state: WindowState; timestamp: number }
   | { kind: "windowAutomatic"; frontOpen: boolean; frontClose: boolean; sideOpen: boolean; sideClose: boolean; topOpen: boolean; topClose: boolean; timestamp: number }
-  | { kind: "deviceInfo"; device: DeviceInfoType; id: number; fields: string[] }
+  | { kind: "deviceInfo"; device: DeviceInfoType; id: number; fields: (string | number)[] }
   | { kind: "ready" }
   | ErrorMessage
   | { kind: "unknown"; reason: string };
@@ -143,14 +151,26 @@ const ERROR_TABLES: Record<string, { scope: ErrorScope; table: Record<string, Er
   U: { scope: "board", table: BOARD_ERRORS },
 };
 
-const DEVICE_INFO_PREFIX: Record<string, DeviceInfoType> = {
-  dF: "fan",
-  dT: "heater",
-  dH: "humidifier",
-  dh: "humidityTempSensor",
-  dL: "light",
-  dl: "luminositySensor",
-  dZ: "zone",
+type InfoField = "integer" | "scaled" | "char";
+
+const DEVICE_INFO: Record<string, { device: DeviceInfoType; fields: InfoField[] }> = {
+  dp: { device: "plantSettings", fields: ["scaled", "scaled"] },
+  ds: { device: "plantSensor", fields: ["integer", "integer", "integer", "scaled", "scaled"] },
+  dv: { device: "plantValve", fields: ["integer", "integer", "integer", "integer", "integer"] },
+  dw: { device: "plantPumpAssignment", fields: ["integer"] },
+  dW: { device: "waterPump", fields: ["integer", "integer", "integer"] },
+  dF: { device: "fan", fields: ["integer", "integer", "integer", "integer"] },
+  dT: { device: "heater", fields: ["integer", "integer", "integer", "integer", "integer", "integer", "integer", "integer"] },
+  dH: { device: "humidifier", fields: ["integer", "integer", "integer", "integer"] },
+  dh: { device: "humidityTempSensor", fields: ["char", "integer", "integer", "integer", "integer", "char", "char"] },
+  dL: { device: "light", fields: ["integer", "integer", "integer", "integer"] },
+};
+
+const WATER_LEVEL_INFO: { device: DeviceInfoType; fields: InfoField[] } = {
+  device: "waterLevelSensor", fields: ["integer", "integer", "integer", "scaled", "scaled"],
+};
+const LUMINOSITY_INFO: { device: DeviceInfoType; fields: InfoField[] } = {
+  device: "luminositySensor", fields: ["integer", "integer", "integer", "integer", "char", "char"],
 };
 
 const WINDOW_POSITION: Record<string, WindowPosition> = { f: "front", s: "side", t: "top" };
@@ -252,7 +272,33 @@ function parseError(code: string, fields: string[]): ParsedMessage
   return message;
 }
 
-function parseFields(prefix: string, f: string[]): ParsedMessage
+function parseDeviceInfo(prefix: string, f: string[], boardType?: BoardType): ParsedMessage | null
+{
+  if(prefix === "dZ") return { kind: "deviceInfo", device: "zone", id: int(f, 1, "id"), fields: f.slice(2) };
+  let info = DEVICE_INFO[prefix];
+
+  if(prefix === "dl")
+  {
+    if(boardType === "plant") info = WATER_LEVEL_INFO;
+    else if(boardType === "environment") info = LUMINOSITY_INFO;
+    else throw new FieldError("board type is required to interpret dl");
+  }
+
+  if(!info) return null;
+  if(f.length !== info.fields.length + 2) throw new FieldError(`expected ${info.fields.length} information field(s)`);
+  const fields = info.fields.map((type, index) => {
+    const field = index + 2;
+    const label = `field ${index + 1}`;
+
+    if(type === "integer") return int(f, field, label);
+    if(type === "scaled") return scaled(f, field, label);
+    if(!/^[\x20-\x7e]$/.test(f[field])) throw new FieldError(`${label} must be a printable character`);
+    return f[field];
+  });
+  return { kind: "deviceInfo", device: info.device, id: int(f, 1, "id"), fields };
+}
+
+function parseFields(prefix: string, f: string[], boardType?: BoardType): ParsedMessage
 {
   switch(prefix)
   {
@@ -343,9 +389,9 @@ function parseFields(prefix: string, f: string[]): ParsedMessage
 
     default:
     {
-      const device = DEVICE_INFO_PREFIX[prefix];
+      const info = parseDeviceInfo(prefix, f, boardType);
 
-      if(device) return { kind: "deviceInfo", device, id: int(f, 1, "id"), fields: f.slice(2) };
+      if(info) return info;
 
       return { kind: "unknown", reason: `unrecognized prefix "${prefix}"` };
     }
@@ -377,8 +423,10 @@ export function messageKey(message: ParsedMessage): string
   }
 }
 
-export function parseMessage(line: string): ParsedMessage
+export function parseMessage(line: string, boardType?: BoardType): ParsedMessage
 {
+  if(line.includes("\0")) return { kind: "unknown", reason: "NUL character in message" };
+
   // Some replies are documented wrapped in parens or with ':' after the prefix; normalize both.
   const normalized = line.trim().replace(/^\((.*)\)$/, "$1").replace(/^([A-Za-z]{2}):/, "$1;");
 
@@ -394,7 +442,7 @@ export function parseMessage(line: string): ParsedMessage
   {
     if(/^[PEWU]\d{3}$/.test(prefix)) return parseError(prefix, fields);
 
-    return parseFields(prefix, fields);
+    return parseFields(prefix, fields, boardType);
   }
   catch(err)
   {
