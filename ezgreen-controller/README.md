@@ -15,7 +15,7 @@ the parser's separate `PARSER_API_SECRET` in both services and enable its
 read-only API. The parser and website secrets must differ.
 `PARSER_NOTIFICATION_SECRET` configures the separate parser notification
 authentication boundary. Committed board-error reports can create grouped
-alerts and signal the internal `alert` topic. Other parser events still return
+alerts and signal `alert` and applicable broad page topics. Other parser events still return
 503. The parser drops failed notifications, so missed errors are not yet
 reconciled and alerts are not reliable. Error clearing and connection-alert
 lifecycle are not implemented.

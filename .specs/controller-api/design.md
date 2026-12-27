@@ -329,9 +329,11 @@ handle duplicate and out-of-order notifications without reopening an alert
 for an older disconnection after a reconnection.
 
 The board-error handler creates one open alert per source and does not reopen
-one for a report dated before its recorded closure. It currently signals only
-`alert`: plant, dashboard and environment error refreshes, clearing, and
-disconnection alerts remain unimplemented. Concurrent clearing must be
+one for a report dated before its recorded closure. A new plant error signals
+`alert`, `plant`, and `dashboard`; a new environment or window error signals
+`alert` and `environment`. Narrow plant-error topics remain unimplemented
+because historical board assignments are not reliably identifiable. Clearing
+and disconnection alerts remain unimplemented; concurrent clearing must be
 coordinated with error processing. The parser may drop notifications; missed
 reports are not yet reconciled into alerts.
 

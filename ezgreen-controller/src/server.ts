@@ -150,9 +150,17 @@ export async function createServer(
       try
       {
         const alertId = await storeBoardAlert(pool, event);
-        if(alertId) void topicHub.publish(["alert"], alertId).catch((error: unknown) => {
-          request.log.error({ err: error }, "Failed to publish board alert refresh");
-        });
+        if(alertId)
+        {
+          const affected = event.detail.scope === "plant" ? ["plant", "dashboard"]
+            : event.detail.scope === "environment" || event.detail.scope === "window" ? ["environment"] : [];
+          void Promise.all([
+            topicHub.publish(["alert"], alertId),
+            ...(affected.length ? [topicHub.publish(affected)] : []),
+          ]).catch((error: unknown) => {
+            request.log.error({ err: error }, "Failed to publish board alert refresh");
+          });
+        }
         return { accepted: true };
       }
       catch(error)

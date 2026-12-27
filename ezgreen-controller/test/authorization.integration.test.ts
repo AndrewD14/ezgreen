@@ -410,7 +410,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
       await once(socket, "open");
       const subscribed = once(socket, "message");
-      socket.send(JSON.stringify({ type: "subscribe", topics: ["alert"] }));
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["alert", "plant", "dashboard", "environment"] }));
       await subscribed;
       const messages: object[] = [];
       socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
@@ -422,10 +422,14 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await send({ ...event, at: "2026-01-04T00:00:00.000Z" })).statusCode).toBe(409);
       expect((await pool.query("SELECT count(*)::integer AS count FROM parser_notification_receipts")).rows[0].count).toBe(0);
       expect((await send(event)).statusCode).toBe(200);
-      await vi.waitFor(() => expect(messages).toHaveLength(1));
+      await vi.waitFor(() => expect(messages).toHaveLength(3));
       const alerts = await pool.query("SELECT id, board_id, message FROM alerts WHERE parser_error_source IS NOT NULL");
       expect(alerts.rows).toEqual([{ id: expect.any(String), board_id: board, message: "alert-board: Sensor disconnected" }]);
-      expect(messages[0]).toEqual({ type: "refresh", topic: "alert", resourceId: alerts.rows[0].id });
+      expect(messages).toEqual(expect.arrayContaining([
+        { type: "refresh", topic: "alert", resourceId: alerts.rows[0].id },
+        { type: "refresh", topic: "plant" },
+        { type: "refresh", topic: "dashboard" },
+      ]));
       const readHeaders = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
       const open = await app.inject({ method: "GET", url: "/internal/alerts/open", headers: readHeaders });
       expect(open.json().alerts).toContainEqual(expect.objectContaining({
@@ -443,7 +447,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const other = { ...event, eventId: randomUUID(), detail: { ...detail, plant: 2 } };
       const results = await Promise.all([send(repeat), send(other), send({ ...other, eventId: randomUUID() })]);
       expect(results.map((result) => result.statusCode)).toEqual([200, 200, 200]);
-      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      await vi.waitFor(() => expect(messages).toHaveLength(6));
       expect((await pool.query("SELECT count(*)::integer AS count FROM alerts WHERE parser_error_source IS NOT NULL")).rows[0].count).toBe(2);
       expect((await pool.query("SELECT count(*)::integer AS count FROM device_errors WHERE device = 'alert-board'")).rows[0].count).toBe(3);
       expect((await pool.query("SELECT count(*)::integer AS count FROM parser_notification_receipts")).rows[0].count).toBe(4);
@@ -454,8 +458,18 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await pool.query(`INSERT INTO device_errors (device, scope, code, description, plant, received_at)
         VALUES ('alert-board', 'plant', 'P007', 'Sensor disconnected', 1, $1)`, [newAt]);
       expect((await send({ ...event, eventId: randomUUID(), at: newAt })).statusCode).toBe(200);
-      await vi.waitFor(() => expect(messages).toHaveLength(3));
+      await vi.waitFor(() => expect(messages).toHaveLength(9));
       expect((await pool.query("SELECT count(*)::integer AS count FROM alerts WHERE parser_error_source IS NOT NULL AND closed_at IS NULL")).rows[0].count).toBe(2);
+      await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('alert-environment', 'environment', 'alert-environment-port', 1000000)`);
+      await pool.query(`INSERT INTO device_errors (device, scope, code, description, target_type, target, received_at)
+        VALUES ('alert-environment', 'environment', 'E004', 'Fan not found', 'fan', 3, $1)`, [at]);
+      const environment = { ...event, eventId: randomUUID(), board: "alert-environment", key: "error:E004",
+        message: "Fan not found", detail: { ...detail, scope: "environment", code: "E004",
+          description: "Fan not found", plant: null, target: "fan", targetId: 3 } };
+      expect((await send(environment)).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toHaveLength(11));
+      expect(messages).toContainEqual({ type: "refresh", topic: "environment" });
     }
     finally { await app.close(); }
   }, 30000);
