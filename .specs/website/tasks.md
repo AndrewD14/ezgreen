@@ -74,7 +74,7 @@ for end-to-end tests.
 - [ ] **WT-014 Shared pieces.** Status banners for lost live connection and
   unavailable services (WEB-011); last-updated, not-live, disabled, and
   no-board markers (WEB-012, WEB-089); action result display for rejected,
-  sent, confirmed, board error, no reply, and partial failure (WEB-013);
+  pending recovery, sent, confirmed, board error, no reply, and partial failure (WEB-013);
   confirmation dialog (WEB-014); sun-times attribution (WEB-007); loading
   and error states.
 - [B] **WT-015 Final navbar labels.** Final page labels, icons, and

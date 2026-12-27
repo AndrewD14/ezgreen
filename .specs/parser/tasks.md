@@ -261,6 +261,12 @@ then the [website tasks](../website/tasks.md) and
   whether it has connected since start-up, and the latest message per
   source, where a source's error stays shown until it clears (PAR-025).
   Report database link status (PAR-027).
+- [ ] **PT-075 Database outage recovery.** Durably retain pending reading and
+  diagnostic inserts in local recovery files, replay after PostgreSQL returns,
+  preserve original timestamps, and prevent duplicates across uncertain
+  commits and restarts. Emit change notifications only after committed replay;
+  remove files only after successful processing. Surface disk and replay
+  failures explicitly (PAR-033).
 
 ## 8. Deployment
 
@@ -309,8 +315,10 @@ Run against simulated boards (PT-041), the `ezgreen_e2e` database
   devices with no board are not sent.
 - [ ] **PT-097** Command API: per-board ordering, rejection of unknown,
   disconnected, or disabled boards, maintenance disable and resume.
-- [ ] **PT-098** Database outage: reading continues, alerts are sent, no
-  change notification is sent, and the database link status is reported.
+- [ ] **PT-098** Database outage: reading continues, pending inserts survive
+  restart in recovery files, one outage notice is delivered, and no change
+  notification is sent before commit. Recovery inserts each record once;
+  file or replay failures are reported.
 - [x] **PT-099** Controller/API down: reading and storing continue. Verified
   with a loopback endpoint that rejects notification connections.
 - [ ] **PT-100** Registry changes in the database take effect without a

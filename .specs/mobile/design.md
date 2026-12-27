@@ -106,7 +106,8 @@ role.
 Cache only what improves screen continuity and responsiveness. Cached readings
 must carry timestamps and must be marked stale when disconnected. On sign-out,
 clear user-specific data, pending screen state, and subscriptions. Never queue
-control actions for later transmission.
+control actions on the phone for later transmission. A server-accepted action
+pending database recovery is displayed as pending until its outcome is known.
 
 ## Foreground live refresh and battery
 

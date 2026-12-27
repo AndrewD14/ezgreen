@@ -39,7 +39,7 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
 ## 2. Identity, permissions, and errors
 
 - [ ] **CT-010 Result and error model.** One result shape that separates
-  rejected, accepted, written, confirmed, board error, no reply, and
+  rejected, pending recovery, accepted, written, confirmed, board error, no reply, and
   partial failure, and one error shape for validation, permission,
   database, parser, board connection, and board-reported errors, with no
   secrets sent to clients (API-017–019).
@@ -76,7 +76,8 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   right board command with the protocol module, for plant, environmental,
   and window boards (API-011, API-015, API-016).
 - [ ] **CT-022 Notification endpoint.** Receive the parser's change, alert,
-  and status notifications (PAR-017) and store alerts before signaling.
+  and status notifications (PAR-017) and store alerts before signaling,
+  except for the database-outage emergency notice (API-035).
 - [ ] **CT-023 Topics and relay.** Map each change to its broad and narrow
   topics (the website's "Page topics" table), authorize subscriptions,
   remove them when permissions change, and relay refresh-only signals to
@@ -84,6 +85,14 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   topic names in [design.md](design.md).
 - [ ] **CT-024 Board initialization status.** Expose each board's
   initialization and connection state from the parser (API-017).
+- [ ] **CT-025 Database outage recovery.** Send one emergency outage notice
+  to previously authorized live connections; durably stage eligible user
+  changes and report them as pending. Revalidate identity, permissions, and
+  constraints after recovery before applying; commit configuration before
+  sending any board command. Survive restarts and uncertain database commits
+  without duplicate changes; never silently retry an uncertain board command.
+  Explicitly report storage and replay failures.
+  Remove recovery files only after all entries are durably processed (API-035).
 
 ## 4. Reads
 
@@ -193,7 +202,8 @@ reports partial failures (API-015, API-019).
   ranges, window temperatures (`W001`), and heating/cooling set points
   (`E022`, `E023`).
 - [ ] **CT-081** Permissions: forged user IDs and roles are ignored, regular
-  users are denied developer actions, and a database outage denies access.
+  users are denied ADMIN actions, and a database outage denies protected
+  execution while eligible changes may be staged under API-035.
   Progress: these cases are tested for `/internal/me`, including a disposable
   PostgreSQL role-revocation test. Future actions and subscriptions remain.
 - [ ] **CT-082** Command mapping produces the exact command for each action.
@@ -219,6 +229,10 @@ reports partial failures (API-015, API-019).
   initialization of any board does not send them.
 - [ ] **CT-094** Return to automatic fires at the day/night change and
   catches up when the window board reconnects.
+- [ ] **CT-095** Database outage: previously authorized clients receive one
+  emergency notice; queued actions remain pending across restart, never reach
+  boards before commit, and database changes replay once. Revoked or conflicting
+  actions fail visibly; full disks and uncertain outcomes do not report success.
 
 End-to-end tests through the website and app are in the
 [website tasks](../website/tasks.md) and [mobile tasks](../mobile/tasks.md).

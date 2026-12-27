@@ -228,9 +228,15 @@ unit and notification preferences, alarms, and alerts. Category values and
 authentication remain undecided; the schema does not invent them. Alarm
 alerts have at most one open row per alarm while retaining closed history.
 The parser continues serial work for other boards through one board's failures.
-When PostgreSQL is unavailable, the parser exposes the database-link failure,
-does not claim writes succeeded, and sends an alert to the Controller/API when
-possible. It does not emit a data-change notification for a failed write.
+When PostgreSQL is unavailable, the parser exposes the database-link failure
+and durably stores pending readings and diagnostics in local recovery file
+storage. It does not claim writes succeeded or emit a data-change notification
+until replay commits. Recovery entries retain their original timestamps and
+stable identifiers; processing must tolerate a crash or an uncertain commit
+without inserting duplicates. Remove a recovery file only after its entries
+are committed. Report file, capacity, and replay errors explicitly rather than
+claiming data is safe. Notifications themselves remain fire-and-forget under
+PAR-032; replayed committed data generates new change notifications.
 
 Historical rows are retained unless a separate database cleanup operation is
 performed directly in PostgreSQL. Parser and Controller/API application
@@ -266,6 +272,6 @@ state does not affect other board supervisors.
 
 ## Requirement traceability
 
-Primary coverage: PAR-001–PAR-032. Serial format and command semantics are
+Primary coverage: PAR-001–PAR-033. Serial format and command semantics are
 defined by [GreenhouseCommands.md](../GreenhouseCommands.md), not duplicated
 here.

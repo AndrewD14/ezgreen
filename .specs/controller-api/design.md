@@ -94,6 +94,29 @@ records sensor and diagnostic data and notifies the Controller/API after
 committed writes. Configuration-changing requests must make the database
 result and board synchronization status separately visible.
 
+When PostgreSQL is unavailable, the controller sends one database-outage
+notice to connections already authorized before the outage. This emergency
+notice is an exception to store-before-signal: it cannot depend on a working
+database, and it is not a claim that data was committed. Do not repeatedly
+signal the same outage for each failed insert.
+
+Eligible user changes are durably staged in local recovery file storage with
+a pending result. Allow staging only for a valid session whose relevant
+permission was verified before the outage; re-check the account, permissions,
+and current constraints after recovery before applying an action. No board
+command is sent during the outage. Replayed configuration is committed before
+its board command is sent; board write and confirmation remain distinct.
+Rejected or conflicting entries must have a visible failure outcome.
+
+Recovery files contain only required structured operation data rather than
+executable SQL, and must be protected from unauthorized local access.
+Durable identifiers and transactional deduplication are required for an
+uncertain commit or a crash during replay. Preserve retained work and report
+storage, capacity, and replay errors explicitly. Delete a recovery file only
+after all entries have been durably processed, including recording failures.
+Parser readings and diagnostics follow PAR-033; the exact file layout and
+coordination between services remain implementation work.
+
 Soft delete is the only application delete operation. Deleted resources leave
 active configuration and views but retain rows and history. Restore is
 rejected if required hardware conflicts with an active resource; otherwise its
@@ -138,8 +161,9 @@ coalescing are still open.
 ## Alerts and mobile notifications
 
 Persist alerts independently from notification delivery. Connected clients
-receive authorized alert refresh signals. A mobile notification is a separate
-delivery path and follows all three constraints:
+receive authorized alert refresh signals. The database-outage notice described
+above is the exception while persistence is unavailable. A mobile
+notification is a separate delivery path and follows all three constraints:
 
 1. Only categories designated important may be delivered while the app is
    backgrounded or closed.
@@ -208,8 +232,9 @@ the parser in the board's normal command order (API-028).
 Return explicit, non-secret errors for validation, permission, database,
 parser, board, and board-reported failures. Keep internal diagnostics detailed
 enough for operators without exposing credentials or sensitive internals to
-clients. A database outage must deny permission-sensitive operations when
-authorization cannot be verified.
+clients. A database outage must deny permission-sensitive execution when
+authorization cannot be verified; staging and later revalidation follow
+API-035.
 
 The service should keep unrelated requests and boards progressing when one
 board is slow. Limits for request concurrency, WebSocket clients, pools, and

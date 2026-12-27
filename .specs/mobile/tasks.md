@@ -139,8 +139,9 @@ effects as the matching website page.
 - [ ] **MT-050** Live connection: releases on background and screen off,
   re-subscribes and fetches once on return, combines close signals into one
   fetch, does not poll while connected.
-- [ ] **MT-051** Commands are never queued offline or resent after
-  reconnecting; each result kind is shown correctly.
+- [ ] **MT-051** Commands are never queued by the phone offline or silently
+  resent after reconnecting; server-side database-recovery actions are shown
+  as pending, and each result kind is shown correctly.
 - [ ] **MT-052** Notification rules: a turned-off category or the all-off
   switch never shows a notification, with the app open or closed.
 - [ ] **MT-053** Side menu: only allowed screens, current screen marked,
