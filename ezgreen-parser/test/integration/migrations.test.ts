@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { createServer } from "node:net";
 import pg from "pg";
 import { resetE2eDatabase } from "../../scripts/e2e-reset-runner.mjs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -10,7 +11,7 @@ import { formatCommand } from "../../src/serial/commands.js";
 import { Collector } from "../../src/collector.js";
 import { E2E_BOARDS, Simulator } from "../../src/simulator/simulator.js";
 import { EventProcessor } from "../../src/notifications/eventProcessor.js";
-import type { ParserNotification } from "../../src/notifications/client.js";
+import { NotificationClient, type ParserNotification } from "../../src/notifications/client.js";
 import { loadSchedulePlan } from "../../src/sun/schedules.js";
 import { loadBoardRegistry } from "../../src/db/boardRegistry.js";
 
@@ -782,6 +783,54 @@ describe.skipIf(!enabled)("database migrations", () =>
       if(collector) await collector.stop();
       await simulator.stop();
       await sink.close();
+    }
+  }, 30000);
+
+  it("keeps storing simulated readings when the Controller/API is unavailable", async () =>
+  {
+    runScript("scripts/reset-e2e-db.mjs", { ...process.env, E2E_DB_NAME: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    const simulator = new Simulator([{ name: "e2e:plant", type: "plant", port: 0 }], 0, 25);
+    const unavailable = createServer((socket) => socket.destroy());
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failures: unknown[] = [];
+    let collector: Collector | undefined;
+    try
+    {
+      await new Promise<void>((resolve, reject) => {
+        unavailable.once("error", reject);
+        unavailable.listen(0, "127.0.0.1", resolve);
+      });
+      const address = unavailable.address();
+      if(!address || typeof address === "string") throw new Error("Missing test listener address");
+      const processor = new EventProcessor(sink, new NotificationClient(`http://127.0.0.1:${address.port}/events`, 250));
+      await simulator.start();
+      collector = new Collector({
+        simulatorEnabled: true,
+        configs: [{ name: "e2e:plant", boardType: "plant", port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      });
+      collector.on("reading", (record) => { void processor.reading(record).catch((error: unknown) => failures.push(error)); });
+      await collector.start();
+      await collector.send("e2e:plant", "ap;1;1;1;1;1.2;3.1;40;70");
+      await collector.send("e2e:plant", "dn");
+      await vi.waitFor(async () => {
+        expect((await pool.query("SELECT COUNT(*)::int AS count FROM plant_moisture WHERE device = 'e2e:plant' AND value = 2.25")).rows[0].count).toBe(1);
+        expect(log).toHaveBeenCalledWith("[controller] notification dropped:", expect.any(String));
+      });
+      simulator.boards[0].send("pm;1;250;1;1770000000");
+      await vi.waitFor(async () => {
+        expect((await pool.query("SELECT COUNT(*)::int AS count FROM plant_moisture WHERE device = 'e2e:plant' AND value = 2.5")).rows[0].count).toBe(1);
+      });
+      expect(failures).toEqual([]);
+    }
+    finally
+    {
+      if(collector) await collector.stop();
+      await simulator.stop();
+      await sink.close();
+      if(unavailable.listening) await new Promise<void>((resolve, reject) => unavailable.close((error) => error ? reject(error) : resolve()));
+      log.mockRestore();
     }
   }, 30000);
 });

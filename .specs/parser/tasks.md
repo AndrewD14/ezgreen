@@ -304,7 +304,8 @@ Run against simulated boards (PT-041), the `ezgreen_e2e` database
   disconnected, or disabled boards, maintenance disable and resume.
 - [ ] **PT-098** Database outage: reading continues, alerts are sent, no
   change notification is sent, and the database link status is reported.
-- [ ] **PT-099** Controller/API down: reading and storing continue.
+- [x] **PT-099** Controller/API down: reading and storing continue. Verified
+  with a loopback endpoint that rejects notification connections.
 - [ ] **PT-100** Registry changes in the database take effect without a
   restart.
 
