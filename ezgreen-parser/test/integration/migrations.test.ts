@@ -14,13 +14,14 @@ import { EventProcessor } from "../../src/notifications/eventProcessor.js";
 import { NotificationClient, type ParserNotification } from "../../src/notifications/client.js";
 import { loadSchedulePlan } from "../../src/sun/schedules.js";
 import { loadBoardRegistry } from "../../src/db/boardRegistry.js";
+import { loadPlantConfiguration } from "../../src/db/plantConfiguration.js";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
 
 describe.skipIf(!enabled)("database migrations", () =>
 {
   const suffix = randomUUID().replaceAll("-", "");
-  const databases = [`fresh_${suffix}_e2e`, `legacy_${suffix}_e2e`, `invalid_${suffix}_e2e`, `seed_${suffix}_e2e`, `schedule_${suffix}_e2e`, `registry_${suffix}_e2e`];
+  const databases = [`fresh_${suffix}_e2e`, `legacy_${suffix}_e2e`, `invalid_${suffix}_e2e`, `seed_${suffix}_e2e`, `schedule_${suffix}_e2e`, `registry_${suffix}_e2e`, `plant_${suffix}_e2e`];
   const created: string[] = [];
   let settings: ReturnType<typeof databaseSettings>;
   let admin: pg.Client;
@@ -307,6 +308,72 @@ describe.skipIf(!enabled)("database migrations", () =>
       const changed = await loadBoardRegistry(pool);
       expect(changed).toHaveLength(2);
       expect(changed[0]).toMatchObject({ id: id("plant"), portPath: "/dev/new-plant", baudRate: 57600 });
+    }
+    finally
+    {
+      await pool.end();
+    }
+  }, 30000);
+
+  it("plans plant configuration from active board assignments and reports unavailable hardware", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[6] });
+    const pool = new pg.Pool({ ...settings, database: databases[6] });
+    try
+    {
+      const board = await pool.query(`
+        INSERT INTO boards (name, board_type, port_path, baud_rate, plant_read_interval_seconds)
+        VALUES ('plant', 'plant', '/dev/plant', 1000000, 60) RETURNING id
+      `);
+      const boardId: string = board.rows[0].id;
+      await pool.query("INSERT INTO board_relay_expanders (board_id, serial_bus, expander_board, relay_count) VALUES ($1, 1, 2, 4)", [boardId]);
+      const plants = await pool.query(`
+        INSERT INTO plants (name, device, plant, board_id, moisture_low, moisture_high, watering_enabled, pot_size, plant_type)
+        VALUES ('configured', 'plant', 1, $1, 40, 70, true, 3, 4),
+               ('no board sensor', 'plant', 2, $1, 30, 60, false, NULL, NULL),
+               ('deleted', 'plant', 3, $1, 30, 60, false, NULL, NULL)
+        RETURNING id, plant
+      `, [boardId]);
+      const plantId = (number: number): string => plants.rows.find((row) => row.plant === number).id;
+      await pool.query("UPDATE plants SET deleted_at = now() WHERE id = $1", [plantId(3)]);
+      const devices = await pool.query(`
+        INSERT INTO devices (name, device_type, board_id, device_number, serial_bus, expander_board, port, relay,
+                             calibration_low, calibration_high, assigned_plant_id, enabled)
+        VALUES ('moisture', 'moisture_sensor', $1, NULL, 1, 2, 3, NULL, 1, 3, $2, true),
+               ('valve', 'valve', $1, NULL, 1, 2, NULL, 5, NULL, NULL, $2, true),
+               ('pump', 'water_pump', $1, 7, 1, 2, NULL, 6, NULL, NULL, NULL, true),
+               ('water', 'water_level_sensor', $1, 8, 1, 2, 4, NULL, NULL, NULL, NULL, true),
+               ('disabled water', 'water_level_sensor', $1, 9, 1, 2, 5, NULL, NULL, NULL, NULL, false),
+               ('orphan sensor', 'moisture_sensor', NULL, NULL, 1, 2, 6, NULL, 1, 3, $3, true)
+        RETURNING id, name
+      `, [boardId, plantId(1), plantId(2)]);
+      const pumpId: string = devices.rows.find((row) => row.name === "pump").id;
+      await pool.query("INSERT INTO plant_water_pumps (plant_id, pump_device_id) VALUES ($1, $2)", [plantId(1), pumpId]);
+      const plan = await loadPlantConfiguration(pool, boardId);
+      expect(plan.commands).toEqual([
+        "re;1;2;4\n", "pt;60\n", "aW;7;1;2;6\n", "aw;8;1;2;4\n",
+        "ap;1;1;2;3;1;3;40;70\n", "pe;1;1\n", "pv;1;3;4;2;5;7\n",
+      ]);
+      expect(plan.notices).toEqual([{ plant: 2, message: expect.stringContaining("No enabled moisture sensor") }]);
+      await pool.query("UPDATE plants SET moisture_low = 45 WHERE id = $1", [plantId(1)]);
+      expect((await loadPlantConfiguration(pool, boardId)).commands).toContain("ap;1;1;2;3;1;3;45;70\n");
+      await pool.query("UPDATE devices SET enabled = false WHERE id = $1", [pumpId]);
+      const missingPump = await loadPlantConfiguration(pool, boardId);
+      expect(missingPump.commands.some((command) => command.startsWith("aW;") || command.startsWith("pv;"))).toBe(false);
+      expect(missingPump.notices).toContainEqual({ plant: 1, message: expect.stringContaining("unavailable") });
+      await pool.query("UPDATE devices SET enabled = true WHERE id = $1", [pumpId]);
+      await pool.query("UPDATE devices SET calibration_low = NULL WHERE name = 'moisture'");
+      await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("dry calibration");
+      await pool.query("UPDATE devices SET calibration_low = 1 WHERE name = 'moisture'");
+      await pool.query(`
+        INSERT INTO devices (name, device_type, board_id, device_number, serial_bus, expander_board, port)
+        VALUES ('duplicate water', 'water_level_sensor', $1, 8, 1, 2, 9)
+      `, [boardId]);
+      await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("Duplicate water_level_sensor number 8");
+      await pool.query("UPDATE devices SET deleted_at = now() WHERE name = 'duplicate water'");
+      await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [boardId]);
+      await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("unavailable");
+      expect((await pool.query("SELECT 1 AS ok")).rows[0].ok).toBe(1);
     }
     finally
     {

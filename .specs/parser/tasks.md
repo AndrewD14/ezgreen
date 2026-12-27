@@ -199,6 +199,10 @@ then the [website tasks](../website/tasks.md) and
   `cfgok` before collecting data and reporting success. On failure, keep
   the board uninitialized, send an alert, and retry (PAR-022, PAR-030,
   API-033).
+  Progress: plant-board settings and active assignments can be loaded as a
+  consistent, validated command plan; missing moisture sensors and unavailable
+  watering hardware are omitted and reported. This plan is not sent to boards
+  yet. Environmental configuration and the handshake remain.
   One-stage heaters additionally need firmware confirmation of the unused
   stage-2 `aT` fields before their initialization commands can be generated.
 - [B] **PT-054 Window board initialization.** How a window board signals

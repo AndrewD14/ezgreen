@@ -130,7 +130,16 @@ Every successful serial open starts a fresh initialization generation:
 
 A disconnect invalidates outstanding initialization work. A reconnect always
 starts from the current database configuration rather than resuming a partial
-send. Other boards continue reading while one board initializes.
+send. The user confirmed that a board's configuration is empty after its USB
+connection is reopened. Other boards continue reading while one board initializes.
+
+The plant configuration loader reads a repeatable-read snapshot and plans
+relay expanders, reading intervals, enabled water sensors and pumps, and
+active plant/sensor/valve assignments. Plants without an enabled sensor on
+the board and unavailable watering hardware are omitted with notices; the
+board skips hardware that was not configured. Invalid required values and
+duplicate water-sensor or pump numbers fail the plan instead of being silently
+ignored. The loader does not send commands or signal initialization success.
 
 The `dn`/`cfgok` handshake for window boards is not established by the command
 reference and remains an open decision; no distinct completion behavior is
