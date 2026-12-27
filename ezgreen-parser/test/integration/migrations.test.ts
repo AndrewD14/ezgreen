@@ -12,13 +12,14 @@ import { E2E_BOARDS, Simulator } from "../../src/simulator/simulator.js";
 import { EventProcessor } from "../../src/notifications/eventProcessor.js";
 import type { ParserNotification } from "../../src/notifications/client.js";
 import { loadSchedulePlan } from "../../src/sun/schedules.js";
+import { loadBoardRegistry } from "../../src/db/boardRegistry.js";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
 
 describe.skipIf(!enabled)("database migrations", () =>
 {
   const suffix = randomUUID().replaceAll("-", "");
-  const databases = [`fresh_${suffix}_e2e`, `legacy_${suffix}_e2e`, `invalid_${suffix}_e2e`, `seed_${suffix}_e2e`, `schedule_${suffix}_e2e`];
+  const databases = [`fresh_${suffix}_e2e`, `legacy_${suffix}_e2e`, `invalid_${suffix}_e2e`, `seed_${suffix}_e2e`, `schedule_${suffix}_e2e`, `registry_${suffix}_e2e`];
   const created: string[] = [];
   let settings: ReturnType<typeof databaseSettings>;
   let admin: pg.Client;
@@ -273,6 +274,38 @@ describe.skipIf(!enabled)("database migrations", () =>
       await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [boardId]);
       await expect(loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "initialization")).rejects.toThrow("unavailable");
       expect((await pool.query("SELECT 1 AS ok")).rows[0].ok).toBe(1);
+    }
+    finally
+    {
+      await pool.end();
+    }
+  }, 30000);
+
+  it("loads current board registry changes while retaining disabled boards for diagnostics", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[5] });
+    const pool = new pg.Pool({ ...settings, database: databases[5] });
+    try
+    {
+      expect(await loadBoardRegistry(pool)).toEqual([]);
+      const inserted = await pool.query(`
+        INSERT INTO boards (name, board_type, port_path, baud_rate, enabled, maintenance_disabled)
+        VALUES ('plant', 'plant', '/dev/plant', 1000000, true, false),
+               ('environment', 'environment', '/dev/environment', 1000000, false, false),
+               ('window', 'window', '/dev/window', 1000000, true, true)
+        RETURNING id, name
+      `);
+      const id = (name: string): string => inserted.rows.find((row) => row.name === name).id;
+      expect(await loadBoardRegistry(pool)).toEqual([
+        { id: id("plant"), name: "plant", type: "plant", portPath: "/dev/plant", baudRate: 1000000, enabled: true, maintenanceDisabled: false },
+        { id: id("environment"), name: "environment", type: "environment", portPath: "/dev/environment", baudRate: 1000000, enabled: false, maintenanceDisabled: false },
+        { id: id("window"), name: "window", type: "window", portPath: "/dev/window", baudRate: 1000000, enabled: true, maintenanceDisabled: true },
+      ]);
+      await pool.query("UPDATE boards SET port_path = '/dev/new-plant', baud_rate = 57600 WHERE name = 'plant'");
+      await pool.query("UPDATE boards SET deleted_at = now() WHERE name = 'window'");
+      const changed = await loadBoardRegistry(pool);
+      expect(changed).toHaveLength(2);
+      expect(changed[0]).toMatchObject({ id: id("plant"), portPath: "/dev/new-plant", baudRate: 57600 });
     }
     finally
     {

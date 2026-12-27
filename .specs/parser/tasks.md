@@ -181,6 +181,9 @@ then the [website tasks](../website/tasks.md) and
 - [ ] **PT-050 Registry sync.** Load boards from PostgreSQL and pick up
   added, changed, disabled, and soft-deleted boards without a restart.
   Remove the hard-coded `devices.config.ts` list (PAR-021).
+  Progress: a tested registry loader returns active and disabled boards with
+  stable database IDs, and excludes soft-deleted boards. Collector
+  reconciliation and removal of the hard-coded list remain outstanding.
 - [ ] **PT-051 Connection supervisor.** One supervisor per board: find its
   udev symlink, open it at the stored baud rate, track the connection
   states in PAR-012, record connect and disconnect events, and reconnect

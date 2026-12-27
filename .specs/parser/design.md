@@ -174,6 +174,9 @@ port path, baud rate, enabled and maintenance-disabled flags, timestamps, and
 soft-deletion time. Names and port paths are unique among non-deleted boards;
 restoring a board with a conflicting active name or path must fail. Production
 port paths must be udev symlinks; simulator paths require the simulator switch.
+The registry loader returns disabled boards for diagnostics, excludes
+soft-deleted boards, and propagates database errors. Collector reconciliation
+with the loaded registry is not implemented yet.
 The new `devices` registry begins empty rather than importing the legacy sensor
 tables. It records hardware type, optional board, address, calibration, enabled
 state, soft-deletion time, and plant or zone assignment. Assignments reference
