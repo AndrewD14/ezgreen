@@ -66,10 +66,22 @@ test database.
 Alternatively, copy `.env.e2e.example` to `.env.e2e`, edit it locally, and run
 `node --env-file=.env.e2e scripts/reset-e2e-db.mjs`. The normal `.env` is not
 overwritten. The seeded simulator addresses are documented in
-`sql/e2e-seed.sql`; the simulator itself remains to be implemented.
+`sql/e2e-seed.sql` and match the simulator's default boards.
 The parser accepts `sim://127.0.0.1:PORT` (or loopback IPv6) only with
 `SIMULATOR_ENABLED=1` and `NODE_ENV=development` or `test`; it refuses
 simulator connections in production or when the environment is unspecified.
+
+Build and run the simulator with `npm run build` and `npm run simulator`.
+Set `SIMULATOR_ENABLED=1` and `NODE_ENV=development` or `test` first.
+The default control API is `http://127.0.0.1:17600`. `GET /boards` lists
+boards; `POST /boards/{name}/action` accepts JSON actions:
+`{"action":"send","line":"P007;1"}`, `{"action":"disconnect"}`,
+`{"action":"silent","enabled":true}`, and
+`{"action":"skipCfgok","enabled":true}`. Board names in URLs must be
+percent-encoded. Run `npm run simulator -- --help` for port and board options.
+The simulator currently handles selected configuration and test commands;
+unsupported commands return `U101` and are logged. Full command behavior
+remains under development.
 
 Database integration tests are opt-in: set `RUN_DATABASE_INTEGRATION=1` and
 run `npm test`. They create uniquely named `_e2e` databases and drop only those

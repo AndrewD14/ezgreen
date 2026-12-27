@@ -1,0 +1,283 @@
+import { createServer, type Server, type Socket } from "node:net";
+import { createInterface, type Interface } from "node:readline";
+import type { BoardType } from "../serial/boardType.js";
+import { parseCommand, type ParsedCommand } from "../serial/commands.js";
+
+export interface SimulatedBoardConfig
+{
+  name: string;
+  type: BoardType;
+  port: number;
+}
+
+export class SimulatorStateError extends Error {}
+
+function numberArg(command: ParsedCommand, index: number): number
+{
+  const value = command.args[index];
+
+  if(typeof value !== "number") throw new Error(`Invalid numeric argument for ${command.name}`);
+  return value;
+}
+
+function booleanArg(command: ParsedCommand, index: number): boolean
+{
+  const value = command.args[index];
+
+  if(typeof value !== "boolean") throw new Error(`Invalid boolean argument for ${command.name}`);
+  return value;
+}
+
+function stringArg(command: ParsedCommand, index: number): string
+{
+  const value = command.args[index];
+
+  if(typeof value !== "string") throw new Error(`Invalid string argument for ${command.name}`);
+  return value;
+}
+
+/** A loopback-only board simulator. Configuration commands do not invent acknowledgements. */
+export class SimulatedBoard
+{
+  private readonly server: Server;
+  private socket: Socket | null = null;
+  private reader: Interface | null = null;
+  private timer: NodeJS.Timeout | null = null;
+  private readonly plants = new Set<number>();
+  private readonly waterSensors = new Set<number>();
+  private readonly zones = new Set<number>();
+  private readonly climateSensors = new Set<number>();
+  private readonly lightSensors = new Set<number>();
+  private readonly automatic = new Map<string, boolean>();
+  private readonly windows = new Map<string, string>([["f", "c"], ["s", "c"], ["t", "c"]]);
+  private configured = false;
+  private silent = false;
+  private skipCfgok = false;
+  private clockOffsetMs = 0;
+
+  constructor(readonly config: SimulatedBoardConfig, private readonly intervalMs = 1000)
+  {
+    if(!config.name || !Number.isInteger(config.port) || config.port < 0 || config.port > 65535)
+    {
+      throw new Error("Invalid simulator board name or port");
+    }
+    if(!Number.isInteger(intervalMs) || intervalMs < 1) throw new Error("Invalid simulator reading interval");
+    this.server = createServer((socket) => this.accept(socket));
+    this.server.on("error", (error) => console.error(`[sim:${this.config.name}] ${error.message}`));
+  }
+
+  get port(): number
+  {
+    const address = this.server.address();
+
+    if(!address || typeof address === "string") throw new Error("Simulator board is not listening");
+    return address.port;
+  }
+
+  async start(): Promise<void>
+  {
+    await new Promise<void>((resolve, reject) => {
+      this.server.once("error", reject);
+      this.server.listen(this.config.port, "127.0.0.1", () => {
+        this.server.removeListener("error", reject);
+        resolve();
+      });
+    });
+    this.timer = setInterval(() => this.emitReadings(), this.intervalMs);
+  }
+
+  async stop(): Promise<void>
+  {
+    if(this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.reader?.close();
+    this.socket?.destroy();
+    if(this.server.listening)
+    {
+      await new Promise<void>((resolve, reject) => this.server.close((error) => error ? reject(error) : resolve()));
+    }
+  }
+
+  setSilent(value: boolean): void { this.silent = value; }
+  setSkipCfgok(value: boolean): void { this.skipCfgok = value; }
+
+  disconnect(): void
+  {
+    if(!this.socket || this.socket.destroyed) throw new SimulatorStateError("Board is not connected");
+    this.socket.destroy();
+  }
+
+  send(line: string): void
+  {
+    if(!line || /[\r\n\0]/.test(line) || line.length > 4096) throw new Error("Invalid simulator line");
+    if(!this.socket || this.socket.destroyed) throw new SimulatorStateError("Board is not connected");
+    if(this.silent) throw new SimulatorStateError("Board is silent");
+    this.socket.write(`${line}\n`);
+  }
+
+  private accept(socket: Socket): void
+  {
+    if(this.socket && !this.socket.destroyed)
+    {
+      socket.destroy();
+      return;
+    }
+    this.socket = socket;
+    this.configured = false;
+    this.plants.clear();
+    this.waterSensors.clear();
+    this.zones.clear();
+    this.climateSensors.clear();
+    this.lightSensors.clear();
+    this.reader = createInterface({ input: socket, crlfDelay: Infinity });
+    this.reader.on("line", (line) => this.handleLine(line));
+    socket.on("error", (error) => console.error(`[sim:${this.config.name}] ${error.message}`));
+    socket.on("close", () => {
+      if(this.socket === socket)
+      {
+        this.reader?.close();
+        this.reader = null;
+        this.socket = null;
+      }
+    });
+  }
+
+  private output(line: string): void
+  {
+    if(!this.silent && this.socket && !this.socket.destroyed) this.socket.write(`${line}\n`);
+  }
+
+  private timestamp(): number { return Math.floor((Date.now() + this.clockOffsetMs) / 1000); }
+
+  private handleLine(line: string): void
+  {
+    const command = parseCommand(this.config.type, line);
+
+    if(!command)
+    {
+      this.output(`U101;${line}`);
+      return;
+    }
+    const time = this.timestamp();
+
+    switch(command.name)
+    {
+      case "plant.clock":
+      case "environment.clock":
+      case "window.clock":
+        this.clockOffsetMs = new Date(numberArg(command, 0), numberArg(command, 1) - 1, numberArg(command, 2),
+          numberArg(command, 3), numberArg(command, 4), numberArg(command, 5)).getTime() - Date.now();
+        break;
+      case "plant.initialize": this.plants.clear(); this.configured = false; break;
+      case "plant.addPlant": this.plants.add(numberArg(command, 0)); break;
+      case "plant.updatePlant":
+        if(!this.plants.has(numberArg(command, 0))) this.output(`P017;${numberArg(command, 0)}`);
+        break;
+      case "plant.removePlant": this.plants.delete(numberArg(command, 0)); break;
+      case "plant.addWaterLevelSensor": this.waterSensors.add(numberArg(command, 0)); break;
+      case "plant.removeWaterLevelSensor": this.waterSensors.delete(numberArg(command, 0)); break;
+      case "plant.done":
+      case "environment.done":
+        this.configured = true;
+        if(!this.skipCfgok) this.output("cfgok");
+        break;
+      case "plant.readPlant": this.plantReading(numberArg(command, 0), time); break;
+      case "plant.readWaterLevel": this.waterReading(numberArg(command, 0), time); break;
+      case "environment.addZone": this.zones.add(numberArg(command, 0)); break;
+      case "environment.removeZone": this.zones.delete(numberArg(command, 0)); break;
+      case "environment.addDht22":
+      case "environment.addCht832x":
+      case "environment.addSht45": this.climateSensors.add(numberArg(command, 0)); break;
+      case "environment.removeHumiditySensor": this.climateSensors.delete(numberArg(command, 0)); break;
+      case "environment.addLuminositySensor": this.lightSensors.add(numberArg(command, 0)); break;
+      case "environment.removeLuminositySensor": this.lightSensors.delete(numberArg(command, 0)); break;
+      case "environment.readHumidity":
+        this.sensorReading("gh", numberArg(command, 0), this.climateSensors, "E013", 5500, time);
+        break;
+      case "environment.readTemperature":
+        this.sensorReading("gt", numberArg(command, 0), this.climateSensors, "E013", 7200, time);
+        break;
+      case "environment.readLuminosity":
+        this.sensorReading("gl", numberArg(command, 0), this.lightSensors, "E016", 50000, time);
+        break;
+      case "environment.cooling":
+        this.output(`zF;${numberArg(command, 0)};${booleanArg(command, 1) ? "on" : "off"};${time}`);
+        break;
+      case "environment.humidifiers":
+        this.output(`zH;${numberArg(command, 0)};${booleanArg(command, 1) ? "on" : "off"};${time}`);
+        break;
+      case "environment.heating":
+      {
+        const zone = numberArg(command, 0);
+        const stage = numberArg(command, 1);
+        this.output(stage ? `zT;${zone};${stage};on;${time}` : `zT;${zone};off;${time}`);
+        break;
+      }
+      case "window.automatic":
+        this.automatic.set(`${stringArg(command, 0)}${stringArg(command, 1)}`, booleanArg(command, 2));
+        break;
+      case "window.readAutomatic": this.outputAutomatic(time); break;
+      case "window.control":
+      {
+        const position = stringArg(command, 0);
+        const action = stringArg(command, 1);
+        if(action === "s") break;
+        for(const target of position === "a" ? ["f", "s", "t"] : [position])
+        {
+          this.windows.set(target, action);
+          this.output(`wc;${target};${action};${time}`);
+        }
+        break;
+      }
+      default:
+        console.warn(`[sim:${this.config.name}] unsupported command ${command.name}`);
+        this.output(`U101;${line}`);
+    }
+  }
+
+  private plantReading(id: number, time: number): void
+  {
+    this.output(this.plants.has(id) ? `pm;${id};225;0;${time}` : `P001;${id}`);
+  }
+
+  private waterReading(id: number, time: number): void
+  {
+    this.output(this.waterSensors.has(id) ? `gw;${id};725;${time}` : `P002;${id}`);
+  }
+
+  private sensorReading(prefix: string, id: number, sensors: Set<number>, error: string, value: number, time: number): void
+  {
+    this.output(sensors.has(id) ? `${prefix};${id};${value};${time}` : `${error};${id}`);
+  }
+
+  private outputAutomatic(time: number): void
+  {
+    const flags = ["fo", "fc", "so", "sc", "to", "tc"].map((key) => this.automatic.get(key) ? 1 : 0);
+    this.output(`wc;${flags.join(";")};${time}`);
+  }
+
+  private emitReadings(): void
+  {
+    if(!this.socket || this.socket.destroyed || this.silent) return;
+    const time = this.timestamp();
+
+    if(this.config.type === "plant" && this.configured)
+    {
+      for(const plant of this.plants) this.plantReading(plant, time);
+      for(const sensor of this.waterSensors) this.waterReading(sensor, time);
+    }
+    else if(this.config.type === "environment" && this.configured)
+    {
+      for(const zone of this.zones)
+      {
+        this.output(`gZ;${zone};7200;${time}`);
+        this.output(`gH;${zone};5500;${time}`);
+        this.output(`gL;${zone};50000;${time}`);
+      }
+    }
+    else if(this.config.type === "window")
+    {
+      for(const [position, state] of this.windows) this.output(`wc;${position};${state};${time}`);
+    }
+  }
+}

@@ -103,16 +103,14 @@ then the [website tasks](../website/tasks.md) and
 - [ ] **PT-019 Development seed.** Update `scripts/seed-dev-data.mjs` for
   the new schema: boards, devices, plants, zones, schedules, windows,
   alarms, a developer user, a regular user, and 30 days of readings.
-- [ ] **PT-020 E2E database.** Add `db:e2e:create` (creates `ezgreen_e2e`
+- [x] **PT-020 E2E database.** Add `db:e2e:create` (creates `ezgreen_e2e`
   on the existing PostgreSQL server if missing) and `db:e2e:reset` (drops
   and recreates the schema, runs all migrations, and loads a fixed E2E seed
   that matches the simulator boards). Both scripts refuse to run unless the
   database name ends in `_e2e`. Add `.env.e2e.example`.
   Done when: running `db:e2e:reset` twice in a row leaves the same data, and
   running it against `ezgreen` is refused.
-  Progress: creation, guarded transactional reset, `.env.e2e.example`, and a
-  fixed seed are implemented. Verify the seed against the simulator when
-  PT-041 is implemented.
+  Verified against the default simulator board identities and ports.
 - [B] **PT-021 Data retention.** How long readings, diagnostics, and alert
   history are kept, and a cleanup job if anything is to be removed. No
   cleanup is built until decided. Blocked on the "Database retention"
@@ -161,6 +159,10 @@ then the [website tasks](../website/tasks.md) and
   control API.
   Done when: the parser connects to simulated boards and stores their
   readings, and a test can make a board send `P007` on demand.
+  Progress: the loopback simulator, control API, periodic readings, selected
+  configuration and test commands, and error injection are implemented and
+  tested against PostgreSQL. Remaining commands explicitly report unsupported;
+  device-information behavior and full configuration handling remain.
 
 ## 5. Connections and initialization
 

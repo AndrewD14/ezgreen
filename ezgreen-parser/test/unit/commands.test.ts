@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { COMMANDS, formatCommand } from "../../src/serial/commands.js";
+import { COMMANDS, formatCommand, parseCommand } from "../../src/serial/commands.js";
 
 const cases = [
   ["plant.addPlant", () => formatCommand("plant.addPlant", 1, 2, 3, 4, 1.2, 3.1, 40, 70), "ap;1;2;3;4;1.2;3.1;40;70\n"],
@@ -80,6 +80,17 @@ describe("formatCommand", () =>
   it.each(cases)("formats %s", (_name, format, expected) =>
   {
     expect(format()).toBe(expected);
+    const board = _name.split(".")[0];
+    if(board !== "plant" && board !== "environment" && board !== "window") throw new Error("invalid board");
+    expect(parseCommand(board, expected)?.name).toBe(_name);
+  });
+
+  it("does not recognize malformed or wrong-board commands", () =>
+  {
+    expect(parseCommand("window", "dn\n")).toBeNull();
+    expect(parseCommand("plant", "ca;1;2;3;1\n")).toBeNull();
+    expect(parseCommand("environment", "ca;1;2;3;o\n")).toBeNull();
+    expect(parseCommand("plant", "ts;2025;2;29;0;0;0\n")).toBeNull();
   });
 
   it("covers the complete command catalog", () =>

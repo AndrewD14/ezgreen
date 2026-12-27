@@ -2,10 +2,13 @@ import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import pg from "pg";
 import { resetE2eDatabase } from "../../scripts/e2e-reset-runner.mjs";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { databaseSettings, loadEnv } from "../../scripts/database.mjs";
 import { PgSink } from "../../src/sinks/pgSink.js";
 import { messageKey, parseMessage } from "../../src/serial/serialProtocol.js";
+import { formatCommand } from "../../src/serial/commands.js";
+import { Collector } from "../../src/collector.js";
+import { E2E_BOARDS, Simulator } from "../../src/simulator/simulator.js";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
 
@@ -487,5 +490,57 @@ describe.skipIf(!enabled)("database migrations", () =>
       await rollbackClient.end();
     }
     expect(await snapshot()).toEqual(first);
+  }, 30000);
+
+  it("uses the seeded simulator identities to store readings and an injected P007", async () =>
+  {
+    runScript("scripts/reset-e2e-db.mjs", { ...process.env, E2E_DB_NAME: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    const simulator = new Simulator([{ name: "e2e:plant", type: "plant", port: 0 }], 0, 25);
+    let collector: Collector | undefined;
+    const failures: unknown[] = [];
+    try
+    {
+      const seeded = await pool.query("SELECT name, board_type, port_path FROM boards ORDER BY name");
+      const expected = E2E_BOARDS.map((item) => ({
+        name: item.name, board_type: item.type, port_path: `sim://127.0.0.1:${item.port}`,
+      })).sort((a, b) => a.name.localeCompare(b.name));
+      expect(seeded.rows).toEqual(expected);
+
+      await simulator.start();
+      collector = new Collector({
+        simulatorEnabled: true,
+        configs: [{ name: "e2e:plant", boardType: "plant", port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      });
+      collector.on("reading", (record) => {
+        if(record.message.kind !== "ready") void sink.reading(record).catch((error: unknown) => failures.push(error));
+      });
+      collector.on("connection", (record) => { void sink.connection(record).catch((error: unknown) => failures.push(error)); });
+      collector.on("deviceError", ({ error }) => failures.push(error));
+      await collector.start();
+      await collector.send("e2e:plant", formatCommand("plant.addPlant", 1, 1, 1, 1, 1.2, 3.1, 40, 70).slice(0, -1));
+      await collector.send("e2e:plant", formatCommand("plant.done").slice(0, -1));
+      await vi.waitFor(async () => {
+        const readings = await pool.query("SELECT plant, value FROM plant_moisture WHERE device = 'e2e:plant'");
+        expect(readings.rows).toEqual([{ plant: 1, value: 2.25 }]);
+      });
+      const response = await fetch(`http://127.0.0.1:${simulator.port}/boards/e2e%3Aplant/action`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "send", line: "P007;1" }),
+      });
+      expect(response.status).toBe(200);
+      await vi.waitFor(async () => {
+        const errors = await pool.query("SELECT code, plant FROM device_errors WHERE device = 'e2e:plant'");
+        expect(errors.rows).toEqual([{ code: "P007", plant: 1 }]);
+      });
+      expect(failures).toEqual([]);
+    }
+    finally
+    {
+      if(collector) await collector.stop();
+      await simulator.stop();
+      await sink.close();
+    }
   }, 30000);
 });

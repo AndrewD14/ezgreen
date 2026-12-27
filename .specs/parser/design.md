@@ -84,6 +84,12 @@ documented ranges, and the calendar date before appending the newline.
 `sim://` transports connect only to loopback TCP addresses and require
 `SIMULATOR_ENABLED=1` plus `NODE_ENV=development` or `test`; production
 and unspecified environments refuse simulator connections.
+The simulator control API listens on loopback. `GET /boards` lists simulated
+boards and their ports; `POST /boards/{name}/action` accepts `send` with
+`line`, `disconnect`, or `silent` / `skipCfgok` with a boolean `enabled`.
+Its default boards match the E2E seed. Unsupported commands explicitly return
+`U101` and are logged; the command reference does not define acknowledgements
+for clock and configuration commands, so the simulator does not invent them.
 
 ### Board initialization
 

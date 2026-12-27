@@ -21,6 +21,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "diag": "node scripts/serial-diag.mjs",
+    "simulator": "node dist/simulator/main.js",
     "db:migrate": "node scripts/migrate.mjs",
     "db:schema": "npm run db:migrate",
     "db:e2e:create": "node scripts/create-e2e-db.mjs",
