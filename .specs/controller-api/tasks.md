@@ -52,8 +52,8 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   USER can use normal pages and controls but not ADMIN operations. Deny when
   roles cannot be loaded (API-010, API-022).
   Progress: the shared role check supports ADMIN and USER and fails closed.
-  The existing routes accept either role; future ADMIN routes and
-  subscriptions must apply the appropriate check.
+  Diagnostics and inventory require ADMIN; future routes and subscriptions
+  must apply the appropriate check.
 - [ ] **CT-013 USER permissions.** Implement the approved USER access to
   normal pages and actions, including plants, windows, alarms, and the user's
   own preferences. Deny ADMIN pages and operations (WEB-006, API-010).
@@ -160,6 +160,8 @@ reports partial failures (API-015, API-019).
   change, or remove sensor, clear error, remove (soft delete, `rd;p;p#`,
   sensor released), and restore with the hardware conflict rules
   (WEB-032, WEB-034, WEB-037–039, API-029).
+  Progress: ADMIN and USER can rename active plants in PostgreSQL without a
+  board command. Live refresh and other actions remain.
 - [B] **CT-041 Plant pictures.** Upload and serve plant pictures. Blocked on
   the "Plant images" decision (storage, file types, size, smaller copy for
   cards).

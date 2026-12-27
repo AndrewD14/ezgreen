@@ -173,6 +173,31 @@ export async function createServer(pool: pg.Pool, websiteSecret: string, history
       return reply;
     }
   });
+  app.put<{ Params: { id: string } }>("/internal/plants/:id/name", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid plant ID" } });
+    const body = request.body;
+    if(!body || typeof body !== "object" || Array.isArray(body) ||
+      !("name" in body) || typeof body.name !== "string" || !body.name.trim() || body.name.includes("\0"))
+      return reply.code(400).send({ error: { code: "validation", message: "Plant name is required" } });
+    try
+    {
+      const { rows } = await pool.query<{ id: string; name: string; updatedAt: Date }>(`
+        UPDATE plants SET name = $2, updated_at = now()
+        WHERE id = $1::bigint AND deleted_at IS NULL
+        RETURNING id, name, updated_at AS "updatedAt"
+      `, [request.params.id, body.name.trim()]);
+      if(!rows[0]) return reply.code(404).send({ error: { code: "not_found", message: "Active plant not found" } });
+      return rows[0];
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
   for(const mode of ["full", "recent"] as const) app.get<{ Querystring: Record<string, unknown> }>(`/internal/history/${mode}`, async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;

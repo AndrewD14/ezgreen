@@ -463,8 +463,34 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         method: "GET", url: `/internal/plants/history?status=active&before=${active.nextBefore}`, headers,
       })).json();
       expect(activeNext.items.every((item) => item.deletedAt === null)).toBe(true);
+      const activeId = fixtures.find((item) => item.plantNumber === 2).id;
+      const deletedId = fixtures.find((item) => item.plantNumber === 1).id;
+      const renameUrl = `/internal/plants/${activeId}/name`;
+      expect((await app.inject({ method: "PUT", url: renameUrl, payload: { name: "no identity" } })).statusCode).toBe(401);
+      for(const payload of [{}, { name: "" }, { name: "  " }, { name: "\0" }, { name: 7 }, []])
+        expect((await app.inject({ method: "PUT", url: renameUrl, headers, payload })).statusCode).toBe(400);
+      expect((await app.inject({ method: "PUT", url: "/internal/plants/0/name", headers, payload: { name: "x" } })).statusCode).toBe(400);
+      expect((await app.inject({ method: "PUT", url: `/internal/plants/${deletedId}/name`, headers, payload: { name: "x" } })).statusCode).toBe(404);
+      expect((await app.inject({ method: "PUT", url: "/internal/plants/9223372036854775807/name", headers, payload: { name: "x" } })).statusCode).toBe(404);
+      const renamed = await app.inject({
+        method: "PUT", url: renameUrl, headers, payload: { name: "  Renamed plant  ", userId: admin },
+      });
+      expect(renamed.statusCode).toBe(200);
+      expect(renamed.json()).toEqual({ id: activeId, name: "Renamed plant", updatedAt: expect.any(String) });
+      expect((await pool.query("SELECT name, board_id, plant FROM plants WHERE id = $1", [activeId])).rows[0])
+        .toEqual({ name: "Renamed plant", board_id: board, plant: 2 });
+      const adminRename = await app.inject({
+        method: "PUT", url: renameUrl, headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": admin },
+        payload: { name: "Administrator renamed" },
+      });
+      expect(adminRename.statusCode).toBe(200);
+      const updatedList = (await app.inject({
+        method: "GET", url: `/internal/plants/history?status=active&before=${active.nextBefore}`, headers,
+      })).json();
+      expect(updatedList.items).toContainEqual(expect.objectContaining({ id: activeId, name: "Administrator renamed" }));
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
       expect((await app.inject({ method: "GET", url: "/internal/plants/history", headers })).statusCode).toBe(403);
+      expect((await app.inject({ method: "PUT", url: renameUrl, headers, payload: { name: "unauthorized" } })).statusCode).toBe(403);
     }
     finally { await app.close(); }
   }, 30000);

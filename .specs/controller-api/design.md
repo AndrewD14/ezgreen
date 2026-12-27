@@ -167,6 +167,9 @@ and `before` for ID-descending pages of at most 50, returning `items` and
 recorded board name, plant number, creation time, and deletion time. This
 list reflects current database state rather than a fixed browsing snapshot;
 plant detail, restore, and live refresh remain to be implemented.
+`PUT /internal/plants/{id}/name` allows either role to rename an active
+plant, trims its nonempty name, and saves it without a board command.
+Deleted and missing plants return 404. Live refresh is not yet implemented.
 
 ## ADMIN diagnostics
 

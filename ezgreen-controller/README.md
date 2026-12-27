@@ -142,6 +142,12 @@ includes its ID, name, nullable current `boardId` and `boardName`, the
 nullable deletion time. This is a live list, not a browsing snapshot; plant
 details, restore, and live refresh are not implemented.
 
+`PUT /internal/plants/{id}/name` lets ADMIN and USER rename an active plant
+with `{ "name": "..." }`. Names are trimmed and must not be empty. It returns
+the saved ID, name, and update time; deleted or missing plants return 404.
+This changes only PostgreSQL and sends no board command. Live refresh is not
+implemented yet, so clients must update or reload their own views.
+
 An unverified Linux systemd template is provided in
 `deploy/ezgreen-controller.service`. Adjust its Node.js executable, user,
 paths, and PostgreSQL service name for the target server. Build the controller

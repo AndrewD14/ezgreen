@@ -87,6 +87,13 @@ describe("trusted identity and roles", () =>
       const alerts = await app.inject({ method: "GET", url: "/internal/alerts/open", headers: trusted });
       expect(alerts.statusCode).toBe(503);
       expect(alerts.body).not.toContain("private alert query detail");
+      query.mockResolvedValueOnce({ rows: [{ allowed: true }] })
+        .mockRejectedValueOnce(new Error("private plant update detail"));
+      const rename = await app.inject({
+        method: "PUT", url: "/internal/plants/1/name", headers: trusted, payload: { name: "Plant" },
+      });
+      expect(rename.statusCode).toBe(503);
+      expect(rename.body).not.toContain("private plant update detail");
     }
     finally
     {
