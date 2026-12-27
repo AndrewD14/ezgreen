@@ -112,18 +112,23 @@ describe("board simulator", () =>
     try
     {
       await once(socket, "connect");
-      socket.write("ap;3;1;2;4;1.25;3.5;40;75\nap;3;1;2;4;1.25;3.5;40;75\ndi;p;3\ndi;s;3\n");
+      socket.write("ap;3;1;2;4;1.25;3.5;40;75\nap;3;1;2;4;1.25;3.5;40;75\naW;7;1;2;3\naW;7;1;2;3\naw;6;1;2;4\naw;6;1;2;4\ndi;W;7\ndi;p;3\ndi;s;3\n");
       await vi.waitFor(() => {
         expect(lines).toContain("P012;3");
+        expect(lines).toContain("P016;7");
+        expect(lines).toContain("P014;6");
+        expect(lines).toContain("dW;7;1;2;3");
         expect(lines).toContain("dp;3;4000;7500");
         expect(lines).toContain("ds;3;1;2;4;125;350");
       });
-      socket.write("up;3;p;2;3;5;1.1;3.2;45;70\ndi;p;3\ndi;s;3\nrd;p;3\ndi;p;3\ndi;s;3\n");
+      socket.write("up;3;p;2;3;5;1.1;3.2;45;70\ndi;p;3\ndi;s;3\nrd;p;3\ndi;p;3\ndi;s;3\nrd;W;7\ndi;W;7\nrd;w;6\nrd;w;6\n");
       await vi.waitFor(() => {
         expect(lines).toContain("dp;3;4500;7000");
         expect(lines).toContain("ds;3;2;3;5;110;320");
         expect(lines).toContain("P001;3");
         expect(lines).toContain("P005;3");
+        expect(lines).toContain("P003;7");
+        expect(lines).toContain("P002;6");
       });
     }
     finally

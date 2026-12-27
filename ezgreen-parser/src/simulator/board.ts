@@ -75,6 +75,7 @@ export class SimulatedBoard
   private timer: NodeJS.Timeout | null = null;
   private readonly plants = new Map<number, SimulatedPlant>();
   private readonly waterSensors = new Set<number>();
+  private readonly pumps = new Map<number, [number, number, number]>();
   private readonly zones = new Set<number>();
   private readonly climateSensors = new Map<number, SimulatedSensor>();
   private readonly lightSensors = new Map<number, SimulatedSensor>();
@@ -163,6 +164,7 @@ export class SimulatedBoard
     this.configured = false;
     this.plants.clear();
     this.waterSensors.clear();
+    this.pumps.clear();
     this.zones.clear();
     this.climateSensors.clear();
     this.lightSensors.clear();
@@ -229,11 +231,25 @@ export class SimulatedBoard
         else this.plants.set(id, this.plantConfig(command));
         break;
       }
-      case "plant.removePlant": this.plants.delete(numberArg(command, 0)); break;
+      case "plant.removePlant":
+      {
+        const id = numberArg(command, 0);
+
+        if(!this.plants.delete(id)) this.output(`P001;${id}`);
+        break;
+      }
       case "plant.deviceInfo":
       {
         const kind = stringArg(command, 0);
         const id = numberArg(command, 1);
+        if(kind === "W")
+        {
+          const pump = this.pumps.get(id);
+
+          if(!pump) this.output(`P003;${id}`);
+          else this.output(`dW;${id};${pump.join(";")}`);
+          break;
+        }
         const plant = this.plants.get(id);
 
         if(kind !== "p" && kind !== "s")
@@ -246,8 +262,36 @@ export class SimulatedBoard
         else this.output(`ds;${id};${plant.serialBus};${plant.board};${plant.port};${Math.round(plant.dry * 100)};${Math.round(plant.wet * 100)}`);
         break;
       }
-      case "plant.addWaterLevelSensor": this.waterSensors.add(numberArg(command, 0)); break;
-      case "plant.removeWaterLevelSensor": this.waterSensors.delete(numberArg(command, 0)); break;
+      case "plant.addWaterLevelSensor":
+      {
+        const id = numberArg(command, 0);
+
+        if(this.waterSensors.has(id)) this.output(`P014;${id}`);
+        else this.waterSensors.add(id);
+        break;
+      }
+      case "plant.removeWaterLevelSensor":
+      {
+        const id = numberArg(command, 0);
+
+        if(!this.waterSensors.delete(id)) this.output(`P002;${id}`);
+        break;
+      }
+      case "plant.addPump":
+      {
+        const id = numberArg(command, 0);
+
+        if(this.pumps.has(id)) this.output(`P016;${id}`);
+        else this.pumps.set(id, [numberArg(command, 1), numberArg(command, 2), numberArg(command, 3)]);
+        break;
+      }
+      case "plant.removePump":
+      {
+        const id = numberArg(command, 0);
+
+        if(!this.pumps.delete(id)) this.output(`P003;${id}`);
+        break;
+      }
       case "plant.done":
       case "environment.done":
         this.configured = true;
@@ -331,7 +375,13 @@ export class SimulatedBoard
         else this.climateSensors.set(id, this.sensorConfig(command, model));
         break;
       }
-      case "environment.removeHumiditySensor": this.climateSensors.delete(numberArg(command, 0)); break;
+      case "environment.removeHumiditySensor":
+      {
+        const id = numberArg(command, 0);
+
+        if(!this.climateSensors.delete(id)) this.output(`E013;${id}`);
+        break;
+      }
       case "environment.addLuminositySensor":
       {
         const id = numberArg(command, 0);
@@ -340,7 +390,13 @@ export class SimulatedBoard
         else this.lightSensors.set(id, this.sensorConfig(command, "l"));
         break;
       }
-      case "environment.removeLuminositySensor": this.lightSensors.delete(numberArg(command, 0)); break;
+      case "environment.removeLuminositySensor":
+      {
+        const id = numberArg(command, 0);
+
+        if(!this.lightSensors.delete(id)) this.output(`E016;${id}`);
+        break;
+      }
       case "environment.readHumidity":
         this.sensorReading("gh", numberArg(command, 0), this.climateSensors, "E013", 5500, time);
         break;

@@ -103,8 +103,8 @@ for clock and configuration commands, so the simulator does not invent them.
 `GET /boards/{name}/commands` returns the last 1,024 received commands with
 their connection numbers and the count dropped from history, allowing tests to
 verify initialization order and reconnects.
-The simulator retains plant settings, environmental equipment wiring, and
-I2C sensor addresses for their documented device-information replies.
+The simulator retains plant settings, pump and environmental equipment wiring,
+and I2C sensor addresses for their documented device-information replies.
 DHT22 information remains unsupported because the reference does not specify
 its unused I2C fields. Unsupported information types return `U101`.
 
