@@ -8,6 +8,8 @@ import { databaseFailure } from "./errors.ts";
 import { downloadHistory, recentHistoryKinds, type RecentHistoryKind } from "./history/download.ts";
 import { readParserDiagnostics } from "./parserDiagnostics.ts";
 import { TopicHub } from "./topics.ts";
+import { BoardErrorNotStored, boardAlert, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
+import type { BoardErrorSource } from "./parserBoardAlert.ts";
 
 declare module "fastify"
 {
@@ -31,6 +33,7 @@ interface OpenAlert
   rangeHigh: number | null;
   openedAt: Date;
   acknowledgedAt: Date | null;
+  boardError: BoardErrorSource | null;
 }
 
 interface AlertHistory extends OpenAlert
@@ -44,7 +47,7 @@ const alertColumns = `a.id, a.kind, a.category, a.message, a.alarm_id AS "alarmI
   a.board_id AS "boardId", a.device_id AS "deviceId", a.plant_id AS "plantId",
   a.zone_id AS "zoneId", alarms.measurement, a.reading_value AS "readingValue",
   a.range_low AS "rangeLow", a.range_high AS "rangeHigh",
-  a.opened_at AS "openedAt", a.acknowledged_at AS "acknowledgedAt"`;
+  a.opened_at AS "openedAt", a.acknowledged_at AS "acknowledgedAt", a.parser_error_source AS "boardError"`;
 
 function validUtcTimestamp(value: unknown): value is string
 {
@@ -140,6 +143,28 @@ export async function createServer(
   }, async (request, reply) => {
     if(!validParserNotificationEnvelope(request.body))
       return reply.code(400).send({ error: { code: "validation", message: "Invalid parser notification" } });
+    if(isRecord(request.body) && request.body.type === "alert" && request.body.source === "board")
+    {
+      const event = boardAlert(request.body);
+      if(!event) return reply.code(400).send({ error: { code: "validation", message: "Invalid board error notification" } });
+      try
+      {
+        const alertId = await storeBoardAlert(pool, event);
+        if(alertId) void topicHub.publish(["alert"], alertId).catch((error: unknown) => {
+          request.log.error({ err: error }, "Failed to publish board alert refresh");
+        });
+        return { accepted: true };
+      }
+      catch(error)
+      {
+        if(error instanceof NotificationConflict)
+          return reply.code(409).send({ error: { code: "conflict", message: "Notification ID was already used" } });
+        if(error instanceof BoardErrorNotStored)
+          return reply.code(409).send({ error: { code: "conflict", message: "Board error report is not stored" } });
+        await databaseFailure(request, reply, error);
+        return reply;
+      }
+    }
     return reply.code(503).send({ error: { code: "unavailable", message: "Parser notification processing is not implemented" } });
   });
   app.get("/internal/me", async (request, reply) => {

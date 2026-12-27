@@ -79,21 +79,21 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   and status notifications (PAR-017) and store alerts before signaling,
   except for the database-outage emergency notice (API-035).
   Progress: the parser sends a separate notification secret and event IDs
-  stable across recovery replay. The controller authenticates and checks
-  event envelopes, but returns 503 until full payload validation,
-  deduplication, and event processing are implemented. Identical board-error
-  reports share one open alert while every report remains in history; a
-  disconnection alert closes when the serial connection returns.
+  stable across recovery replay. The controller validates committed board-error
+  reports, groups identical sources into one open alert, and transactionally
+  deduplicates notification IDs. Missed-event reconciliation, other event
+  handling, and error clearing remain. A disconnection alert must close when
+  the serial connection returns; this is not implemented.
 - [ ] **CT-023 Topics and relay.** Map each change to its broad and narrow
   topics (the website's "Page topics" table), authorize subscriptions,
   remove them when permissions change, and relay refresh-only signals to
   the website server over a WebSocket (API-025, API-026). Record final
   topic names in [design.md](design.md).
   Progress: the internal WebSocket supports authorized core topics, subscribe,
-  unsubscribe, permission rechecks, and refresh delivery. Plant renames and
-  alert acknowledgements signal their topics after saving. Parser event
-  mapping, other mutations, website forwarding, remaining topics, and reconnect
-  refresh remain. A stalled role query can delay periodic permission checks;
+  unsubscribe, permission rechecks, and refresh delivery. Plant renames, alert
+  acknowledgements, and newly opened board alerts signal internal topics after
+  saving. Remaining parser-event mapping, other mutations, website forwarding,
+  remaining topics, and reconnect refresh remain. A stalled role query can delay periodic permission checks;
   add a timeout that also bounds server-side database work.
 - [ ] **CT-024 Board initialization status.** Expose each board's
   initialization and connection state from the parser (API-017).

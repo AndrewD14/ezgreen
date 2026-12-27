@@ -1,0 +1,160 @@
+import type pg from "pg";
+
+type ErrorTarget = "waterLevelSensor" | "zone" | "fan" | "heater" | "humidifier" |
+  "humidityTempSensor" | "luminositySensor" | "light";
+
+interface BoardError
+{
+  kind: "error";
+  scope: "plant" | "environment" | "window" | "board";
+  code: string;
+  description: string;
+  plant: number | null;
+  pump: number | null;
+  target: ErrorTarget | null;
+  targetId: number | null;
+  detail: string | null;
+}
+
+export interface BoardAlert
+{
+  eventId: string;
+  type: "alert";
+  source: "board";
+  board: string;
+  kind: "error";
+  key: string;
+  message: string;
+  at: string;
+  detail: BoardError;
+}
+
+export interface BoardErrorSource
+{
+  board: string;
+  scope: BoardError["scope"];
+  code: string;
+  plant: number | null;
+  pump: number | null;
+  target: ErrorTarget | null;
+  targetId: number | null;
+}
+
+function nullableInteger(value: unknown): value is number | null
+{
+  return value === null || (typeof value === "number" && Number.isInteger(value) &&
+    value >= -2147483648 && value <= 2147483647);
+}
+
+function text(value: unknown): value is string
+{
+  return typeof value === "string" && value.length > 0 && !value.includes("\0");
+}
+
+function target(value: unknown): value is ErrorTarget | null
+{
+  return value === null || value === "waterLevelSensor" || value === "zone" || value === "fan" ||
+    value === "heater" || value === "humidifier" || value === "humidityTempSensor" ||
+    value === "luminositySensor" || value === "light";
+}
+
+export function boardAlert(value: unknown): BoardAlert | null
+{
+  if(!value || typeof value !== "object" || Array.isArray(value) ||
+    !("type" in value) || value.type !== "alert" || !("source" in value) || value.source !== "board" ||
+    !("eventId" in value) || typeof value.eventId !== "string" ||
+    !("at" in value) || typeof value.at !== "string" || !("board" in value) || !text(value.board) ||
+    !("kind" in value) || value.kind !== "error" || !("key" in value) || typeof value.key !== "string" ||
+    !("message" in value) || !text(value.message) || !("detail" in value) ||
+    !value.detail || typeof value.detail !== "object" || Array.isArray(value.detail)) return null;
+  const detail = value.detail;
+  if(!("kind" in detail) || detail.kind !== "error" ||
+    !("scope" in detail) || (detail.scope !== "plant" && detail.scope !== "environment" &&
+      detail.scope !== "window" && detail.scope !== "board") ||
+    !("code" in detail) || typeof detail.code !== "string" || !/^[PEWU]\d{3}$/.test(detail.code) ||
+    detail.code[0] !== { plant: "P", environment: "E", window: "W", board: "U" }[detail.scope] ||
+    !("description" in detail) || detail.description !== value.message ||
+    !("plant" in detail) || !nullableInteger(detail.plant) ||
+    !("pump" in detail) || !nullableInteger(detail.pump) ||
+    !("target" in detail) || !target(detail.target) ||
+    !("targetId" in detail) || !nullableInteger(detail.targetId) ||
+    (detail.target === null) !== (detail.targetId === null) ||
+    !("detail" in detail) || (detail.detail !== null && (typeof detail.detail !== "string" || detail.detail.includes("\0"))) ||
+    value.key !== `error:${detail.code}` ||
+    Object.keys(detail).some((key) => !["kind", "scope", "code", "description", "plant", "pump", "target", "targetId", "detail"].includes(key)))
+    return null;
+  return {
+    eventId: value.eventId, type: "alert", source: "board", board: value.board, kind: "error",
+    key: value.key, message: value.message, at: value.at,
+    detail: {
+      kind: "error", scope: detail.scope, code: detail.code, description: value.message,
+      plant: detail.plant, pump: detail.pump, target: detail.target, targetId: detail.targetId, detail: detail.detail,
+    },
+  };
+}
+
+export class NotificationConflict extends Error {}
+export class BoardErrorNotStored extends Error {}
+
+export async function storeBoardAlert(pool: pg.Pool, event: BoardAlert): Promise<string | null>
+{
+  const client = await pool.connect();
+  let transaction = false;
+  let discard = false;
+  try
+  {
+    await client.query("BEGIN");
+    transaction = true;
+    const payload = JSON.stringify(event);
+    const receipt = await client.query(`INSERT INTO parser_notification_receipts (event_id, payload)
+      VALUES ($1::uuid, $2::jsonb) ON CONFLICT DO NOTHING RETURNING event_id`, [event.eventId, payload]);
+    if(!receipt.rowCount)
+    {
+      const previous = await client.query<{ matches: boolean }>(
+        "SELECT payload = $2::jsonb AS matches FROM parser_notification_receipts WHERE event_id = $1::uuid",
+        [event.eventId, payload],
+      );
+      if(previous.rows[0]?.matches !== true) throw new NotificationConflict("Notification ID reused with different content");
+      await client.query("COMMIT");
+      transaction = false;
+      return null;
+    }
+
+    const error = event.detail;
+    const stored = await client.query(`SELECT 1 FROM device_errors WHERE device = $1 AND scope = $2 AND code = $3
+      AND description = $4 AND plant IS NOT DISTINCT FROM $5::integer AND pump IS NOT DISTINCT FROM $6::integer
+      AND target_type IS NOT DISTINCT FROM $7::text AND target IS NOT DISTINCT FROM $8::integer
+      AND detail IS NOT DISTINCT FROM $9::text AND received_at = $10::timestamptz`,
+    [event.board, error.scope, error.code, error.description, error.plant, error.pump, error.target, error.targetId, error.detail, event.at]);
+    if(!stored.rowCount) throw new BoardErrorNotStored("Board error report was not found in the database");
+
+    const source: BoardErrorSource = {
+      board: event.board, scope: error.scope, code: error.code,
+      plant: error.plant, pump: error.pump, target: error.target, targetId: error.targetId,
+    };
+    const result = await client.query<{ id: string }>(`
+      INSERT INTO alerts (kind, message, board_id, opened_at, parser_error_source)
+      SELECT 'board', $1, (SELECT id FROM boards WHERE name = $2 AND deleted_at IS NULL), $3::timestamptz, $4::jsonb
+      WHERE NOT EXISTS (SELECT 1 FROM alerts WHERE parser_error_source = $4::jsonb
+        AND closed_at IS NOT NULL AND closed_at >= $3::timestamptz)
+      ON CONFLICT (parser_error_source) WHERE parser_error_source IS NOT NULL AND closed_at IS NULL DO NOTHING
+      RETURNING id
+    `, [`${event.board}: ${event.message}`, event.board, event.at, JSON.stringify(source)]);
+    await client.query("COMMIT");
+    transaction = false;
+    return result.rows[0]?.id ?? null;
+  }
+  finally
+  {
+    if(transaction)
+    {
+      try { await client.query("ROLLBACK"); }
+      catch(error)
+      {
+        discard = true;
+        console.error("[controller] notification rollback failed:", error instanceof Error ? error.message : error);
+      }
+    }
+    client.release(discard);
+  }
+}

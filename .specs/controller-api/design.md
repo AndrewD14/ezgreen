@@ -146,12 +146,14 @@ and return a successful HTTP status after accepting an event.
 The parser sends a separate `PARSER_NOTIFICATION_SECRET` in
 `x-ezgreen-parser-secret` and refuses redirects. The controller endpoint and
 verification of this secret now reject invalid identities and malformed event
-envelopes, but return 503 for valid events until processing is implemented.
-They do not yet fully validate individual message payloads. Parser, parser API,
-and website secrets must be independently generated.
+envelopes. Committed board-error notifications are validated against the
+stored error and can create grouped alerts; other valid events return 503.
+Other individual message payloads are not yet fully validated. Parser, parser
+API, and website secrets must be independently generated.
 Committed events reuse the parser recovery journal ID when available; other
-notifications receive a fresh ID. The future receiver must deduplicate safely
-and cannot rely on these IDs to recover dropped notifications.
+notifications receive a fresh ID. Board-error receipts deduplicate IDs in
+the alert transaction and reject reuse with different content. These IDs do
+not recover dropped notifications; reconciliation remains necessary.
 
 The core topic names are `dashboard`, `plant`, `environment`, and `alert`,
 with resource-specific topics such as `plant/{id}`. Plant changes signal
@@ -185,10 +187,11 @@ subscriptions and refresh delivery. Reconnecting clients must re-fetch; no
 missed refresh replay is provided.
 
 This WebSocket is only an internal server-to-server channel. Successful plant
-renames signal `plant` and `plant/{id}`; successful alert acknowledgements
-signal `alert`. Refresh delivery is best-effort and does not change the result
-of a committed database operation. The website and mobile forwarding,
-parser-event processing, and other mutation producers are not yet wired.
+renames signal `plant` and `plant/{id}`; alert acknowledgements and newly
+opened board alerts signal `alert`. Refresh delivery is best-effort and does
+not change the result of a committed database operation. The website and
+mobile forwarding, remaining parser-event processing and topic mapping, and
+other mutation producers are not yet wired.
 
 The remaining event-to-topic mapping, WebSocket ownership details, and
 coalescing are still open.
@@ -264,7 +267,8 @@ Category-specific preferences and notification delivery are not implemented.
 trusted website server. It returns up to 50 per page ordered by descending
 alert ID, with `nextBefore` as the cursor for the next request or `null` at
 the end. Fields include the affected resources, alarm measurement and range,
-opening time, and acknowledgement time. `GET /internal/alerts/history` uses
+opening time, acknowledgement time, and `boardError` identifying a reported
+board-error source when present. `GET /internal/alerts/history` uses
 the same authorization and pagination and includes open and closed alerts,
 with closing time, closing reason, and acknowledging user ID. Optional `from`
 and `to` UTC timestamps select alerts overlapping the half-open interval
@@ -323,6 +327,13 @@ in error history. Close a board-disconnection alert when the serial connection
 is re-established, without waiting for board initialization. Processing must
 handle duplicate and out-of-order notifications without reopening an alert
 for an older disconnection after a reconnection.
+
+The board-error handler creates one open alert per source and does not reopen
+one for a report dated before its recorded closure. It currently signals only
+`alert`: plant, dashboard and environment error refreshes, clearing, and
+disconnection alerts remain unimplemented. Concurrent clearing must be
+coordinated with error processing. The parser may drop notifications; missed
+reports are not yet reconciled into alerts.
 
 Persist alerts independently from notification delivery. Connected clients
 receive authorized alert refresh signals. The database-outage notice described

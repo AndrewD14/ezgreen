@@ -16,7 +16,7 @@ const sources = [
   { kind: "connection", sql: "SELECT id, device, event, at FROM connection_events ORDER BY id" },
   { kind: "alert", sql: `SELECT a.id, a.kind, a.category, a.message, a.alarm_id, a.board_id, a.device_id,
     a.plant_id, a.zone_id, alarms.measurement, a.reading_value, a.range_low, a.range_high,
-    a.opened_at, a.closed_at, a.closing_reason, a.acknowledged_at, a.acknowledged_by
+    a.opened_at, a.closed_at, a.closing_reason, a.acknowledged_at, a.acknowledged_by, a.parser_error_source
     FROM alerts a LEFT JOIN alarms ON alarms.id = a.alarm_id ORDER BY a.id` },
 ] as const;
 
@@ -45,7 +45,7 @@ const recentSources: Readonly<Record<string, string>> = {
   connection: recentRows("connection_events", "id, device, event, at", "device", "at"),
   alert: `SELECT a.id, a.kind, a.category, a.message, a.alarm_id, a.board_id, a.device_id,
     a.plant_id, a.zone_id, alarms.measurement, a.reading_value, a.range_low, a.range_high,
-    a.opened_at, a.closed_at, a.closing_reason, a.acknowledged_at, a.acknowledged_by
+    a.opened_at, a.closed_at, a.closing_reason, a.acknowledged_at, a.acknowledged_by, a.parser_error_source
     FROM alerts a LEFT JOIN alarms ON alarms.id = a.alarm_id
     WHERE a.opened_at < $2::timestamptz AND (a.closed_at IS NULL OR a.closed_at > $1::timestamptz)
     ORDER BY a.id`,

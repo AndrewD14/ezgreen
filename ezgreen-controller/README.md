@@ -14,8 +14,11 @@ API itself is not implemented yet. To use live parser diagnostics, configure
 the parser's separate `PARSER_API_SECRET` in both services and enable its
 read-only API. The parser and website secrets must differ.
 `PARSER_NOTIFICATION_SECRET` configures the separate parser notification
-authentication boundary. Notification processing and live relay are not
-implemented: the endpoint returns 503 and does not accept events.
+authentication boundary. Committed board-error reports can create grouped
+alerts and signal the internal `alert` topic. Other parser events still return
+503. The parser drops failed notifications, so missed errors are not yet
+reconciled and alerts are not reliable. Error clearing and connection-alert
+lifecycle are not implemented.
 
 The trusted website server can open `/internal/subscriptions` as a WebSocket
 with its normal identity headers, then send `subscribe` or `unsubscribe`
@@ -23,15 +26,19 @@ messages with a `topics` array. The implemented topics are `dashboard`,
 `plant`, `environment`, `alert`, and `plant/{id}`. Roles are rechecked at
 subscription, before delivery, and periodically. Reconnects require a fresh
 data fetch. A successful plant rename signals `plant` and `plant/{id}`; alert
-acknowledgement signals `alert`. These refreshes are best-effort, not durable.
+acknowledgement and new board alerts signal `alert`. These refreshes are
+best-effort, not durable.
 Website and mobile forwarding and other event-to-topic mapping are not yet
 implemented. See
 `.specs/controller-api/design.md` for the internal message shapes.
+Alert reads expose board-error source details as `boardError`; history stream
+rows use `parser_error_source`.
 
 Apply the parser's database migrations before using this controller. Migration
 `012` renames active `developer` and `regular` roles to `ADMIN` and `USER`
 without changing role IDs or assignments. It stops if the corresponding new
 role already exists, so conflicting assignments can be reviewed before retrying.
+Migration `014` adds board-alert grouping and notification receipts.
 
 ```text
 npm install

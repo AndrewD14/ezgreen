@@ -350,6 +350,83 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
+  it("persists and groups committed board errors and rejects conflicting notification IDs", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const app = await createServer(pool, secret, pool, null, parserSecret);
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('error-refresh-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('alert-board', 'plant', 'alert-board-port', 1000000) RETURNING id`)).rows[0].id;
+      const at = "2026-01-03T00:00:00.000Z";
+      const detail = { kind: "error", scope: "plant", code: "P007", description: "Sensor disconnected",
+        plant: 1, pump: null, target: null, targetId: null, detail: null };
+      await pool.query(`INSERT INTO device_errors (device, scope, code, description, plant, received_at)
+        VALUES ('alert-board', 'plant', 'P007', 'Sensor disconnected', 1, $1),
+          ('alert-board', 'plant', 'P007', 'Sensor disconnected', 2, $1),
+          ('alert-board', 'plant', 'P007', 'Sensor disconnected', 1, $1)`, [at]);
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`,
+        { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["alert"] }));
+      await subscribed;
+      const messages: object[] = [];
+      socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      const send = (payload: object) => app.inject({ method: "POST", url: "/internal/parser/events",
+        headers: { "x-ezgreen-parser-secret": parserSecret }, payload });
+      const event = { eventId: randomUUID(), type: "alert", source: "board", board: "alert-board",
+        kind: "error", key: "error:P007", message: detail.description, detail, at };
+      expect((await send({ ...event, detail: { ...detail, target: "fan" } })).statusCode).toBe(400);
+      expect((await send({ ...event, at: "2026-01-04T00:00:00.000Z" })).statusCode).toBe(409);
+      expect((await pool.query("SELECT count(*)::integer AS count FROM parser_notification_receipts")).rows[0].count).toBe(0);
+      expect((await send(event)).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toHaveLength(1));
+      const alerts = await pool.query("SELECT id, board_id, message FROM alerts WHERE parser_error_source IS NOT NULL");
+      expect(alerts.rows).toEqual([{ id: expect.any(String), board_id: board, message: "alert-board: Sensor disconnected" }]);
+      expect(messages[0]).toEqual({ type: "refresh", topic: "alert", resourceId: alerts.rows[0].id });
+      const readHeaders = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const open = await app.inject({ method: "GET", url: "/internal/alerts/open", headers: readHeaders });
+      expect(open.json().alerts).toContainEqual(expect.objectContaining({
+        id: alerts.rows[0].id, boardError: { board: "alert-board", scope: "plant", code: "P007",
+          plant: 1, pump: null, target: null, targetId: null },
+      }));
+      const history = await app.inject({ method: "GET", url: "/internal/history/full", headers: readHeaders });
+      const historyRows = history.body.trim().split("\n").map((line) => JSON.parse(line));
+      expect(historyRows).toContainEqual(expect.objectContaining({ type: "row", kind: "alert",
+        data: expect.objectContaining({ id: alerts.rows[0].id, parser_error_source: expect.objectContaining({ code: "P007", plant: 1 }) }),
+      }));
+      expect((await send(event)).statusCode).toBe(200);
+      expect((await send({ ...event, detail: { ...detail, plant: 2 } })).statusCode).toBe(409);
+      const repeat = { ...event, eventId: randomUUID() };
+      const other = { ...event, eventId: randomUUID(), detail: { ...detail, plant: 2 } };
+      const results = await Promise.all([send(repeat), send(other), send({ ...other, eventId: randomUUID() })]);
+      expect(results.map((result) => result.statusCode)).toEqual([200, 200, 200]);
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect((await pool.query("SELECT count(*)::integer AS count FROM alerts WHERE parser_error_source IS NOT NULL")).rows[0].count).toBe(2);
+      expect((await pool.query("SELECT count(*)::integer AS count FROM device_errors WHERE device = 'alert-board'")).rows[0].count).toBe(3);
+      expect((await pool.query("SELECT count(*)::integer AS count FROM parser_notification_receipts")).rows[0].count).toBe(4);
+      await pool.query("UPDATE alerts SET closed_at = '2026-01-03T00:01:00Z' WHERE id = $1", [alerts.rows[0].id]);
+      expect((await send({ ...event, eventId: randomUUID() })).statusCode).toBe(200);
+      expect((await pool.query("SELECT count(*)::integer AS count FROM alerts WHERE parser_error_source IS NOT NULL AND closed_at IS NULL")).rows[0].count).toBe(1);
+      const newAt = "2026-01-03T00:02:00.000Z";
+      await pool.query(`INSERT INTO device_errors (device, scope, code, description, plant, received_at)
+        VALUES ('alert-board', 'plant', 'P007', 'Sensor disconnected', 1, $1)`, [newAt]);
+      expect((await send({ ...event, eventId: randomUUID(), at: newAt })).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toHaveLength(3));
+      expect((await pool.query("SELECT count(*)::integer AS count FROM alerts WHERE parser_error_source IS NOT NULL AND closed_at IS NULL")).rows[0].count).toBe(2);
+    }
+    finally { await app.close(); }
+  }, 30000);
+
   it("publishes refreshes only after successful plant renames and alert acknowledgements", async () =>
   {
     const pool = createPool({ ...settings, database });

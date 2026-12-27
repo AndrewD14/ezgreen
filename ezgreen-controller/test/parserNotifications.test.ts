@@ -54,6 +54,35 @@ describe("parser notification boundary", () =>
     finally { await app.close(); }
   });
 
+  it("rejects malformed board error details before accessing the database", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const connect = vi.spyOn(pool, "connect");
+    const app = await createServer(pool, websiteSecret, pool, null, parserSecret);
+    const detail = { kind: "error", scope: "plant", code: "P007", description: "Sensor disconnected",
+      plant: 1, pump: null, target: null, targetId: null, detail: null };
+    const event = { eventId, type: "alert", source: "board", board: "p1", kind: "error",
+      key: "error:P007", message: detail.description, detail, at };
+    try
+    {
+      for(const payload of [
+        { ...event, key: "error:P008" },
+        { ...event, message: "Other message" },
+        { ...event, detail: { ...detail, scope: "window" } },
+        { ...event, detail: { ...detail, plant: 2147483648 } },
+        { ...event, detail: { ...detail, target: "fan" } },
+        { ...event, detail: { ...detail, detail: "\0" } },
+        { ...event, detail: { ...detail, extra: true } },
+      ])
+      {
+        expect((await app.inject({ method: "POST", url: "/internal/parser/events",
+          headers: { "x-ezgreen-parser-secret": parserSecret }, payload })).statusCode).toBe(400);
+      }
+      expect(connect).not.toHaveBeenCalled();
+    }
+    finally { await app.close(); }
+  });
+
   it("reports an unconfigured endpoint as unavailable", async () =>
   {
     const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
