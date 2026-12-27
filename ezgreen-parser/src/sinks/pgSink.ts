@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
 import type pg from "pg";
 import type { ConnectionRecord, ReadingRecord, ReadingSink, UnparsedRecord } from "./sink.js";
+
+type Queryable = Pick<pg.Pool, "query">;
 
 /** Writes collector events to Postgres after migrations have been applied. */
 export class PgSink implements ReadingSink
@@ -11,23 +14,30 @@ export class PgSink implements ReadingSink
   {
   }
 
-  reading(record: ReadingRecord): Promise<boolean>
+  reading(record: ReadingRecord, eventId?: string): Promise<boolean>
   {
     return this.enqueue(record.device, async () => {
       const m = record.message;
 
       if(!("timestamp" in m))
       {
-        await this.writeReading(record);
-        return true;
+        const result = await this.persist(eventId, "reading", record, async (database) => {
+          await this.writeReading(database, record);
+          return true;
+        });
+        return result.stored;
       }
 
       const { timestamp: _timestamp, ...value } = m;
       const signature = JSON.stringify(value);
       const previous = this.lastStored.get(record.device);
 
-      if(previous?.get(record.key) === signature) return false;
-      await this.writeReading(record);
+      const result = await this.persist(eventId, "reading", record, async (database) => {
+        if(previous?.get(record.key) === signature) return false;
+        await this.writeReading(database, record);
+        return true;
+      });
+      if(!result.stored || !result.applied) return result.stored;
       const stored = previous ?? new Map<string, string>();
 
       stored.set(record.key, signature);
@@ -36,7 +46,7 @@ export class PgSink implements ReadingSink
     });
   }
 
-  private writeReading(record: ReadingRecord): Promise<void>
+  private writeReading(database: Queryable, record: ReadingRecord): Promise<void>
   {
     const { device, receivedAt } = record;
     const m = record.message;
@@ -44,55 +54,55 @@ export class PgSink implements ReadingSink
     switch(m.kind)
     {
       case "plantMoisture":
-        return this.run(
+        return this.run(database,
           `INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at)
            VALUES ($1, $2, $3, $4, $5, $6)`,
           [device, m.plant, m.value, m.wateringAttempt, m.timestamp, receivedAt],
         );
 
       case "temperature":
-        return this.measurement("temperature", device, m.sensor, null, m.value, m.timestamp, receivedAt);
+        return this.measurement(database, "temperature", device, m.sensor, null, m.value, m.timestamp, receivedAt);
 
       case "zoneTemperature":
-        return this.measurement("temperature", device, null, m.zone, m.value, m.timestamp, receivedAt);
+        return this.measurement(database, "temperature", device, null, m.zone, m.value, m.timestamp, receivedAt);
 
       case "humidity":
-        return this.measurement("humidity", device, m.sensor, null, m.value, m.timestamp, receivedAt);
+        return this.measurement(database, "humidity", device, m.sensor, null, m.value, m.timestamp, receivedAt);
 
       case "zoneHumidity":
-        return this.measurement("humidity", device, null, m.zone, m.value, m.timestamp, receivedAt);
+        return this.measurement(database, "humidity", device, null, m.zone, m.value, m.timestamp, receivedAt);
 
       case "light":
-        return this.measurement("luminosity", device, m.sensor, null, m.value, m.timestamp, receivedAt);
+        return this.measurement(database, "luminosity", device, m.sensor, null, m.value, m.timestamp, receivedAt);
 
       case "zoneLight":
-        return this.measurement("luminosity", device, null, m.zone, m.value, m.timestamp, receivedAt);
+        return this.measurement(database, "luminosity", device, null, m.zone, m.value, m.timestamp, receivedAt);
 
       case "waterLevel":
-        return this.run(
+        return this.run(database,
           `INSERT INTO water_level_readings (board_id, sensor_number, value, device_time, received_at)
            VALUES ((SELECT id FROM boards WHERE name = $1 AND deleted_at IS NULL), $2, $3, $4, $5)`,
           [device, m.sensor, m.value, m.timestamp, receivedAt],
         );
 
       case "zoneFan":
-        return this.equipment(device, m.zone, "fan", m.state, null, m.timestamp, receivedAt);
+        return this.equipment(database, device, m.zone, "fan", m.state, null, m.timestamp, receivedAt);
 
       case "zoneHeat":
-        return this.equipment(device, m.zone, "heater", m.state, m.stage, m.timestamp, receivedAt);
+        return this.equipment(database, device, m.zone, "heater", m.state, m.stage, m.timestamp, receivedAt);
 
       case "zoneHumidifier":
-        return this.equipment(device, m.zone, "humidifier", m.state, null, m.timestamp, receivedAt);
+        return this.equipment(database, device, m.zone, "humidifier", m.state, null, m.timestamp, receivedAt);
 
       case "windowState":
-        return this.run(
+        return this.run(database,
           `INSERT INTO window_position_readings (board_id, position, state, device_time, received_at)
            VALUES ((SELECT id FROM boards WHERE name = $1 AND deleted_at IS NULL), $2, $3, $4, $5)`,
           [device, m.position, m.state, m.timestamp, receivedAt],
         );
 
       case "windowAutomatic":
-        return this.run(
+        return this.run(database,
           `INSERT INTO window_automatic_readings
            (board_id, front_open, front_close, side_open, side_close, top_open, top_close, device_time, received_at)
            VALUES ((SELECT id FROM boards WHERE name = $1 AND deleted_at IS NULL), $2, $3, $4, $5, $6, $7, $8, $9)`,
@@ -100,14 +110,14 @@ export class PgSink implements ReadingSink
         );
 
       case "deviceInfo":
-        return this.run(
+        return this.run(database,
           `INSERT INTO device_information_replies (board_id, reply_type, source_number, fields, raw_line, received_at)
            VALUES ((SELECT id FROM boards WHERE name = $1 AND deleted_at IS NULL), $2, $3, $4::jsonb, $5, $6)`,
           [device, m.device, m.id, JSON.stringify(m.fields), record.line, receivedAt],
         );
 
       case "error":
-        return this.run(
+        return this.run(database,
           `INSERT INTO device_errors (device, scope, code, description, plant, pump, target_type, target, detail, received_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
           [device, m.scope, m.code, m.description, m.plant, m.pump, m.target, m.targetId, m.detail, receivedAt],
@@ -118,24 +128,40 @@ export class PgSink implements ReadingSink
     }
   }
 
-  unparsed(record: UnparsedRecord): Promise<void>
+  unparsed(record: UnparsedRecord, eventId?: string): Promise<void>
   {
-    return this.enqueue(record.device, () => this.run(
-      `INSERT INTO unparsed_messages (device, path, line, raw_line, reason, gap_ms, chunk_bytes, received_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [record.device, record.path, record.line.replaceAll("\0", "\\0"), Buffer.from(record.line, "utf8"),
-        record.reason.replaceAll("\0", "\\0"), record.gapMs, record.chunkBytes, record.receivedAt],
-    ));
+    return this.enqueue(record.device, async () => {
+      await this.persist(eventId, "unparsed", record, async (database) => {
+        await this.run(database,
+          `INSERT INTO unparsed_messages (device, path, line, raw_line, reason, gap_ms, chunk_bytes, received_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [record.device, record.path, record.line.replaceAll("\0", "\\0"), Buffer.from(record.line, "utf8"),
+            record.reason.replaceAll("\0", "\\0"), record.gapMs, record.chunkBytes, record.receivedAt],
+        );
+        return true;
+      });
+    });
   }
 
-  connection(record: ConnectionRecord): Promise<void>
+  connection(record: ConnectionRecord, eventId?: string): Promise<void>
   {
-    return this.enqueue(record.device, () => {
-      this.lastStored.delete(record.device);
-      return this.run(
-        `INSERT INTO connection_events (device, path, event, at) VALUES ($1, $2, $3, $4)`,
-        [record.device, record.path, record.event, record.at],
-      );
+    return this.enqueue(record.device, async () => {
+      try
+      {
+        const result = await this.persist(eventId, "connection", record, async (database) => {
+          await this.run(database,
+            `INSERT INTO connection_events (device, path, event, at) VALUES ($1, $2, $3, $4)`,
+            [record.device, record.path, record.event, record.at],
+          );
+          return true;
+        });
+        if(result.applied) this.lastStored.delete(record.device);
+      }
+      catch(error)
+      {
+        this.lastStored.delete(record.device);
+        throw error;
+      }
     });
   }
 
@@ -159,6 +185,7 @@ export class PgSink implements ReadingSink
   }
 
   private equipment(
+    database: Queryable,
     device: string,
     zone: number,
     equipment: "fan" | "heater" | "humidifier",
@@ -168,7 +195,7 @@ export class PgSink implements ReadingSink
     receivedAt: Date,
   ): Promise<void>
   {
-    return this.run(
+    return this.run(database,
       `INSERT INTO equipment_state_readings (board_id, zone_number, equipment, state, stage, device_time, received_at)
        VALUES ((SELECT id FROM boards WHERE name = $1 AND deleted_at IS NULL), $2, $3, $4, $5, $6, $7)`,
       [device, zone, equipment, state, stage, deviceTime, receivedAt],
@@ -176,6 +203,7 @@ export class PgSink implements ReadingSink
   }
 
   private measurement(
+    database: Queryable,
     table: "temperature" | "humidity" | "luminosity",
     device: string,
     sensor: number | null,
@@ -185,15 +213,71 @@ export class PgSink implements ReadingSink
     receivedAt: Date,
   ): Promise<void>
   {
-    return this.run(
+    return this.run(database,
       `INSERT INTO ${table} (device, sensor, zone, value, device_time, received_at)
        VALUES ($1, $2, $3, $4, $5, $6)`,
       [device, sensor, zone, value, deviceTime, receivedAt],
     );
   }
 
-  private async run(sql: string, params: unknown[]): Promise<void>
+  private async run(database: Queryable, sql: string, params: unknown[]): Promise<void>
   {
-    await this.pool.query(sql, params);
+    await database.query(sql, params);
+  }
+
+  private async persist(
+    eventId: string | undefined,
+    kind: "reading" | "unparsed" | "connection",
+    record: ReadingRecord | UnparsedRecord | ConnectionRecord,
+    operation: (database: Queryable) => Promise<boolean>,
+  ): Promise<{ stored: boolean; applied: boolean }>
+  {
+    if(eventId === undefined) return { stored: await operation(this.pool), applied: true };
+    const fingerprint = createHash("sha256").update(JSON.stringify(record)).digest();
+    const client = await this.pool.connect();
+    let discard = false;
+    try
+    {
+      await client.query("BEGIN");
+      const inserted = await client.query(
+        `INSERT INTO ingestion_receipts (event_id, kind, fingerprint, stored)
+         VALUES ($1, $2, $3, false) ON CONFLICT (event_id) DO NOTHING RETURNING event_id`,
+        [eventId, kind, fingerprint],
+      );
+      let stored: boolean;
+      if(inserted.rowCount === 0)
+      {
+        const existing = await client.query<{ kind: string; fingerprint: Buffer; stored: boolean }>(
+          "SELECT kind, fingerprint, stored FROM ingestion_receipts WHERE event_id = $1", [eventId],
+        );
+        const receipt = existing.rows[0];
+        if(!receipt || receipt.kind !== kind || !receipt.fingerprint.equals(fingerprint))
+        {
+          throw new Error("Recovery event ID conflicts with a different record");
+        }
+        stored = receipt.stored;
+      }
+      else
+      {
+        stored = await operation(client);
+        await client.query("UPDATE ingestion_receipts SET stored = $2 WHERE event_id = $1", [eventId, stored]);
+      }
+      await client.query("COMMIT");
+      return { stored, applied: inserted.rowCount !== 0 };
+    }
+    catch(error)
+    {
+      discard = true;
+      try { await client.query("ROLLBACK"); }
+      catch(rollbackError)
+      {
+        console.error("[pg] rollback failed:", rollbackError instanceof Error ? rollbackError.message : rollbackError);
+      }
+      throw error;
+    }
+    finally
+    {
+      client.release(discard);
+    }
   }
 }

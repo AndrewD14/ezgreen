@@ -92,7 +92,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }]);
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP2MCU', 1000000)")).rejects.toThrow();
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-2', 'plant', '/dev/ttyP1MCU', 1000000)")).rejects.toThrow();
@@ -397,6 +397,61 @@ describe.skipIf(!enabled)("database migrations", () =>
       expect(result.rows).toEqual([{
         line: "bad;\\0;\x07;\r", raw_line: Buffer.from(line, "utf8"), reason: "invalid\\0", gap_ms: 42, chunk_bytes: 16,
       }]);
+    }
+    finally
+    {
+      await sink.close();
+    }
+  }, 30000);
+
+  it("atomically deduplicates recovery records across retries and rejects conflicting IDs", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    const other = new PgSink(pool);
+    const line = "gw;1;700;1";
+    const message = parseMessage(line);
+    const record = {
+      device: "recovery-test", key: messageKey(message), kind: message.kind,
+      line, message, receivedAt: new Date("2026-01-01T00:00:00Z"),
+    };
+    const eventId = randomUUID();
+    try
+    {
+      await expect(sink.reading(record, eventId)).rejects.toThrow();
+      expect((await pool.query("SELECT 1 FROM ingestion_receipts WHERE event_id = $1", [eventId])).rowCount).toBe(0);
+      await pool.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('recovery-test', 'plant', 'test-recovery-port', 1000000)");
+      expect(await Promise.all([sink.reading(record, eventId), other.reading(record, eventId)])).toEqual([true, true]);
+      const changed = { ...record, line: "gw;1;800;2" };
+      await expect(sink.reading(changed, eventId)).rejects.toThrow("conflicts with a different record");
+      const unchanged = { ...record, line: "gw;1;700;2", message: parseMessage("gw;1;700;2") };
+      const unchangedId = randomUUID();
+      expect(await sink.reading(unchanged, unchangedId)).toBe(false);
+      expect(await other.reading(unchanged, unchangedId)).toBe(false);
+      const diagnostic = {
+        device: "recovery-test", path: "test-recovery-port", line: "garbled", reason: "invalid",
+        receivedAt: new Date("2026-01-01T00:00:01Z"), gapMs: 1, chunkBytes: 7,
+      };
+      const diagnosticId = randomUUID();
+      await sink.unparsed(diagnostic, diagnosticId);
+      await other.unparsed(diagnostic, diagnosticId);
+      const connection = { device: "recovery-test", path: "test-recovery-port", event: "connected" as const, at: diagnostic.receivedAt };
+      const connectionId = randomUUID();
+      await sink.connection(connection, connectionId);
+      await other.connection(connection, connectionId);
+      const counts = await pool.query(`
+        SELECT
+          (SELECT count(*)::int FROM water_level_readings w JOIN boards b ON b.id = w.board_id WHERE b.name = 'recovery-test') AS readings,
+          (SELECT count(*)::int FROM unparsed_messages WHERE device = 'recovery-test') AS diagnostics,
+          (SELECT count(*)::int FROM connection_events WHERE device = 'recovery-test') AS connections
+      `);
+      expect(counts.rows).toEqual([{ readings: 1, diagnostics: 1, connections: 1 }]);
+      const newer = { ...record, line: "gw;1;800;3", message: parseMessage("gw;1;800;3") };
+      expect(await sink.reading(newer, randomUUID())).toBe(true);
+      expect(await sink.reading(record, eventId)).toBe(true);
+      await sink.connection(connection, connectionId);
+      expect(await sink.reading(newer, randomUUID())).toBe(false);
     }
     finally
     {

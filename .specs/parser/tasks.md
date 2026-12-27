@@ -267,6 +267,10 @@ then the [website tasks](../website/tasks.md) and
   commits and restarts. Emit change notifications only after committed replay;
   remove files only after successful processing. Surface disk and replay
   failures explicitly (PAR-033).
+  Progress: migration 013 and the PostgreSQL sink support transactional
+  ingestion receipts for idempotent retries, including conflicting-ID
+  detection. Recovery files, replay, and integration into event processing
+  are not implemented; failed writes are not yet retained.
 
 ## 8. Deployment
 
