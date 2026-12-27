@@ -223,6 +223,9 @@ then the [website tasks](../website/tasks.md) and
 - [ ] **PT-057 Maintenance disable and resume.** Stop reading, close the
   port, and do not reopen it until resumed; report "disabled for
   maintenance" separately from "disconnected" (PAR-008, API-023, API-024).
+  Progress: the collector implements in-memory disable/resume and exposes
+  the maintenance flag in diagnostics. It is not connected to the command
+  API or persisted board registry and does not survive parser restart.
 
 ## 6. Storing data
 

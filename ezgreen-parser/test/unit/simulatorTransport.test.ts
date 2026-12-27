@@ -117,6 +117,102 @@ describe("simulator transport", () =>
     }
   });
 
+  it("closes and suppresses a maintenance-disabled board until resumed", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const collector = new Collector({
+      simulatorEnabled: true,
+      configs: [{ name: "board", boardType: "plant", port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    const peers: Socket[] = [];
+    const connected = once(server, "connection");
+    try
+    {
+      await collector.start();
+      const [first] = await connected;
+      peers.push(first);
+      first.write("P007;1\npm;1;225;0;42\n");
+      await vi.waitFor(() => {
+        expect(collector.snapshot()[0].readings).toHaveLength(1);
+        expect(collector.snapshot()[0].errors).toHaveLength(1);
+      });
+      const closed = once(first, "close");
+      const disabling = collector.setMaintenance("board", true);
+      await expect(collector.send("board", "sp;1")).rejects.toThrow("maintenance");
+      await disabling;
+      await closed;
+      expect(collector.snapshot()[0]).toMatchObject({
+        status: "disconnected", maintenanceDisabled: true, wasConnected: true, readings: [],
+        errors: [expect.objectContaining({ kind: "error" })],
+      });
+      await collector.sync();
+      expect(collector.snapshot()[0].status).toBe("disconnected");
+      const superseded = collector.setMaintenance("board", false);
+      const rejected = expect(superseded).rejects.toThrow("superseded");
+      await collector.setMaintenance("board", true);
+      await rejected;
+      expect(collector.snapshot()[0].maintenanceDisabled).toBe(true);
+      const reconnected = once(server, "connection");
+      await collector.setMaintenance("board", false);
+      const [second] = await reconnected;
+      peers.push(second);
+      expect(collector.snapshot()[0]).toMatchObject({
+        status: "connected", maintenanceDisabled: false, readings: [],
+      });
+      await expect(collector.setMaintenance("missing", true)).rejects.toThrow("Unknown device");
+    }
+    finally
+    {
+      await collector.stop();
+      for(const peer of peers) peer.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("keeps other boards operating while one is disabled", async () =>
+  {
+    const servers = [createServer(), createServer()];
+    for(const server of servers)
+    {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+    }
+    const ports = servers.map((server) => {
+      const address = server.address();
+      if(!address || typeof address === "string") throw new Error("Expected TCP address");
+      return address.port;
+    });
+    const connections = servers.map((server) => once(server, "connection"));
+    const collector = new Collector({
+      simulatorEnabled: true,
+      configs: ports.map((port, index) => ({
+        name: `board-${index}`, boardType: "plant", port: `sim://127.0.0.1:${port}`, baudRate: 1000000,
+      })),
+    });
+    const peers: Socket[] = [];
+    try
+    {
+      await collector.start();
+      for(const connection of connections) peers.push((await connection)[0]);
+      await collector.setMaintenance("board-0", true);
+      const received = once(peers[1], "data");
+      await collector.send("board-1", "sp;1");
+      expect((await received)[0].toString()).toBe("sp;1\n");
+      expect(collector.snapshot().map((board) => board.maintenanceDisabled)).toEqual([true, false]);
+    }
+    finally
+    {
+      await collector.stop();
+      for(const peer of peers) peer.destroy();
+      await Promise.all(servers.map((server) =>
+        new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))));
+    }
+  });
+
   it("rejects disabled, production, and non-loopback transports before connecting", async () =>
   {
     const board = (port: string, enabled: boolean) => new SerialDevice({ name: "test", port, baudRate: 1000000 }, enabled);

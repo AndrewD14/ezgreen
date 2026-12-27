@@ -111,7 +111,8 @@ printable ASCII characters without spaces, distinct from the notification
 secret. It binds only to `127.0.0.1`. The trusted controller can use
 `GET /internal/diagnostics` with `x-ezgreen-parser-api-secret`; it must
 authorize its own callers before forwarding this information. Board status
-does not imply initialization, error reports may have cleared, and
+does not imply initialization, maintenance state is currently in-memory only
+and is not exposed as an operation, error reports may have cleared, and
 `databaseState: null` means unknown. The controller's ADMIN diagnostics route
 can fetch this snapshot using the same API secret. It exposes no board
 commands.

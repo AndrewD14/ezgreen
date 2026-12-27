@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { realpathSync } from "node:fs";
 import { deviceConfigs } from "./serial/devices.config.js";
 import { messageKey, parseMessage } from "./serial/serialProtocol.js";
+import { CommandSequencer } from "./serial/commandSequencer.js";
 import {
   listPorts,
   SerialDevice,
@@ -52,6 +53,7 @@ export interface DeviceSnapshot
   path: string;
   status: SerialDeviceStatus;
   wasConnected: boolean;
+  maintenanceDisabled: boolean;
   /** Latest non-error reading per key, most recent first. */
   readings: ReadingRecord[];
   /** Reported errors, which may have cleared since error-clear handling is not implemented. */
@@ -67,6 +69,10 @@ export class Collector extends EventEmitter<CollectorEvents>
   private readonly devices = new Map<string, SerialDevice>();
   private readonly latestByDevice = new Map<string, Map<string, ReadingRecord>>();
   private readonly errorsByDevice = new Map<string, Map<string, ReadingRecord>>();
+  private readonly maintenanceDisabled = new Set<string>();
+  private readonly maintenanceQueues = new Map<string, CommandSequencer>();
+  private readonly maintenanceRequests = new Map<string, symbol>();
+  private readonly maintenancePending = new Set<Promise<void>>();
   private readonly everConnected = new Set<string>();
   private readonly connectedNow = new Set<string>();
   private discoveryTimer: NodeJS.Timeout | null = null;
@@ -112,7 +118,8 @@ export class Collector extends EventEmitter<CollectorEvents>
       this.discoveryTimer = null;
     }
 
-    // A sync still in flight could reopen a port right after we close it.
+    // In-flight maintenance or discovery must finish before ports are closed.
+    await Promise.allSettled([...this.maintenancePending]);
     await this.syncing;
 
     await Promise.allSettled(
@@ -135,11 +142,61 @@ export class Collector extends EventEmitter<CollectorEvents>
 
   send(name: string, command: string): Promise<void>
   {
+    if(this.maintenanceDisabled.has(name)) return Promise.reject(new Error(`Device disabled for maintenance: ${name}`));
     const device = this.devices.get(name);
 
     if(!device) return Promise.reject(new Error(`Unknown or disconnected device: ${name}`));
 
-    return device.writeLine(command);
+    return device.writeLine(command, () => this.running && !this.maintenanceDisabled.has(name));
+  }
+
+  setMaintenance(name: string, disabled: boolean): Promise<void>
+  {
+    if(!this.configs.some((config) => config.name === name))
+      return Promise.reject(new Error(`Unknown device: ${name}`));
+    if(!this.running) return Promise.reject(new Error("Collector is not running"));
+    const request = Symbol(name);
+    this.maintenanceRequests.set(name, request);
+    if(disabled)
+    {
+      this.maintenanceDisabled.add(name);
+      this.latestByDevice.delete(name);
+    }
+    let queue = this.maintenanceQueues.get(name);
+    if(!queue)
+    {
+      queue = new CommandSequencer();
+      this.maintenanceQueues.set(name, queue);
+    }
+    const operation = queue.enqueue(async () => {
+      const ensureCurrent = (): void => {
+        if(!this.running) throw new Error("Collector is not running");
+        if(this.maintenanceRequests.get(name) !== request)
+          throw new Error(`Maintenance request superseded: ${name}`);
+      };
+      ensureCurrent();
+      if(disabled)
+      {
+        await this.syncing;
+        const device = this.devices.get(name);
+        if(device)
+        {
+          await device.close();
+          this.devices.delete(name);
+        }
+      }
+      else
+      {
+        this.maintenanceDisabled.delete(name);
+        await this.syncing;
+        ensureCurrent();
+        await this.sync();
+        ensureCurrent();
+      }
+    });
+    this.maintenancePending.add(operation);
+    void operation.then(() => this.maintenancePending.delete(operation), () => this.maintenancePending.delete(operation));
+    return operation;
   }
 
   /** Current status and latest readings for every configured device. */
@@ -157,6 +214,7 @@ export class Collector extends EventEmitter<CollectorEvents>
         path: device?.path ?? config.port,
         status: device?.status ?? "disconnected",
         wasConnected: this.everConnected.has(config.name),
+        maintenanceDisabled: this.maintenanceDisabled.has(config.name),
         readings,
         errors,
       };
@@ -188,6 +246,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     for(const config of this.configs)
     {
       if(!this.running) return;
+      if(this.maintenanceDisabled.has(config.name)) continue;
 
       const existing = this.devices.get(config.name);
       if(!config.port.startsWith("sim://") && !ports) continue;
@@ -211,6 +270,7 @@ export class Collector extends EventEmitter<CollectorEvents>
         this.devices.delete(config.name);
       }
 
+      if(this.maintenanceDisabled.has(config.name)) continue;
       const current = this.devices.get(config.name);
 
       if(!current)
@@ -255,6 +315,7 @@ export class Collector extends EventEmitter<CollectorEvents>
 
   private handleLine(name: string, device: SerialDevice, line: string, boardType?: BoardType): void
   {
+    if(this.maintenanceDisabled.has(name)) return;
     const receivedAt = new Date();
     const message = parseMessage(line, boardType);
 

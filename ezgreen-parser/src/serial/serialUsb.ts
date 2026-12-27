@@ -187,13 +187,14 @@ export class SerialDevice extends EventEmitter<SerialDeviceEvents>
     });
   }
 
-  write(payload: string | Buffer): Promise<void>
+  write(payload: string | Buffer, allowed?: () => boolean): Promise<void>
   {
     const port = this.port;
 
     if(!port || !port.isOpen) return Promise.reject(new Error(`${this.name} (${this.path}) is not open`));
 
     return this.commands.enqueue(() => {
+      if(allowed && !allowed()) throw new Error(`${this.name} command cancelled before it was sent`);
       if(this.port !== port || !port.isOpen) throw new Error(`${this.name} (${this.path}) disconnected before command was sent`);
 
       return new Promise((resolve, reject) => {
@@ -207,9 +208,9 @@ export class SerialDevice extends EventEmitter<SerialDeviceEvents>
   }
 
   /** Convenience for text commands; appends the configured delimiter. */
-  writeLine(line: string): Promise<void>
+  writeLine(line: string, allowed?: () => boolean): Promise<void>
   {
-    return this.write(line + this.delimiter);
+    return this.write(line + this.delimiter, allowed);
   }
 
   private setStatus(status: SerialDeviceStatus): void

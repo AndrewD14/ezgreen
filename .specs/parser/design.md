@@ -181,7 +181,8 @@ one `x-ezgreen-parser-api-secret` header matching `PARSER_API_SECRET`, a
 separate random secret from `PARSER_NOTIFICATION_SECRET`. It returns `boards`
 from the collector snapshot and `databaseState` (`connected`, `disconnected`,
 or null when unknown). Board status describes the serial connection, not
-initialization; retained errors may already be clear. Only the trusted
+initialization; `maintenanceDisabled` is a separate in-memory flag and retained
+errors may already be clear. Only the trusted
 controller should call this API, and it must authorize its own callers before
 forwarding diagnostics. No command, test, or maintenance route exists yet.
 
@@ -297,6 +298,10 @@ the gap and chunk size describe the read that completed the line.
 Maintenance disable closes the selected serial port and prevents automatic
 reopening. Resume returns it to normal discovery. One board's maintenance
 state does not affect other board supervisors.
+The collector currently implements this only in memory. It rejects commands
+and ignores incoming data as soon as disable is requested, then closes the
+port; queued writes re-check the flag before writing. There is no maintenance
+API or registry integration, so this state does not survive parser restart.
 
 ## Unresolved design decisions
 

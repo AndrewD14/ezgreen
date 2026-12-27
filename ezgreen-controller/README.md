@@ -82,8 +82,9 @@ active; board-error clear handling is not implemented. This is a recent
 current diagnostics snapshot. It requires the parser API secret and returns
 503 if the API is disabled, unavailable, malformed, exceeds 1 MiB, or does
 not respond within two seconds. Connection state does not imply board
-initialization; retained errors may already be clear and database state may
-be unknown. This is a request-time snapshot, not a live subscription.
+initialization; `maintenanceDisabled` is currently in-memory only, retained
+errors may already be clear, and database state may be unknown. This is a
+request-time snapshot, not a live subscription.
 
 `GET /internal/admin/inventory` requires ADMIN and returns `boards` and
 `devices` arrays from one database snapshot, excluding soft-deleted boards

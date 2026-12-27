@@ -30,7 +30,7 @@ describe("controller parser diagnostics", () =>
   {
     const snapshot = vi.fn(() => ({
       boards: [{ device: "board", path: "serial-path", status: "connected" as const,
-        wasConnected: true, readings: [], errors: [{
+        wasConnected: true, maintenanceDisabled: false, readings: [], errors: [{
           device: "board", key: "error:P007", kind: "error" as const, line: "P007;1",
           message: { kind: "error" as const, scope: "plant" as const, code: "P007", description: "sensor error",
             plant: 1, pump: null, target: null, targetId: null, detail: null },
@@ -96,7 +96,7 @@ describe("controller parser diagnostics", () =>
       }
       response.writeHead(200, { "content-type": "application/json" });
       response.end(mode === "oversized" ? "x".repeat(1024 * 1024 + 1) : mode === "bad-record"
-        ? JSON.stringify({ boards: [{ device: "board", path: "path", status: "connected", wasConnected: true,
+        ? JSON.stringify({ boards: [{ device: "board", path: "path", status: "connected", wasConnected: true, maintenanceDisabled: false,
           readings: [{}], errors: [] }], databaseState: "connected" })
         : JSON.stringify({ boards: [], databaseState: "unknown" }));
     });

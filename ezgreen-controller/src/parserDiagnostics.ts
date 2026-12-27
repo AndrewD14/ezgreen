@@ -19,7 +19,7 @@ function validSnapshot(value: unknown): boolean
     (value.databaseState !== null && value.databaseState !== "connected" && value.databaseState !== "disconnected")) return false;
   return value.boards.every((board: unknown) => {
     if(!object(board) || typeof board.device !== "string" || typeof board.path !== "string" ||
-      typeof board.wasConnected !== "boolean" || typeof board.status !== "string" ||
+      typeof board.wasConnected !== "boolean" || typeof board.maintenanceDisabled !== "boolean" || typeof board.status !== "string" ||
       !["disconnected", "connecting", "connected", "error"].includes(board.status)) return false;
     const device = board.device;
     return Array.isArray(board.readings) && board.readings.every((record: unknown) => validRecord(record, device, false)) &&
