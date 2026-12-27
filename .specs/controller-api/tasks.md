@@ -1,0 +1,222 @@
+# Controller/API Tasks
+
+Implements [requirements.md](requirements.md) and [design.md](design.md) in
+the new `ezgreen-controller` folder: a Node.js and TypeScript service that
+listens only on localhost.
+
+## How to use this list
+
+- `[ ]` to do, `[x]` done, `[B]` blocked on a decision listed under
+  "Blocked decisions".
+- Internal technical shapes (routes, payloads, topic names, transaction
+  approach, pool sizes, timeouts) are decided inside the task that needs
+  them and written into [design.md](design.md) before the task is marked
+  done.
+- Folders ending in `-old` are reference only and are never changed or used.
+- Unit tests use Vitest. Each task adds its own unit tests.
+
+Depends on [parser tasks](../parser/tasks.md) PT-010–PT-020 (schema and E2E
+database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
+(command API and notifications).
+
+## 1. Setup
+
+- [ ] **CT-001 Project.** Create `ezgreen-controller` with TypeScript, an
+  HTTP server framework with WebSocket support, Vitest, `build`, `start`,
+  `dev`, `typecheck`, and `test` scripts, a README, and `.env.example`.
+  Listen on `127.0.0.1` only (API-002, API-027).
+  Done when: the service starts, answers a health check on localhost, and
+  refuses to start if configured to bind elsewhere.
+- [ ] **CT-002 Configuration.** PostgreSQL connection (database name from
+  the environment so tests use `ezgreen_e2e`), parser command API URL,
+  the shared secret the website server uses (CT-011), and the port.
+- [ ] **CT-003 Database access.** Connection pool and query helpers; every
+  "delete" is a soft delete and no code path issues a hard delete
+  (API-029).
+
+## 2. Identity, permissions, and errors
+
+- [ ] **CT-010 Result and error model.** One result shape that separates
+  rejected, accepted, written, confirmed, board error, no reply, and
+  partial failure, and one error shape for validation, permission,
+  database, parser, board connection, and board-reported errors, with no
+  secrets sent to clients (API-017–019).
+- [ ] **CT-011 Trusted identity.** Accept requests only from the website
+  server, authenticated with a shared secret over loopback, carrying the
+  signed-in user's internal ID. Ignore any user ID or role sent by a client
+  (API-021).
+- [ ] **CT-012 Permission checks.** Load the user's roles from PostgreSQL
+  on every protected request and subscription. Developers can do
+  everything; deny when roles cannot be loaded (API-010, API-022). The
+  check is one shared function so the permission list can be filled in
+  later.
+- [B] **CT-013 Regular-user permissions.** Which pages and actions regular
+  users may use. Blocked on the "Permission matrix" decision. No regular-user
+  action has been approved yet (WEB-006, API-010), so none is granted until
+  this is decided; developers have full access.
+
+## 3. Parser link and live refresh
+
+- [ ] **CT-020 Parser client.** Send commands, test requests, and
+  maintenance disable and resume to the parser's command API, sequenced per
+  board (API-014, API-028).
+- [ ] **CT-021 Command mapping.** Turn each application action into the
+  right board command with the protocol module, for plant, environmental,
+  and window boards (API-011, API-015, API-016).
+- [ ] **CT-022 Notification endpoint.** Receive the parser's change, alert,
+  and status notifications (PAR-017) and store alerts before signaling.
+- [ ] **CT-023 Topics and relay.** Map each change to its broad and narrow
+  topics (the website's "Page topics" table), authorize subscriptions,
+  remove them when permissions change, and relay refresh-only signals to
+  the website server over a WebSocket (API-025, API-026). Record final
+  topic names in [design.md](design.md).
+- [ ] **CT-024 Board initialization status.** Expose each board's
+  initialization and connection state from the parser (API-017).
+
+## 4. Reads
+
+Each read returns timestamps, "not live" for values from disconnected
+boards, and the disabled flag for readings whose device is disabled, has no
+board, or is on a disabled board (API-013, API-033, PAR-024).
+
+- [ ] **CT-030 Dashboard.** Current temperature and humidity, 30 days of
+  day and night averages split by sun times (06:00–18:00 fallback, marked),
+  today's sun times, and the attention summary (WEB-020–023). Built and
+  tested for one zone; how several zones are combined is CT-039.
+- [ ] **CT-031 Plants.** Active plant list, plant history list with
+  filters, plant detail with 30-day moisture and daily summary, and the
+  plant flags in WEB-031 (WEB-030–036).
+- [ ] **CT-032 Environment.** Zones, equipment states, settings,
+  schedules with the times in effect, windows, and alarms (WEB-040–049).
+- [ ] **CT-033 History.** Readings, equipment and window states, and alert
+  history for a time range and resource, holding values between changes
+  and marking disconnections as gaps (WEB-050–051). The longest allowed
+  range and export are CT-037.
+- [ ] **CT-034 Alerts.** Open alerts and alert history (WEB-060–063).
+- [ ] **CT-035 Diagnostics.** Board states, latest messages, connection
+  events, unparsed lines, and database link status (WEB-070–071).
+- [ ] **CT-036 Devices and Config.** Boards and devices grouped by type
+  with board, port, and assignment; one board or device with its last
+  reading and error history (WEB-084–088).
+- [B] **CT-037 History range limit and export.** The longest range a
+  history request may ask for, and export (for example CSV) if wanted.
+  Blocked on the "History limits" decision.
+- [ ] **CT-038 Temperature unit setting.** Store, read, and change each
+  user's own °F or °C display choice; every temperature in requests and
+  responses stays in °F (API-034).
+- [B] **CT-039 Several zones on the dashboard.** How the dashboard read
+  combines zones: greenhouse-wide averages, per zone, or both. Blocked on
+  the "Multiple zones" decision.
+
+## 5. Actions
+
+Every action validates before saving, saves, then sends to the board, and
+reports partial failures (API-015, API-019).
+
+- [ ] **CT-040 Plants.** Add, rename, moisture range, watering on/off, add,
+  change, or remove sensor, clear error, remove (soft delete, `rd;p;p#`,
+  sensor released), and restore with the hardware conflict rules
+  (WEB-032, WEB-034, WEB-037–039, API-029).
+- [B] **CT-041 Plant pictures.** Upload and serve plant pictures. Blocked on
+  the "Plant images" decision (storage, file types, size, smaller copy for
+  cards).
+- [ ] **CT-042 Windows.** Open, close, and stop (switching to manual
+  first), automatic/manual per window and for all windows confirmed with
+  `sa`, and open and close temperatures (WEB-042).
+- [ ] **CT-043 Zones.** Manual control, automatic flags, settings, and
+  adding and removing zones and their equipment (WEB-043–045).
+- [ ] **CT-044 Schedules.** Automatic or manual per temperature, humidity,
+  and light schedule; manual times sent only in manual mode; switching to
+  automatic sends today's sun times (WEB-046, PAR-031).
+- [ ] **CT-045 Alarms.** Create, edit, enable, disable, and soft delete
+  alarms; check each new reading against enabled alarms; one open alert per
+  alarm; re-check on create, edit, and enable; close on disable or delete
+  (WEB-047, API-031).
+- [ ] **CT-046 Return windows to automatic.** The on/off setting and the
+  timer at each day/night change of the window board's zone temperature
+  schedule (WEB-049, API-032).
+- [ ] **CT-047 Alerts.** Acknowledge alerts and clear board errors, sending
+  the board's clear-error command (WEB-061).
+- [ ] **CT-048 Boards and devices.** Developers only: add, edit, enable,
+  disable, and remove boards and devices; board disable and enable through
+  the parser's maintenance operation; board removal flags its devices as
+  having no board in the same database change; device disable sends the
+  type's remove command and enable sends its add command; Test; calibration;
+  board-wide settings (WEB-080–089, API-023, API-024, API-033).
+- [ ] **CT-049 Users.** Create, disable, and remove users and set their
+  roles (WEB-091).
+- [ ] **CT-050 Notification preferences.** Read and change only your own
+  per-category preferences and the all-off switch (API-030).
+- [B] **CT-051 Alarm alert rules.** Whether alarm alerts are important for
+  mobile background notifications, and whether a reading must stay out of
+  range for some time before an alert opens. CT-045 builds the alarm checks
+  as WEB-047 and API-031 describe them now. Blocked on the "Alarm rules"
+  decision.
+- [B] **CT-052 Assignments when a board is removed.** Whether devices left
+  with no board keep their plant or zone assignments or are released.
+  CT-048 follows WEB-080 as written. Blocked on the "Removing a board's
+  devices" decision.
+
+## 6. Mobile background notifications
+
+- [B] **CT-060 Alert categories.** Assign each alert a category and mark
+  which are important. Blocked on the "Alert list and categories" decision.
+  Until then, every alert is stored with an "uncategorized" category.
+- [B] **CT-061 Background delivery.** Deliver important alerts to phones
+  with the app closed, following API-030. Blocked on the "Background
+  delivery" decision.
+
+## 7. Deployment
+
+- [ ] **CT-070 Linux service.** systemd unit and start-up order (PostgreSQL,
+  parser, Controller/API, website).
+- [ ] **CT-071 Network check.** A script that confirms the Controller/API,
+  parser API, and PostgreSQL are not reachable from another device on the
+  network (API-002, API-004).
+
+## 8. Unit tests
+
+- [ ] **CT-080** Validation rules for every action, including moisture
+  ranges, window temperatures (`W001`), and heating/cooling set points
+  (`E022`, `E023`).
+- [ ] **CT-081** Permissions: forged user IDs and roles are ignored, regular
+  users are denied developer actions, and a database outage denies access.
+- [ ] **CT-082** Command mapping produces the exact command for each action.
+- [ ] **CT-083** Result model: written is never reported as confirmed, and
+  saved-but-not-sent is a partial failure.
+- [ ] **CT-084** Alarm engine: one alert per excursion, closes on return,
+  edit and enable re-check, disable and delete close.
+- [ ] **CT-085** Topic mapping: a plant change signals the plant list and
+  that plant only.
+- [ ] **CT-086** Day/night split and the 06:00–18:00 fallback.
+
+## 9. Integration tests (`ezgreen_e2e` + parser + simulator)
+
+- [ ] **CT-090** With the real parser and simulated boards: an action
+  reaches the right board, results are reported correctly, and a board
+  disconnect is reported as a partial failure.
+- [ ] **CT-091** Notifications: a stored reading signals its topics after
+  the write; a failed write produces an alert; clients that reconnect can
+  fetch everything they missed.
+- [ ] **CT-092** Soft delete: deleting and restoring keep all rows and
+  history; no request removes rows.
+- [ ] **CT-093** Board removal flags its devices, and the next
+  initialization of any board does not send them.
+- [ ] **CT-094** Return to automatic fires at the day/night change and
+  catches up when the window board reconnects.
+
+End-to-end tests through the website and app are in the
+[website tasks](../website/tasks.md) and [mobile tasks](../mobile/tasks.md).
+
+## Blocked decisions
+
+| Decision | Blocks |
+| --- | --- |
+| Permission matrix for regular users | CT-013 |
+| Plant images (storage, file types, size, card copy) | CT-041 |
+| Alert list and categories | CT-060 |
+| Background delivery for mobile | CT-061 |
+| History limits and export | CT-037 |
+| Multiple zones on the dashboard | CT-039 |
+| Alarm rules (important category, delay before alerting) | CT-051 |
+| Removing a board's devices | CT-052 |

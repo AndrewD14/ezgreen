@@ -4,7 +4,7 @@ Status: Draft for review. Confirmed constraints are separated from proposed
 behavior and unresolved decisions. This is a target specification; `ezgreen-web`
 has no implementation yet.
 
-Companion design: [design.md](design.md).
+Companion design: [design.md](design.md). Tasks: [tasks.md](tasks.md).
 
 ## Purpose
 
@@ -39,6 +39,7 @@ client (API-003).
 | WEB-014 | Destructive actions (deleting plants, zones, or devices; clearing board configuration) shall ask for confirmation. | Nothing is removed from a single accidental click. |
 | WEB-015 | The website shall use server-verified permissions to omit navigation links, page content, and controls the signed-in user is not authorized to access, rather than rendering them hidden or disabled. Restricted data shall not be sent to unauthorized clients. | Restricted UI is absent from the DOM. Direct requests for restricted pages, data, or actions are still rejected by the server (WEB-006). |
 | WEB-016 | Every signed-in page shall share a modern navbar for moving between pages. It shall list only the pages the user may open (WEB-015), highlight the current page, show the global alert indicator (WEB-060), and offer sign-out (WEB-092). On computer widths it shall stay visible across the top of the page; on phone widths it shall collapse into a menu button that opens and closes the page list. | A user reaches any page they are allowed to see in one or two clicks from any other page, on both phone and computer widths, and always knows which page they are on. |
+| WEB-017 | Boards report temperatures only in °F, and every temperature is stored and sent to boards in °F. Each user shall be able to choose °F or °C for display; the choice is saved with their account (API-034) and shared with the mobile app. When °C is chosen, the website shall convert every temperature it shows (readings, charts, tables, history, alarms, and alert details) and every temperature a user enters (alarm ranges, window open and close temperatures, and zone settings) back to °F before saving. Temperature differences, such as the stage-2 heating differential, convert by scale only, without the 32° offset: × 5/9 from °F to °C for display, and × 9/5 from °C to °F for entered values. Light stays in lux and humidity and moisture in %. | With °C chosen, a stored 68 °F reading shows as 20 °C, and entering a 30 °C window open temperature saves and sends 86 °F. Switching back to °F shows the original values. |
 
 ### Navigation user actions
 
@@ -46,6 +47,7 @@ client (API-003).
 | --- | --- | --- |
 | WEB-016 | Selects a page in the navbar. | Navigates to that page and highlights it as the current page. On phone widths the menu closes. |
 | WEB-016 | Selects the menu button on phone widths. | Opens the page list, or closes it if it is open. Selecting outside the list or pressing Escape also closes it. |
+| WEB-017 | Chooses °F or °C in their settings. | Saves the choice to their account and shows every temperature on every page in that unit from then on, on the website and in the app. |
 
 ### Page topics
 
@@ -258,7 +260,6 @@ differ from these requirements in ways that must not carry over:
 | Permission matrix | Which pages and actions regular users may use, per WEB requirement. |
 | Alarm rules | Alarms are acceptable ranges checked by the Controller/API (WEB-047). Still needed: whether alarm alerts count as important for mobile background notifications (MOB-032), and whether a reading must stay out of range for some time before an alert opens. |
 | History limits | Longest selectable range, and whether to export history (for example CSV). |
-| Units | Whether temperature (°F) and light (lux) units are fixed or user-selectable. |
 | Plant images | Users upload plant pictures (WEB-037). Still needed: where pictures are stored, accepted file types, maximum size, and whether to keep a smaller copy for the Plants page cards and the full-size picture for Plant detail. To be settled closer to finishing the code. |
 | Multiple zones | How the dashboard combines zones: greenhouse-wide averages, per zone, or both. |
 | Navigation | Final page labels, icons, and grouping in the navbar (WEB-016). |
@@ -286,6 +287,9 @@ differ from these requirements in ways that must not carry over:
 - Tests that the developer diagnostics configuration view (WEB-074) shows each
   board's stored board ID, name, type, and baud rate, and refreshes
   when they change.
+- Tests that with °C chosen every temperature is shown converted, entered
+  temperatures and differentials are saved and sent in °F, and the choice
+  follows the user to the mobile app (WEB-017).
 - Tests that the navbar (WEB-016) appears on every signed-in page, lists only
   the pages the user may open, highlights the current page, stays across the
   top at computer widths, and at phone widths collapses into a menu button

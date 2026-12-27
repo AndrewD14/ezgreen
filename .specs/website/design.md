@@ -4,6 +4,8 @@ Status: Draft for review. This design translates the
 [Website Requirements](requirements.md) into a page and service structure.
 It is not approval of implementation details that remain unresolved.
 
+Tasks: [tasks.md](tasks.md).
+
 ## Application boundary
 
 The website is a Next.js App Router application using React, TypeScript, and
@@ -210,6 +212,15 @@ Dashboard day/night calculations use stored sun times and label the
 to sunrise-sunset.org. Current values remain independent of the selected
 historical week.
 
+Temperatures (WEB-017) arrive from the server in °F. One shared formatting
+module converts them for display using the signed-in user's saved unit:
+°C = (°F − 32) × 5/9 for temperatures, and °C = °F × 5/9 for differences such
+as the stage-2 differential. Temperature inputs are labeled with the chosen
+unit and converted back to °F before they are sent: °F = °C × 9/5 + 32 for
+temperatures and °F = °C × 9/5 for differences (a 5 °C differential is sent
+as 9 °F). The server, database, and boards only ever see °F. Values are
+rounded only for display, never before conversion back.
+
 ## Responsive and accessible behavior
 
 Use responsive layouts rather than a separate web application for phones.
@@ -227,8 +238,8 @@ requirements.
 - Alert categories, alarm alert importance, and whether website alerts notify
   outside the app.
 - Longest history range and export behavior.
-- Temperature/light units, plant image upload/storage (including a smaller
-  copy for cards), and dashboard treatment of multiple zones.
+- Plant image upload/storage (including a smaller copy for cards), and
+  dashboard treatment of multiple zones.
 - Final navigation labels, icons, and grouping.
 
 ## Requirement traceability

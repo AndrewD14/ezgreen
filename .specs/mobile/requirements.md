@@ -3,7 +3,7 @@
 Status: Draft for review. These requirements describe the target app, not an
 implementation.
 
-Companion design: [design.md](design.md).
+Companion design: [design.md](design.md). Tasks: [tasks.md](tasks.md).
 
 ## Purpose and constraints
 
@@ -134,6 +134,7 @@ opened again, which matches MOB-032.
 | MOB-040 | Design for phone-width portrait screens, with touch-friendly navigation, readable forms, and primary actions reachable without horizontal page scrolling. Charts and wide tables shall offer usable phone layouts, such as a scrollable chart or stacked rows. Confirm destructive actions before submitting (WEB-014). | On a 360 dp-wide screen, a user can read the dashboard, inspect a chart, and complete a plant edit without zooming or scrolling the whole page sideways. |
 | MOB-041 | Follow Android light/dark settings and text scaling. Interactive controls shall have at least 48 × 48 dp touch targets and meaningful TalkBack labels. Alert and connection states shall not rely on color alone. | With larger system text and TalkBack enabled, a user can identify an open alert, determine its status, and acknowledge it without clipped controls or unlabeled buttons. |
 | MOB-042 | Navigation shall use a side menu opened by a hamburger button in each screen's top bar. The menu shall list only the screens the user may open (MOB-002), mark the current screen, and offer sign-out. When closed, it shall be fully hidden. The alert indicator shall stay visible in the top bar while the menu is closed. | A user reaches any allowed screen from any other in two taps, and the closed menu takes no screen space. |
+| MOB-043 | The app shall show temperatures in the °F or °C unit saved with the user's account and let the user change it, converting readings for display and entered temperatures back to °F the same way as the website (WEB-017). | A unit chosen on the website applies in the app, and the reverse. With °C chosen, a stored 68 °F reading shows as 20 °C. |
 
 ### Navigation user actions
 
@@ -187,6 +188,8 @@ Battery cost below is relative and must be confirmed by testing on a real phone.
   indicator on every screen (MOB-017).
 - Check feature parity for authorized users and rejected access for restricted
   users, including direct routes, subscriptions, and notification links if enabled.
+- Verify that with °C chosen every screen shows converted temperatures and
+  that temperatures entered in °C are saved in °F (MOB-043).
 - Verify the side menu (MOB-042) opens from the hamburger on every screen,
   lists only allowed screens, closes on selection, outside tap, swipe, Back,
   or the hamburger, and is fully hidden when closed.

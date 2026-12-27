@@ -4,7 +4,7 @@ Status: Draft for review. Confirmed constraints are separated from proposed
 behavior and unresolved decisions. This is a target specification, not a claim
 about the current implementation.
 
-Companion design: [design.md](design.md).
+Companion design: [design.md](design.md). Tasks: [tasks.md](tasks.md).
 
 ## Purpose
 
@@ -22,7 +22,7 @@ to read greenhouse data and request permitted actions.
 | API-005 | Client access shall initially be limited to the local network. Remote access is a later phase, pending authentication, authorization, and secure exposure decisions. |
 | API-006 | The parser shall own Arduino connections, data collection, and command transmission. Boards connect over USB only. |
 | API-007 | PostgreSQL shall hold persisted greenhouse data. Its schema and database management scripts shall reside in `ezgreen-parser`. |
-| API-008 | Website implementation, including its client-facing server routes, shall reside in `ezgreen-web`. The parser shall reside in `ezgreen-parser`. |
+| API-008 | Website implementation, including its client-facing server routes, shall reside in `ezgreen-web`. The parser shall reside in `ezgreen-parser`. The Controller/API shall reside in `ezgreen-controller` as its own Node.js and TypeScript service. |
 | API-009 | The website shall support phones and computers. The [mobile app](../mobile/requirements.md) shall initially target Android. React Native is the proposed app framework; iOS and background alert delivery remain separate decisions. |
 | API-010 | Developers shall have administrator access to all application capabilities. Regular users shall view data and perform approved client actions; their permissions shall be defined per page and functionality. |
 | API-011 | The supported board operations shall be derived from [GreenhouseCommands.md](../GreenhouseCommands.md). Protocol coverage does not automatically grant regular users access to an operation. |
@@ -94,6 +94,7 @@ These requirements are recommendations awaiting review.
 | API-025 | When the parser ingests a change relevant to a client view, connected clients shall receive a refresh signal through the website server for the authorized topics they subscribe to. Topics shall follow what each page displays: broad topics for page-wide views (such as the plant list) and narrow topics for detail views (such as an individual plant). A change shall signal every topic that displays it, broad and narrow. Clients shall subscribe when they open a page and unsubscribe when they leave it. WebSocket is preferred if feasible. | An update to one plant refreshes the plant list and that plant's detail view without refreshing other plants' detail views. A client that left a page stops receiving its signals. Clients cannot subscribe to topics for data they are not allowed to read. |
 | API-026 | Refresh signals shall tell clients to re-fetch through the normal client-facing routes. For persisted data, the signal shall follow a successful database write. Clients shall re-fetch relevant data on reconnect without relying on missed signals being replayed. | A client reacting to a signal can fetch the committed update, and a client that missed changes while disconnected catches up after reconnecting. This mechanism is for connected clients, not Android background alerts. |
 | API-030 | The Controller/API shall store each user's mobile notification preferences in PostgreSQL, by alert category plus an all-notifications switch, let users read and change only their own, and accept only categories they are authorized to see. Background delivery shall send a user only alerts in categories designated as important (MOB-032), and no notification of any kind shall go to a user for a category they turned off or when they turned off all notifications (MOB-033). Preferences shall not affect which alerts are stored or shown in alert lists and history. | A user's preferences apply on every phone they sign in to. A user cannot read or change another user's preferences. |
+| API-034 | The Controller/API shall store each user's temperature display unit (°F or °C) in PostgreSQL and let users read and change only their own (WEB-017, MOB-043). Every temperature it stores, returns, accepts, or sends to the parser shall be in °F; conversion to and from °C is done only by the website and mobile app. | A user's unit choice is the same on the website and in the app. A request carrying a temperature is always treated as °F, whatever unit the user has chosen. |
 
 ## Alarms and scheduled window actions
 

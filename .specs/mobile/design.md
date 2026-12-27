@@ -4,6 +4,8 @@ Status: Draft for review. This design is based on the
 [Mobile App Requirements](requirements.md); unresolved delivery and platform
 choices are not treated as approved.
 
+Tasks: [tasks.md](tasks.md).
+
 ## Application shape and trust boundary
 
 The proposed client is a React Native application written in TypeScript,
@@ -82,6 +84,11 @@ loading/error/stale states, and explicit confirmation for destructive actions.
 System text scaling, TalkBack labels, light/dark themes, and minimum touch
 targets are part of the design, not optional polish.
 
+Temperatures arrive in °F and are converted for display with the same rules
+as the website design's temperature formatting (MOB-043), using the unit
+saved with the account; entered temperatures are converted back to °F before
+sending.
+
 ## Session, API, and local state
 
 Keep the authenticated session in platform-appropriate secure storage; exact
@@ -152,7 +159,7 @@ must work off the greenhouse LAN and the acceptable delay.
 
 ## Requirement traceability
 
-Primary coverage: MOB-001–MOB-042. Website feature behavior is specified in
+Primary coverage: MOB-001–MOB-043. Website feature behavior is specified in
 [Website Requirements](../website/requirements.md); shared routes,
 authorization, and notification preferences are specified in
 [Controller/API Requirements](../controller-api/requirements.md).

@@ -4,6 +4,8 @@ Status: Draft for review. This document describes the intended architecture
 derived from [Parser Requirements](requirements.md); it is not implementation
 approval. Requirements and the command reference remain authoritative.
 
+Tasks: [tasks.md](tasks.md).
+
 ## Responsibilities and boundaries
 
 The parser is a server-side service responsible for serial-port ownership,

@@ -4,6 +4,8 @@ Status: Draft for review. This design is derived from the
 [Controller/API Requirements](requirements.md); it does not approve routes,
 schemas, or implementation choices that remain open.
 
+Tasks: [tasks.md](tasks.md).
+
 ## Responsibilities and trust boundaries
 
 The Controller/API is the internal application boundary for greenhouse data
@@ -107,6 +109,14 @@ Notification delivery mechanism and offline/remote behavior are unresolved.
 The current deployment remains local-network-first with no cloud dependency
 unless separately approved.
 
+## Temperature unit (API-034)
+
+All temperatures in PostgreSQL, Controller/API requests and responses, and
+board commands are °F, because the boards only report °F. The user's chosen
+display unit is stored with their account and returned with their session
+data; the website and app use it to convert for display and to convert
+entered values back to °F. The Controller/API never converts.
+
 ## Alarms (API-031)
 
 When the parser notifies the Controller/API of a newly stored reading, the
@@ -172,6 +182,6 @@ timeouts remain deployment decisions.
 
 ## Requirement traceability
 
-Primary coverage: API-001–API-032. Board protocol operations are defined by
+Primary coverage: API-001–API-034. Board protocol operations are defined by
 [GreenhouseCommands.md](../GreenhouseCommands.md); client screen behavior is
 specified in the website and mobile requirement documents.
