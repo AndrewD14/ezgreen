@@ -198,10 +198,11 @@ renames signal `plant` and `plant/{id}`; alert acknowledgements and newly
 opened board alerts signal `alert`. Refresh delivery is best-effort and does
 not change the result of a committed database operation. The website and
 mobile forwarding, remaining parser-event processing and topic mapping, and
-other mutation producers are not yet wired. Plant-moisture refreshes do not
-name a specific plant because board names and plant numbers do not establish
-an unambiguous historical plant ID; detail subscribers must also subscribe to
-the broad `plant` topic for these updates. Refresh-only notifications can repeat.
+other mutation producers are not yet wired. A moisture refresh names a plant
+only when all matching committed rows contain the same captured plant ID.
+Otherwise it signals the broad `plant` topic only; detail subscribers must
+also subscribe to that topic. The live parser does not yet capture plant IDs.
+Refresh-only notifications can repeat.
 
 The remaining event-to-topic mapping, WebSocket ownership details, and
 coalescing are still open.
@@ -311,7 +312,9 @@ the stream without buffering it, and clients must reject an incomplete or
 malformed transfer. A separate pool limits concurrent history transactions to
 seven without consuming the ordinary request pool. Connection events omit
 serial paths; resource metadata reflects the snapshot's current configuration,
-not historical assignment changes. Website and mobile integration remain.
+not historical assignment changes. Moisture rows expose their captured
+`plant_id`, or null when unknown; a current assignment must not be used to
+invent an association. Website and mobile integration remain.
 No export is planned.
 
 `GET /internal/history/recent` shares that streaming format and adds a

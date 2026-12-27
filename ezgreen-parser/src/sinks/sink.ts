@@ -9,6 +9,13 @@ export interface ReadingRecord
   line: string;
   message: ParsedMessage;
   receivedAt: Date;
+  /** Plant identity captured when a moisture reading is received, if known. */
+  plantId?: string;
+}
+
+export function validPlantId(value: unknown): value is string
+{
+  return typeof value === "string" && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
 }
 
 export interface UnparsedRecord

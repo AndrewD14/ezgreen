@@ -102,15 +102,16 @@ function validParserNotificationEnvelope(value: unknown): boolean
 }
 
 async function publishStoredChange(
-  request: FastifyRequest, reply: FastifyReply, topics: TopicHub, pageTopics: string[],
-  label: string, stored: () => Promise<boolean>,
+  request: FastifyRequest, reply: FastifyReply, topics: TopicHub, label: string,
+  verify: () => Promise<{ stored: boolean; pageTopics: string[]; resourceId?: string }>,
 )
 {
   try
   {
-    if(!await stored())
+    const result = await verify();
+    if(!result.stored)
       return reply.code(409).send({ error: { code: "conflict", message: `${label} is not stored` } });
-    void topics.publish(pageTopics).catch((error: unknown) => {
+    void topics.publish(result.pageTopics, result.resourceId).catch((error: unknown) => {
       request.log.error({ err: error }, "Failed to publish parser change refresh");
     });
     return { accepted: true };
@@ -176,22 +177,28 @@ export async function createServer(
     {
       const event = plantMoistureChange(request.body);
       if(!event) return reply.code(400).send({ error: { code: "validation", message: "Invalid plant moisture notification" } });
-      return publishStoredChange(request, reply, topicHub, ["plant"], "Plant moisture reading",
-        () => storedPlantMoisture(pool, event));
+      return publishStoredChange(request, reply, topicHub, "Plant moisture reading", async () => {
+        const result = await storedPlantMoisture(pool, event);
+        const plantId = validDatabaseId(result.plantId) ? result.plantId : undefined;
+        return { stored: result.stored, pageTopics: plantId ? ["plant", `plant/${plantId}`] : ["plant"],
+          ...(plantId ? { resourceId: plantId } : {}) };
+      });
     }
     if(isRecord(request.body) && request.body.type === "change" && isEnvironmentReadingKind(request.body.kind))
     {
       const event = environmentReadingChange(request.body);
       if(!event) return reply.code(400).send({ error: { code: "validation", message: "Invalid environmental reading notification" } });
-      return publishStoredChange(request, reply, topicHub, environmentReadingTopics(event), "Environmental reading",
-        () => storedEnvironmentReading(pool, event));
+      return publishStoredChange(request, reply, topicHub, "Environmental reading", async () => ({
+        stored: await storedEnvironmentReading(pool, event), pageTopics: environmentReadingTopics(event),
+      }));
     }
     if(isRecord(request.body) && request.body.type === "change" && isStateKind(request.body.kind))
     {
       const event = stateChange(request.body);
       if(!event) return reply.code(400).send({ error: { code: "validation", message: "Invalid environmental state notification" } });
-      return publishStoredChange(request, reply, topicHub, ["environment"], "Environmental state",
-        () => storedStateChange(pool, event));
+      return publishStoredChange(request, reply, topicHub, "Environmental state", async () => ({
+        stored: await storedStateChange(pool, event), pageTopics: ["environment"],
+      }));
     }
     if(isRecord(request.body) && request.body.type === "alert" && request.body.source === "board")
     {

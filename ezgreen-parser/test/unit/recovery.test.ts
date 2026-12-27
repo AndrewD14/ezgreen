@@ -34,10 +34,16 @@ describe("recovery records", () =>
   {
     const line = "dl;1;2;3;4;120;310";
     const message = parseMessage(line, "plant");
+    const moistureLine = "pm;1;225;0;1";
+    const moisture = parseMessage(moistureLine);
     const at = new Date("2026-01-02T03:04:05.000Z");
     const events: RecoveryEvent[] = [
       { id: randomUUID(), type: "reading", record: {
         device: "board", key: messageKey(message), kind: message.kind, line, message, receivedAt: at,
+      } },
+      { id: randomUUID(), type: "reading", record: {
+        device: "board", key: messageKey(moisture), kind: moisture.kind, line: moistureLine,
+        message: moisture, receivedAt: at, plantId: "8",
       } },
       { id: randomUUID(), type: "unparsed", record: {
         device: "board", path: "port", line: "\0broken", reason: "invalid", receivedAt: at, gapMs: 3, chunkBytes: 7,
@@ -53,6 +59,21 @@ describe("recovery records", () =>
       expect(decoded).toEqual(event);
       expect(JSON.stringify(decoded.record)).toBe(JSON.stringify(event.record));
     }
+  });
+
+  it("rejects malformed or inapplicable captured plant IDs", () =>
+  {
+    const line = "pm;1;225;0;1";
+    const message = parseMessage(line);
+    const event = { id: randomUUID(), type: "reading", record: {
+      device: "board", key: messageKey(message), kind: message.kind, line, message,
+      receivedAt: new Date("2026-01-02T03:04:05.000Z"), plantId: "0",
+    } };
+    expect(() => decodeRecoveryEvent(JSON.stringify(event))).toThrow("plant identity");
+    const other = parseMessage("gt;1;225;1");
+    expect(() => decodeRecoveryEvent(JSON.stringify({ ...event, record: {
+      ...event.record, plantId: "8", line: "gt;1;225;1", kind: other.kind, key: messageKey(other), message: other,
+    } }))).toThrow("plant identity");
   });
 
   describe("recovery journal", () =>

@@ -605,12 +605,16 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const found = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
       const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
       await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const plants = await pool.query(`INSERT INTO plants (name, device, plant)
+        VALUES ('moisture-first', 'moisture-board', 3), ('moisture-second', 'moisture-board', 4) RETURNING id, name`);
+      const plantId: string = plants.rows.find((row) => row.name === "moisture-first").id;
+      const otherPlantId: string = plants.rows.find((row) => row.name === "moisture-second").id;
       const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
       const socket = new WebSocket(`${address}/internal/subscriptions`,
         { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
       await once(socket, "open");
       const subscribed = once(socket, "message");
-      socket.send(JSON.stringify({ type: "subscribe", topics: ["plant", "plant/1", "environment"] }));
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["plant", `plant/${plantId}`, `plant/${otherPlantId}`, "environment"] }));
       await subscribed;
       const messages: object[] = [];
       socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
@@ -631,20 +635,32 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await send({ ...payload, item: { ...payload.item, value: 42.38 } })).statusCode).toBe(409);
       expect((await send(payload)).statusCode).toBe(200);
       await vi.waitFor(() => expect(messages).toEqual([{ type: "refresh", topic: "plant" }]));
+      await pool.query(`INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at, plant_id)
+        VALUES ('moisture-board', 3, 42.37, 1, 123, $1, $2)`, [at, plantId]);
+      expect((await send(payload)).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect(messages[1]).toEqual({ type: "refresh", topic: "plant" });
       const parserEvents: ParserNotification[] = [];
       const processor = new EventProcessor(new PgSink(pool), { send: (event) => parserEvents.push(event) });
       const line = "pm;3;4381;2;124";
       const parsed = parseMessage(line);
       expect(await processor.reading({
         device: "moisture-board", kind: parsed.kind, key: messageKey(parsed), line,
-        message: parsed, receivedAt: new Date("2026-01-02T03:04:06.000Z"),
+        message: parsed, receivedAt: new Date("2026-01-02T03:04:06.000Z"), plantId,
       }, randomUUID())).toBe(true);
       const notification = parserEvents.find((event) => event.type === "change");
       if(!notification) throw new Error("Parser did not emit a change notification");
       expect((await send(notification)).statusCode).toBe(200);
       await vi.waitFor(() => expect(messages).toEqual([
         { type: "refresh", topic: "plant" }, { type: "refresh", topic: "plant" },
+        { type: "refresh", topic: "plant", resourceId: plantId },
+        { type: "refresh", topic: `plant/${plantId}`, resourceId: plantId },
       ]));
+      await pool.query(`INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at, plant_id)
+        VALUES ('moisture-board', 3, 43.81, 2, 124, '2026-01-02T03:04:06.000Z', $1)`, [otherPlantId]);
+      expect((await send(notification)).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toHaveLength(5));
+      expect(messages[4]).toEqual({ type: "refresh", topic: "plant" });
     }
     finally { await app.close(); }
   }, 30000);
@@ -1337,6 +1353,11 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
       const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
         VALUES ('recent-history-board', 'environment', 'recent-history-port', 1000000) RETURNING id`)).rows[0].id;
+      const recentPlants = await pool.query(`INSERT INTO plants (name, device, plant)
+        VALUES ('recent-first', 'recent-history-board', 1), ('recent-second', 'recent-history-board', 2)
+        RETURNING id, name`);
+      const recentFirst = recentPlants.rows.find((row) => row.name === "recent-first").id;
+      const recentSecond = recentPlants.rows.find((row) => row.name === "recent-second").id;
       await pool.query(`INSERT INTO temperature (device, zone, sensor, value, device_time, received_at)
         VALUES ('recent-history-board', 1, NULL, 10, 1, now() - interval '10 days'),
           ('recent-history-board', 1, NULL, 20, 2, now() - interval '8 days'),
@@ -1355,9 +1376,10 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await pool.query(`INSERT INTO luminosity (device, zone, value, device_time, received_at)
         VALUES ('recent-history-board', 1, 100, 1, now() - interval '8 days'),
           ('recent-history-board', 1, 200, 2, now() - interval '1 day')`);
-      await pool.query(`INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at)
-        VALUES ('recent-history-board', 1, 2, 0, 1, now() - interval '8 days'),
-          ('recent-history-board', 1, 3, 1, 2, now() - interval '1 day')`);
+      await pool.query(`INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at, plant_id)
+        VALUES ('recent-history-board', 1, 1, 0, 0, now() - interval '9 days', $1),
+          ('recent-history-board', 1, 2, 0, 1, now() - interval '8 days', $2),
+          ('recent-history-board', 1, 3, 1, 2, now() - interval '1 day', NULL)`, [recentFirst, recentSecond]);
       await pool.query(`INSERT INTO temperature (device, zone, value, device_time, received_at)
         SELECT 'recent-batch-board', 1, n, n, now() - interval '2 days' + n * interval '1 second'
         FROM generate_series(1, 300) n`);
@@ -1388,6 +1410,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       for(const [kind, expected] of [["humidity", [50, 60]], ["luminosity", [100, 200]], ["moisture", [2, 3]]] as const)
         expect(rows.filter((item) => item.kind === kind && item.data.device === "recent-history-board")
           .map((item) => item.data.value)).toEqual(expected);
+      expect(rows.filter((item) => item.kind === "moisture" && item.data.device === "recent-history-board")
+        .map((item) => item.data.plant_id)).toEqual([recentSecond, null]);
       expect(rows.filter((item) => item.kind === "connection" && item.data.device === "recent-history-board")
         .map((item) => item.data.event)).toEqual(["disconnected", "connected", "disconnected"]);
       expect(rows.filter((item) => item.kind === "connection" && item.data.device === "recent-history-board")
@@ -1453,13 +1477,13 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       `)).rows[0].id;
       const zone = (await pool.query("INSERT INTO zones (name, board_id, zone_number) VALUES ('full-history-zone', $1, 1) RETURNING id", [board])).rows[0].id;
       await pool.query("INSERT INTO devices (name, device_type, board_id, assigned_zone_id) VALUES ('full-history-device', 'fan', $1, $2)", [board, zone]);
-      await pool.query("INSERT INTO plants (name, device, plant) VALUES ('full-history-plant', 'full-history-board', 1)");
+      const plant = (await pool.query("INSERT INTO plants (name, device, plant) VALUES ('full-history-plant', 'full-history-board', 1) RETURNING id")).rows[0].id;
       await pool.query(`INSERT INTO temperature (device, zone, value, device_time, received_at)
         SELECT 'full-history-board', 1, 70 + n, n, '2020-01-01T00:00:00Z'::timestamptz + n * interval '1 minute'
         FROM generate_series(1, 300) n`);
       await pool.query("INSERT INTO humidity (device, zone, value, device_time) VALUES ('full-history-board', 1, 50, 1)");
       await pool.query("INSERT INTO luminosity (device, zone, value, device_time) VALUES ('full-history-board', 1, 100, 1)");
-      await pool.query("INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time) VALUES ('full-history-board', 1, 50, 0, 1)");
+      await pool.query("INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, plant_id) VALUES ('full-history-board', 1, 50, 0, 1, $1)", [plant]);
       await pool.query("INSERT INTO equipment_state_readings (board_id, zone_number, equipment, state, device_time) VALUES ($1, 1, 'fan', 'on', 1)", [board]);
       await pool.query("INSERT INTO window_position_readings (board_id, position, state, device_time) VALUES ($1, 'front', 'open', 1)", [board]);
       await pool.query("INSERT INTO connection_events (device, path, event) VALUES ('full-history-board', 'private-port', 'connected')");
@@ -1480,6 +1504,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(lines.at(-1)).toEqual({ type: "end" });
       for(const kind of ["board", "zone", "plant", "device", "temperature", "humidity", "luminosity", "moisture", "equipment", "window", "connection", "alert"])
         expect(lines.some((item) => item.type === "row" && item.kind === kind)).toBe(true);
+      expect(lines).toContainEqual(expect.objectContaining({
+        kind: "moisture", data: expect.objectContaining({ device: "full-history-board", plant_id: plant }),
+      }));
       expect(lines.filter((item) => item.kind === "temperature" && item.data.device === "full-history-board")).toHaveLength(300);
       const connection = lines.find((item) => item.kind === "connection" && item.data.device === "full-history-board");
       expect(connection.data).not.toHaveProperty("path");

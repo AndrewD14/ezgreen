@@ -111,12 +111,12 @@ async function main()
       `, [days]);
     }
     await client.query(`
-      INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at)
+      INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at, plant_id)
       SELECT 'seed:plant', 1, 1.2 + 1.9 * (0.4 + 0.3 * (1 + sin(extract(epoch FROM at) / 28800)) / 2),
-             0, extract(epoch FROM at)::bigint, at
+             0, extract(epoch FROM at)::bigint, at, $2::bigint
       FROM generate_series(date_trunc('hour', now()) - $1::integer * interval '24 hours',
                            date_trunc('hour', now()) - interval '1 hour', interval '1 hour') AS at
-    `, [days]);
+    `, [days, plantId]);
     await client.query("COMMIT");
     console.info(`Seeded ${days} days of development data in ${settings.database}; simulator boards are disabled.`);
   }

@@ -102,7 +102,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }]);
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP2MCU', 1000000)")).rejects.toThrow();
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-2', 'plant', '/dev/ttyP1MCU', 1000000)")).rejects.toThrow();
@@ -489,6 +489,42 @@ describe.skipIf(!enabled)("database migrations", () =>
       await expect(loadEnvironmentHardware(pool, board)).rejects.toThrow("unavailable");
     }
     finally { await pool.end(); }
+  }, 30000);
+
+  it("stores captured plant IDs through reassignment and delayed recovery", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[6] });
+    const pool = new pg.Pool({ ...settings, database: databases[6] });
+    const sink = new PgSink(pool);
+    try
+    {
+      const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('identity-board', 'plant', 'identity-port', 1000000) RETURNING id`)).rows[0].id;
+      const plants = await pool.query(`INSERT INTO plants (name, device, plant, board_id)
+        VALUES ('identity-first', 'identity-board', 1, $1), ('identity-second', 'identity-board', 2, $1)
+        RETURNING id, name`, [board]);
+      const first: string = plants.rows.find((row) => row.name === "identity-first").id;
+      const second: string = plants.rows.find((row) => row.name === "identity-second").id;
+      await pool.query(`INSERT INTO devices (name, device_type, board_id, serial_bus, expander_board, port, assigned_plant_id)
+        VALUES ('identity-sensor', 'moisture_sensor', $1, 1, 1, 1, $2)`, [board, first]);
+      const reading = (plantId: string, timestamp: number) => {
+        const line = `pm;1;225;0;${timestamp}`;
+        const message = parseMessage(line);
+        return { device: "identity-board", key: messageKey(message), kind: message.kind,
+          line, message, receivedAt: new Date(`2026-01-01T00:00:0${timestamp}.000Z`), plantId };
+      };
+      const delayed = reading(first, 1);
+      expect(await sink.reading(reading(first, 0))).toBe(true);
+      await pool.query("UPDATE devices SET assigned_plant_id = $1 WHERE name = 'identity-sensor'", [second]);
+      expect(await sink.reading(reading(second, 2))).toBe(true);
+      expect(await sink.reading(delayed, randomUUID())).toBe(true);
+      expect((await pool.query(`SELECT plant_id, value FROM plant_moisture
+        WHERE device = 'identity-board' ORDER BY id`)).rows).toEqual([
+        { plant_id: first, value: 2.25 }, { plant_id: second, value: 2.25 }, { plant_id: first, value: 2.25 },
+      ]);
+      await expect(sink.reading(reading("0", 4))).rejects.toThrow("Invalid plant identity");
+    }
+    finally { await sink.close(); }
   }, 30000);
 
   it("preserves NUL and other control characters in unparsed lines", async () =>

@@ -98,8 +98,9 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   Progress: the internal WebSocket supports authorized core topics, subscribe,
   unsubscribe, permission rechecks, and refresh delivery. Plant renames, alert
   acknowledgements, plant and environmental readings, equipment and window states, and newly opened board alerts signal
-  internal topics after saving. Narrow moisture topics, remaining parser-event
-  mapping, other mutations, website forwarding,
+  internal topics after saving. Moisture changes also signal a narrow plant
+  topic when the stored ID is unambiguous, but the live parser does not yet
+  capture that ID. Remaining parser-event mapping, other mutations, website forwarding,
   remaining topics, and reconnect refresh remain. Subscription role checks
   use a separate pool with a server-side statement timeout and concurrent
   revalidation, without applying that timeout to history downloads.
@@ -168,7 +169,7 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   Progress: authenticated version 1 NDJSON download covers the specified
   chart history types, with snapshot and disconnect tests. Website forwarding
   and client displays remain; metadata reflects current, not historical,
-  assignments.
+  assignments. Moisture rows include captured plant IDs when known.
 - [x] **CT-038 Temperature unit setting.** Store, read, and change each
   user's own °F or °C display choice; every temperature in requests and
   responses stays in °F (API-034).
@@ -281,7 +282,8 @@ reports partial failures (API-015, API-019).
   fetch everything they missed.
   Progress: committed plant-moisture, environmental measurement, equipment
   state, and window state notifications trigger broad refreshes; uncommitted
-  or malformed notifications do not. Other reading kinds, narrow topics,
+  or malformed notifications do not. Moisture with an unambiguous stored plant
+  ID also triggers that plant's topic; live capture is not wired. Other reading kinds,
   failure alerts, and reconnect fetch remain.
 - [ ] **CT-092** Soft delete: deleting and restoring keep all rows and
   history; no request removes rows.

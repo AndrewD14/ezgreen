@@ -9,7 +9,7 @@ const sources = [
   { kind: "temperature", sql: "SELECT id, device, sensor, zone, value, device_time, received_at FROM temperature ORDER BY id" },
   { kind: "humidity", sql: "SELECT id, device, sensor, zone, value, device_time, received_at FROM humidity ORDER BY id" },
   { kind: "luminosity", sql: "SELECT id, device, sensor, zone, value, device_time, received_at FROM luminosity ORDER BY id" },
-  { kind: "moisture", sql: "SELECT id, device, plant, value, watering_attempt, device_time, received_at FROM plant_moisture ORDER BY id" },
+  { kind: "moisture", sql: "SELECT id, device, plant, plant_id, value, watering_attempt, device_time, received_at FROM plant_moisture ORDER BY id" },
   { kind: "equipment", sql: `SELECT id, board_id, zone_number, equipment, state, stage, device_time, received_at
     FROM equipment_state_readings ORDER BY id` },
   { kind: "window", sql: "SELECT id, board_id, position, state, device_time, received_at FROM window_position_readings ORDER BY id" },
@@ -38,7 +38,7 @@ const recentSources: Readonly<Record<string, string>> = {
   temperature: recentRows("temperature", "id, device, sensor, zone, value, device_time, received_at", "device, sensor, zone", "received_at"),
   humidity: recentRows("humidity", "id, device, sensor, zone, value, device_time, received_at", "device, sensor, zone", "received_at"),
   luminosity: recentRows("luminosity", "id, device, sensor, zone, value, device_time, received_at", "device, sensor, zone", "received_at"),
-  moisture: recentRows("plant_moisture", "id, device, plant, value, watering_attempt, device_time, received_at", "device, plant", "received_at"),
+  moisture: recentRows("plant_moisture", "id, device, plant, plant_id, value, watering_attempt, device_time, received_at", "device, plant", "received_at"),
   equipment: recentRows("equipment_state_readings", "id, board_id, zone_number, equipment, state, stage, device_time, received_at",
     "board_id, zone_number, equipment", "received_at"),
   window: recentRows("window_position_readings", "id, board_id, position, state, device_time, received_at", "board_id, position", "received_at"),

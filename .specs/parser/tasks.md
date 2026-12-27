@@ -241,7 +241,10 @@ then the [website tasks](../website/tasks.md) and
   errors (PAR-016).
   Progress: currently parsed window, equipment, water-level, and device
   information replies are stored. Remaining protocol reply types depend on
-  PT-030 and PT-032.
+  PT-030 and PT-032. Moisture storage and recovery can preserve a captured
+  stable plant ID, including across reassignment; existing rows are not
+  backfilled. The live collector does not yet capture IDs, so associating
+  real readings with plants remains incomplete.
 - [x] **PT-061 Change-only storage.** Store a measurement or equipment
   state only when it differs from the last stored value for that board and
   source; always store the first value after start-up or reconnect; never

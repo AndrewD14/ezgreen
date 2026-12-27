@@ -61,17 +61,19 @@ export function plantMoistureChange(value: unknown): PlantMoistureChange | null
   } };
 }
 
-export async function storedPlantMoisture(pool: pg.Pool, event: PlantMoistureChange): Promise<boolean>
+export async function storedPlantMoisture(pool: pg.Pool, event: PlantMoistureChange): Promise<{ stored: boolean; plantId: string | null }>
 {
   const item = event.item;
-  const result = await pool.query<{ stored: boolean }>(`
-    SELECT EXISTS (
-      SELECT 1 FROM plant_moisture
-      WHERE device = $1 AND plant = $2 AND value = $3::real AND watering_attempt = $4
-        AND device_time = $5::bigint AND received_at = $6::timestamptz
-    ) AS stored
+  const result = await pool.query<{ stored: boolean; plantId: string | null }>(`
+    SELECT count(*) > 0 AS stored,
+      CASE WHEN count(DISTINCT plant_id) = 1 AND count(*) FILTER (WHERE plant_id IS NULL) = 0
+        THEN min(plant_id)::text END AS "plantId"
+    FROM plant_moisture
+    WHERE device = $1 AND plant = $2 AND value = $3::real AND watering_attempt = $4
+      AND device_time = $5::bigint AND received_at = $6::timestamptz
   `, [event.board, item.plant, item.value, item.wateringAttempt, item.timestamp, event.at]);
-  return result.rows[0]?.stored === true;
+  if(!result.rows[0]) throw new Error("Missing plant moisture verification result");
+  return result.rows[0];
 }
 
 export function environmentReadingChange(value: unknown): EnvironmentReadingChange | null

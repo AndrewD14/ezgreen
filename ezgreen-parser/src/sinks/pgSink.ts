@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type pg from "pg";
 import type { ConnectionRecord, ReadingRecord, ReadingSink, UnparsedRecord } from "./sink.js";
+import { validPlantId } from "./sink.js";
 
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -10,6 +11,7 @@ export class PgSink implements ReadingSink
   private readonly lastStored = new Map<string, Map<string, string>>();
   private readonly pending = new Map<string, Promise<void>>();
   private readonly uncertainReading = new Map<string, { id: string; record: string }>();
+  private readonly missingPlantIdentity = new Set<string>();
 
   constructor(private readonly pool: pg.Pool)
   {
@@ -23,6 +25,18 @@ export class PgSink implements ReadingSink
       if(priorUncertain && (priorUncertain.id !== eventId || priorUncertain.record !== serialized))
         this.uncertainReading.delete(record.device);
       const m = record.message;
+      if(record.plantId !== undefined && (m.kind !== "plantMoisture" || !validPlantId(record.plantId)))
+        throw new Error("Invalid plant identity on reading");
+      if(m.kind === "plantMoisture")
+      {
+        const source = JSON.stringify([record.device, record.key]);
+        if(record.plantId === undefined && !this.missingPlantIdentity.has(source))
+        {
+          console.warn(`[pg] plant identity unavailable for ${record.device} ${record.key}; association is unknown`);
+          this.missingPlantIdentity.add(source);
+        }
+        else if(record.plantId !== undefined) this.missingPlantIdentity.delete(source);
+      }
 
       if(!("timestamp" in m))
       {
@@ -34,7 +48,7 @@ export class PgSink implements ReadingSink
       }
 
       const { timestamp: _timestamp, ...value } = m;
-      const signature = JSON.stringify(value);
+      const signature = JSON.stringify(m.kind === "plantMoisture" ? { value, plantId: record.plantId ?? null } : value);
       const previous = this.lastStored.get(record.device);
 
       const result = await this.persist(eventId, "reading", record, async (database) => {
@@ -64,9 +78,9 @@ export class PgSink implements ReadingSink
     {
       case "plantMoisture":
         return this.run(database,
-          `INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
-          [device, m.plant, m.value, m.wateringAttempt, m.timestamp, receivedAt],
+          `INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at, plant_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [device, m.plant, m.value, m.wateringAttempt, m.timestamp, receivedAt, record.plantId ?? null],
         );
 
       case "temperature":

@@ -1,6 +1,7 @@
 import { messageKey, parseMessage } from "../serial/serialProtocol.js";
 import type { BoardType } from "../serial/boardType.js";
 import type { ConnectionRecord, ReadingRecord, UnparsedRecord } from "../sinks/sink.js";
+import { validPlantId } from "../sinks/sink.js";
 
 export type RecoveryEvent =
   | { id: string; type: "reading"; record: ReadingRecord }
@@ -51,6 +52,8 @@ export function decodeRecoveryEvent(serialized: string): RecoveryEvent
     if(!message || message.kind !== record.kind || messageKey(message) !== record.key ||
       message.kind === "unknown" || message.kind === "ready")
       throw new Error("Recovery reading no longer matches the protocol");
+    if(record.plantId !== undefined && (message.kind !== "plantMoisture" || !validPlantId(record.plantId)))
+      throw new Error("Invalid recovery plant identity");
     const receivedAt = timestamp(record.receivedAt);
     return {
       id: value.id, type: "reading",
