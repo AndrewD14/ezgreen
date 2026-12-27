@@ -95,6 +95,24 @@ date-range cap is provided. Production uses a separate pool of up to seven
 history connections; a slow transfer holds a transaction until it finishes or
 disconnects. The website and mobile download and displays are not implemented.
 
+`GET /internal/history/recent` uses the same authorization, row kinds, stream
+format, and completion rules. Its `begin` record also has a `range` with
+`from` and `to` UTC timestamps: the half-open rolling seven days ending at
+`asOf`. Measurement, equipment, window, and connection rows include changes in
+that interval plus the latest earlier row for each source, when available.
+Alerts are included when their lifetimes overlap the interval. Readings are
+selected by `received_at` and connection events by `at`; the board's original
+`device_time` is also retained. Metadata is the configuration at snapshot
+time. Rows remain ordered by ID within each kind.
+
+The client uses predecessor rows to establish the state at the beginning of
+the range and must show disconnects as gaps, not hold readings through them.
+A missing connection event means the state is unknown, not connected; after a
+reconnection a value is not live until a new reading is received. Requests
+currently have no resource filters; clients can filter the returned data.
+This is a point-in-time read, not a subscription: topic-based live refresh
+and resource-filtered reads remain unimplemented.
+
 `POST /internal/alerts/{id}/acknowledge` records the first acknowledgement
 without closing the alert or clearing a board error. `GET` and `PUT` on
 `/internal/me/notifications-enabled` read and change the signed-in user's

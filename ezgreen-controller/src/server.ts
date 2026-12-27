@@ -127,10 +127,13 @@ export async function createServer(pool: pg.Pool, websiteSecret: string, history
       return reply;
     }
   });
-  app.get("/internal/history/full", async (request, reply) => {
+  for(const mode of ["full", "recent"] as const) app.get(`/internal/history/${mode}`, async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;
-    const iterator = downloadHistory(historyPool);
+    if(mode === "recent" && (!request.query || typeof request.query !== "object" ||
+      Array.isArray(request.query) || Object.keys(request.query).length))
+      return reply.code(400).send({ error: { code: "validation", message: "Recent history does not accept filters" } });
+    const iterator = downloadHistory(historyPool, mode);
     let first: IteratorResult<string>;
     try
     {

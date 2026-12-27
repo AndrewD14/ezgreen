@@ -384,6 +384,104 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally { await app.close(); }
   }, 30000);
 
+  it("streams a rolling week with predecessor values and connection events", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('recent-history-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const roles = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('recent-history-board', 'environment', 'recent-history-port', 1000000) RETURNING id`)).rows[0].id;
+      await pool.query(`INSERT INTO temperature (device, zone, sensor, value, device_time, received_at)
+        VALUES ('recent-history-board', 1, NULL, 10, 1, now() - interval '10 days'),
+          ('recent-history-board', 1, NULL, 20, 2, now() - interval '8 days'),
+          ('recent-history-board', 1, NULL, 21, 3, now() - interval '8 days'),
+          ('recent-history-board', 1, NULL, 30, 4, now() - interval '1 day'),
+          ('recent-history-board', 1, NULL, 40, 5, now() + interval '1 day'),
+          ('recent-history-board', NULL, 2, 50, 6, now() - interval '9 days')`);
+      await pool.query(`INSERT INTO connection_events (device, path, event, at)
+        VALUES ('recent-history-board', 'private-path', 'connected', now() - interval '10 days'),
+          ('recent-history-board', 'private-path', 'disconnected', now() - interval '8 days'),
+          ('recent-history-board', 'private-path', 'connected', now() - interval '6 days'),
+          ('recent-history-board', 'private-path', 'disconnected', now() - interval '1 day')`);
+      await pool.query(`INSERT INTO humidity (device, zone, value, device_time, received_at)
+        VALUES ('recent-history-board', 1, 50, 1, now() - interval '8 days'),
+          ('recent-history-board', 1, 60, 2, now() - interval '1 day')`);
+      await pool.query(`INSERT INTO luminosity (device, zone, value, device_time, received_at)
+        VALUES ('recent-history-board', 1, 100, 1, now() - interval '8 days'),
+          ('recent-history-board', 1, 200, 2, now() - interval '1 day')`);
+      await pool.query(`INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at)
+        VALUES ('recent-history-board', 1, 2, 0, 1, now() - interval '8 days'),
+          ('recent-history-board', 1, 3, 1, 2, now() - interval '1 day')`);
+      await pool.query(`INSERT INTO temperature (device, zone, value, device_time, received_at)
+        SELECT 'recent-batch-board', 1, n, n, now() - interval '2 days' + n * interval '1 second'
+        FROM generate_series(1, 300) n`);
+      await pool.query(`INSERT INTO equipment_state_readings (board_id, zone_number, equipment, state, stage, device_time, received_at)
+        VALUES ($1, 1, 'heater', 'on', 1, 1, now() - interval '10 days'),
+          ($1, 1, 'heater', 'off', NULL, 2, now() - interval '8 days'),
+          ($1, 1, 'heater', 'on', 2, 3, now() - interval '1 day')`, [board]);
+      await pool.query(`INSERT INTO window_position_readings (board_id, position, state, device_time, received_at)
+        VALUES ($1, 'front', 'open', 1, now() - interval '8 days'),
+          ($1, 'front', 'closed', 2, now() - interval '1 day')`, [board]);
+      await pool.query(`INSERT INTO alerts (kind, message, opened_at, closed_at)
+        VALUES ('board', 'recent-overlap', now() - interval '10 days', now() - interval '6 days'),
+          ('board', 'recent-closed-before', now() - interval '10 days', now() - interval '8 days'),
+          ('board', 'recent-future', now() + interval '1 day', NULL)`);
+
+      const snapshot = downloadHistory(pool, "recent");
+      const header = JSON.parse((await snapshot.next()).value);
+      expect(Date.parse(header.range.to) - Date.parse(header.range.from)).toBe(7 * 86400000);
+      expect(header.range.to).toBe(header.asOf);
+      await pool.query(`INSERT INTO temperature (device, zone, value, device_time, received_at)
+        VALUES ('recent-history-board', 1, 31, 7, now() - interval '2 days')`);
+      const rows = [];
+      for await(const line of snapshot) rows.push(JSON.parse(line));
+      expect(rows.at(-1)).toEqual({ type: "end" });
+      const temperatures = rows.filter((item) => item.kind === "temperature" && item.data.device === "recent-history-board");
+      expect(temperatures.map((item) => item.data.value)).toEqual([21, 30, 50]);
+      expect(rows.filter((item) => item.kind === "temperature" && item.data.device === "recent-batch-board")).toHaveLength(300);
+      for(const [kind, expected] of [["humidity", [50, 60]], ["luminosity", [100, 200]], ["moisture", [2, 3]]] as const)
+        expect(rows.filter((item) => item.kind === kind && item.data.device === "recent-history-board")
+          .map((item) => item.data.value)).toEqual(expected);
+      expect(rows.filter((item) => item.kind === "connection" && item.data.device === "recent-history-board")
+        .map((item) => item.data.event)).toEqual(["disconnected", "connected", "disconnected"]);
+      expect(rows.filter((item) => item.kind === "connection" && item.data.device === "recent-history-board")
+        .every((item) => !("path" in item.data))).toBe(true);
+      expect(rows.filter((item) => item.kind === "equipment" && item.data.board_id === board)
+        .map((item) => [item.data.state, item.data.stage])).toEqual([["off", null], ["on", 2]]);
+      expect(rows.filter((item) => item.kind === "window" && item.data.board_id === board)
+        .map((item) => item.data.state)).toEqual(["open", "closed"]);
+      const alerts = rows.filter((item) => item.kind === "alert").map((item) => item.data.message);
+      expect(alerts).toContain("recent-overlap");
+      expect(alerts).not.toContain("recent-closed-before");
+      expect(alerts).not.toContain("recent-future");
+      const interrupted = downloadHistory(pool, "recent");
+      await interrupted.next();
+      await interrupted.next();
+      await interrupted.return(undefined);
+      expect(pool.totalCount - pool.idleCount).toBe(0);
+
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      expect((await app.inject({ method: "GET", url: "/internal/history/recent" })).statusCode).toBe(401);
+      expect((await app.inject({ method: "GET", url: "/internal/history/recent?zoneId=1", headers })).statusCode).toBe(400);
+      const response = await app.inject({ method: "GET", url: "/internal/history/recent", headers });
+      expect(response.statusCode).toBe(200);
+      const downloaded = response.body.trim().split("\n").map((line) => JSON.parse(line));
+      expect(downloaded[0]).toEqual(expect.objectContaining({ type: "begin", range: expect.any(Object) }));
+      expect(downloaded.at(-1)).toEqual({ type: "end" });
+      expect(downloaded.some((item) => item.kind === "temperature" && item.data.device === "recent-history-board" && item.data.value === 31)).toBe(true);
+      await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
+      expect((await app.inject({ method: "GET", url: "/internal/history/recent", headers })).statusCode).toBe(403);
+    }
+    finally { await app.close(); }
+  }, 30000);
+
   it("streams a consistent Full History download and releases interrupted snapshots", async () =>
   {
     const pool = createPool({ ...settings, database });

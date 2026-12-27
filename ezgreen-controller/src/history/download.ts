@@ -22,8 +22,35 @@ const sources = [
 
 const fetchSize = 256;
 
+function recentRows(table: string, columns: string, keys: string, timestamp: string): string
+{
+  return `SELECT * FROM (
+    SELECT ${columns} FROM ${table} WHERE ${timestamp} >= $1::timestamptz AND ${timestamp} < $2::timestamptz
+    UNION ALL
+    (SELECT DISTINCT ON (${keys}) ${columns} FROM ${table}
+      WHERE ${timestamp} < $1::timestamptz ORDER BY ${keys}, ${timestamp} DESC, id DESC)
+  ) recent_rows ORDER BY id`;
+}
+
+const recentSources: Readonly<Record<string, string>> = {
+  temperature: recentRows("temperature", "id, device, sensor, zone, value, device_time, received_at", "device, sensor, zone", "received_at"),
+  humidity: recentRows("humidity", "id, device, sensor, zone, value, device_time, received_at", "device, sensor, zone", "received_at"),
+  luminosity: recentRows("luminosity", "id, device, sensor, zone, value, device_time, received_at", "device, sensor, zone", "received_at"),
+  moisture: recentRows("plant_moisture", "id, device, plant, value, watering_attempt, device_time, received_at", "device, plant", "received_at"),
+  equipment: recentRows("equipment_state_readings", "id, board_id, zone_number, equipment, state, stage, device_time, received_at",
+    "board_id, zone_number, equipment", "received_at"),
+  window: recentRows("window_position_readings", "id, board_id, position, state, device_time, received_at", "board_id, position", "received_at"),
+  connection: recentRows("connection_events", "id, device, event, at", "device", "at"),
+  alert: `SELECT a.id, a.kind, a.category, a.message, a.alarm_id, a.board_id, a.device_id,
+    a.plant_id, a.zone_id, alarms.measurement, a.reading_value, a.range_low, a.range_high,
+    a.opened_at, a.closed_at, a.closing_reason, a.acknowledged_at, a.acknowledged_by
+    FROM alerts a LEFT JOIN alarms ON alarms.id = a.alarm_id
+    WHERE a.opened_at < $2::timestamptz AND (a.closed_at IS NULL OR a.closed_at > $1::timestamptz)
+    ORDER BY a.id`,
+};
+
 /** Streams one consistent snapshot; the caller must consume or close the iterator. */
-export async function* downloadHistory(pool: pg.Pool): AsyncGenerator<string>
+export async function* downloadHistory(pool: pg.Pool, mode: "full" | "recent" = "full"): AsyncGenerator<string>
 {
   const client = await pool.connect();
   let transaction = false;
@@ -32,14 +59,20 @@ export async function* downloadHistory(pool: pg.Pool): AsyncGenerator<string>
   {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     transaction = true;
-    const result = await client.query<{ at: Date }>("SELECT transaction_timestamp() AS at");
+    const result = await client.query<{ at: Date }>("SELECT date_trunc('milliseconds', transaction_timestamp()) AS at");
     const asOf = result.rows[0]?.at;
     if(!(asOf instanceof Date) || !Number.isFinite(asOf.getTime())) throw new Error("Missing history snapshot time");
-    yield JSON.stringify({ type: "begin", version: 1, asOf: asOf.toISOString() }) + "\n";
+    const from = new Date(asOf.getTime() - 7 * 24 * 60 * 60 * 1000);
+    yield JSON.stringify({
+      type: "begin", version: 1, asOf: asOf.toISOString(),
+      ...(mode === "recent" ? { range: { from: from.toISOString(), to: asOf.toISOString() } } : {}),
+    }) + "\n";
 
     for(const source of sources)
     {
-      await client.query(`DECLARE history_rows NO SCROLL CURSOR FOR ${source.sql}`);
+      const recentSql = mode === "recent" ? recentSources[source.kind] : undefined;
+      await client.query(`DECLARE history_rows NO SCROLL CURSOR FOR ${recentSql ?? source.sql}`,
+        recentSql ? [from.toISOString(), asOf.toISOString()] : []);
       for(;;)
       {
         const batch = await client.query(`FETCH FORWARD ${fetchSize} FROM history_rows`);

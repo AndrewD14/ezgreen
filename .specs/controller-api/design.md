@@ -224,6 +224,16 @@ serial paths; resource metadata reflects the snapshot's current configuration,
 not historical assignment changes. Website and mobile integration remain.
 No export is planned.
 
+`GET /internal/history/recent` shares that streaming format and adds a
+half-open seven-day `range` ending at `asOf` to its begin record. It includes
+each measurement, equipment, window, and connection change in the interval and
+the last earlier row for each source; overlapping alerts are included. Use
+receipt time for readings and event time for connections, with ID breaking
+timestamp ties. These predecessor rows allow clients to reconstruct held
+values and connection gaps; an unknown connection state or a reconnect without
+a subsequent reading must not be presented as live. This is a snapshot read,
+not the live relay, and resource-specific server-side filters remain open.
+
 `POST /internal/alerts/{id}/acknowledge` records the trusted user's
 acknowledgement without closing the alert or sending a board command. Either
 role may acknowledge an open or closed alert. Repeating the operation retains
