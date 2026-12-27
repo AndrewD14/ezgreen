@@ -90,6 +90,7 @@ describe("board simulator", () =>
         expect(lines.some((line) => line.startsWith("wc;1;0;0;0;0;0;"))).toBe(true);
         expect(lines).toContain("U101;st;f;80;70");
       });
+
       expect(warning).toHaveBeenCalled();
     }
     finally
@@ -97,6 +98,48 @@ describe("board simulator", () =>
       warning.mockRestore();
       reader.close();
       socket.destroy();
+      await simulator.stop();
+    }
+  });
+
+  it("clears automatic window configuration on reconnect without moving the window", async () =>
+  {
+    const simulator = new Simulator([{ name: "window", type: "window", port: 0 }], 0, 25);
+    await simulator.start();
+    const first = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const firstReader = createInterface({ input: first });
+    const firstLines: string[] = [];
+    firstReader.on("line", (line) => firstLines.push(line));
+    let second: Socket | undefined;
+    let secondReader: Interface | undefined;
+    try
+    {
+      await once(first, "connect");
+      first.write("am;f;o;1\ncw;f;o\nsa\n");
+      await vi.waitFor(() => {
+        expect(firstLines.some((line) => line.startsWith("wc;1;0;0;0;0;0;"))).toBe(true);
+        expect(firstLines.some((line) => line.startsWith("wc;f;o;"))).toBe(true);
+      });
+      const closed = once(first, "close");
+      simulator.boards[0].disconnect();
+      await closed;
+      second = createConnection(simulator.boards[0].port, "127.0.0.1");
+      const secondLines: string[] = [];
+      secondReader = createInterface({ input: second });
+      secondReader.on("line", (line) => secondLines.push(line));
+      await once(second, "connect");
+      second.write("sa\n");
+      await vi.waitFor(() => {
+        expect(secondLines.some((line) => line.startsWith("wc;0;0;0;0;0;0;"))).toBe(true);
+        expect(secondLines.some((line) => line.startsWith("wc;f;o;"))).toBe(true);
+      });
+    }
+    finally
+    {
+      firstReader.close();
+      first.destroy();
+      secondReader?.close();
+      second?.destroy();
       await simulator.stop();
     }
   });

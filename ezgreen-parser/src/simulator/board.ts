@@ -169,6 +169,7 @@ export class SimulatedBoard
     this.climateSensors.clear();
     this.lightSensors.clear();
     this.equipment.clear();
+    this.automatic.clear();
     this.reader = createInterface({ input: socket, crlfDelay: Infinity });
     this.reader.on("line", (line) => this.handleLine(line));
     socket.on("error", (error) => console.error(`[sim:${this.config.name}] ${error.message}`));
