@@ -25,6 +25,7 @@ export class RecoveryQueue
     catch(error)
     {
       this.report(error);
+      this.defer();
       throw error;
     }
     this.request();

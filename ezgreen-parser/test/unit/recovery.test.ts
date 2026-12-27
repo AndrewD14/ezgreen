@@ -141,6 +141,26 @@ describe("recovery records", () =>
         }
         finally { await queue.close(); }
       });
+
+      it("retries a staged file after its directory flush initially fails", async () =>
+      {
+        const path = await directory();
+        const sync = vi.fn(async () => {});
+        const journal = await RecoveryJournal.open(path, sync);
+        sync.mockRejectedValueOnce(new Error("temporary sync failure"));
+        const process = vi.fn(async () => true);
+        const report = vi.fn();
+        const queue = new RecoveryQueue(journal, process, report, 10);
+        try
+        {
+          const event = connection();
+          await expect(queue.stage(event)).rejects.toThrow("temporary sync failure");
+          await vi.waitFor(() => expect(process).toHaveBeenCalledWith(event));
+          expect(report).toHaveBeenCalledOnce();
+          await vi.waitFor(async () => expect(await journal.entries()).toHaveLength(0));
+        }
+        finally { await queue.close(); }
+      });
     });
 
     it("recovers a complete temporary file and rejects damaged files without deleting them", async () =>
