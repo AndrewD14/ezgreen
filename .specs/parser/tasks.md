@@ -174,6 +174,8 @@ then the [website tasks](../website/tasks.md) and
   device-information replies, command history across reconnects, and error
   injection are implemented and tested. Window temperature and zone settings
   are stored and invalid thresholds return W001; automatic motion is not modeled.
+  Plant relay expander counts, read interval, watering flags, and valve/pump
+  assignments from the current initialization plan are retained by the simulator.
   Remaining commands and device-information types explicitly report unsupported;
   full configuration handling remains.
 

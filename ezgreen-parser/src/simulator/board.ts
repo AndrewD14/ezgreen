@@ -27,6 +27,8 @@ interface SimulatedPlant
   wet: number;
   low: number;
   high: number;
+  watering: boolean | null;
+  valve: { potSize: number; plantType: number; board: number; relay: number; pump: number } | null;
 }
 
 interface SimulatedSensor
@@ -74,6 +76,8 @@ export class SimulatedBoard
   private reader: Interface | null = null;
   private timer: NodeJS.Timeout | null = null;
   private readonly plants = new Map<number, SimulatedPlant>();
+  private readonly plantExpanders = new Map<string, { serialBus: number; board: number; count: number }>();
+  private plantInterval: number | null = null;
   private readonly waterSensors = new Set<number>();
   private readonly pumps = new Map<number, [number, number, number]>();
   private readonly zones = new Set<number>();
@@ -149,6 +153,22 @@ export class SimulatedBoard
     };
   }
 
+  plantConfiguration(): {
+    intervalSeconds: number | null;
+    expanders: { serialBus: number; board: number; count: number }[];
+    plants: { number: number; watering: boolean | null; valve: SimulatedPlant["valve"] }[];
+  }
+  {
+    if(this.config.type !== "plant") throw new SimulatorStateError("Board is not a plant controller");
+    return {
+      intervalSeconds: this.plantInterval,
+      expanders: [...this.plantExpanders.values()].map((item) => ({ ...item })),
+      plants: [...this.plants.entries()].map(([number, plant]) => ({
+        number, watering: plant.watering, valve: plant.valve ? { ...plant.valve } : null,
+      })),
+    };
+  }
+
   disconnect(): void
   {
     if(!this.socket || this.socket.destroyed) throw new SimulatorStateError("Board is not connected");
@@ -174,6 +194,8 @@ export class SimulatedBoard
     this.connections++;
     this.configured = false;
     this.plants.clear();
+    this.plantExpanders.clear();
+    this.plantInterval = null;
     this.waterSensors.clear();
     this.pumps.clear();
     this.zones.clear();
@@ -234,15 +256,16 @@ export class SimulatedBoard
         const id = numberArg(command, 0);
 
         if(this.plants.has(id)) this.output(`P012;${id}`);
-        else this.plants.set(id, this.plantConfig(command));
+        else this.plants.set(id, { ...this.plantConfig(command), watering: null, valve: null });
         break;
       }
       case "plant.updatePlant":
       {
         const id = numberArg(command, 0);
 
-        if(!this.plants.has(id)) this.output(`P017;${id}`);
-        else this.plants.set(id, this.plantConfig(command));
+        const previous = this.plants.get(id);
+        if(!previous) this.output(`P017;${id}`);
+        else this.plants.set(id, { ...this.plantConfig(command), watering: previous.watering, valve: previous.valve });
         break;
       }
       case "plant.removePlant":
@@ -304,6 +327,33 @@ export class SimulatedBoard
         const id = numberArg(command, 0);
 
         if(!this.pumps.delete(id)) this.output(`P003;${id}`);
+        break;
+      }
+      case "plant.relayExpanders":
+      {
+        const serialBus = numberArg(command, 0);
+        const board = numberArg(command, 1);
+        this.plantExpanders.set(`${serialBus}:${board}`, { serialBus, board, count: numberArg(command, 2) });
+        break;
+      }
+      case "plant.interval": this.plantInterval = numberArg(command, 0); break;
+      case "plant.watering":
+      {
+        const id = numberArg(command, 0);
+        const plant = this.plants.get(id);
+        if(!plant) this.output(`P001;${id}`);
+        else plant.watering = booleanArg(command, 1);
+        break;
+      }
+      case "plant.valve":
+      {
+        const id = numberArg(command, 0);
+        const plant = this.plants.get(id);
+        const pump = numberArg(command, 5);
+        if(!plant) this.output(`P018;${id}`);
+        else if(!this.pumps.has(pump)) this.output(`P003;${pump}`);
+        else plant.valve = { potSize: numberArg(command, 1), plantType: numberArg(command, 2),
+          board: numberArg(command, 3), relay: numberArg(command, 4), pump };
         break;
       }
       case "plant.done":
@@ -465,7 +515,7 @@ export class SimulatedBoard
     }
   }
 
-  private plantConfig(command: ParsedCommand): SimulatedPlant
+  private plantConfig(command: ParsedCommand): Omit<SimulatedPlant, "watering" | "valve">
   {
     return {
       serialBus: numberArg(command, 1), board: numberArg(command, 2), port: numberArg(command, 3),

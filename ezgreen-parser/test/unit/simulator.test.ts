@@ -73,6 +73,38 @@ describe("board simulator", () =>
     }
   }, 10000);
 
+  it("accepts plant initialization settings and retains watering assignments on sensor updates", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 1000);
+    await simulator.start();
+    const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const lines: string[] = [];
+    const reader = createInterface({ input: socket });
+    reader.on("line", (line) => lines.push(line));
+    try
+    {
+      await once(socket, "connect");
+      socket.write("re;1;2;8\npt;60\naW;4;1;2;5\nap;1;1;1;1;1.2;3.1;40;70\n" +
+        "pe;1;1\npv;1;10;20;2;3;4\nup;1;p;1;1;2;1.4;3.3;45;75\ndn\n");
+      await vi.waitFor(() => expect(lines).toContain("cfgok"));
+      expect(lines.some((line) => line.startsWith("U101;"))).toBe(false);
+      const state = simulator.boards[0].plantConfiguration();
+      expect(state).toEqual({ intervalSeconds: 60, expanders: [{ serialBus: 1, board: 2, count: 8 }],
+        plants: [{ number: 1, watering: true, valve: { potSize: 10, plantType: 20, board: 2, relay: 3, pump: 4 } }] });
+      if(state.plants[0].valve) state.plants[0].valve.pump = 99;
+      expect(simulator.boards[0].plantConfiguration().plants[0].valve?.pump).toBe(4);
+      socket.write("pe;3;0\npv;2;1;1;1;1;4\npv;1;1;1;1;1;9\n");
+      await vi.waitFor(() => expect(lines).toEqual(expect.arrayContaining(["P001;3", "P018;2", "P003;9"])));
+      expect(simulator.boards[0].plantConfiguration().plants[0].valve?.pump).toBe(4);
+    }
+    finally
+    {
+      reader.close();
+      socket.destroy();
+      await simulator.stop();
+    }
+  });
+
   it("stores window configuration and rejects invalid open and close temperatures", async () =>
   {
     const simulator = new Simulator([{ name: "window", type: "window", port: 0 }], 0, 1000);

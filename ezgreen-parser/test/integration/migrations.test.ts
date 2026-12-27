@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import pg from "pg";
 import { resetE2eDatabase } from "../../scripts/e2e-reset-runner.mjs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -362,6 +364,29 @@ describe.skipIf(!enabled)("database migrations", () =>
         "ap;1;1;2;3;1;3;40;70\n", "pe;1;1\n", "pv;1;3;4;2;5;7\n",
       ]);
       expect(plan.notices).toEqual([{ plant: 2, message: expect.stringContaining("No enabled moisture sensor") }]);
+      const simulator = new Simulator([{ name: "plant-plan", type: "plant", port: 0 }], 0);
+      await simulator.start();
+      const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+      const reader = createInterface({ input: socket });
+      const lines: string[] = [];
+      reader.on("line", (line) => lines.push(line));
+      try
+      {
+        await once(socket, "connect");
+        socket.write(plan.commands.join("") + "dn\n");
+        await vi.waitFor(() => expect(lines).toContain("cfgok"));
+        expect(lines.some((line) => line.startsWith("U101;"))).toBe(false);
+        expect(simulator.boards[0].plantConfiguration()).toEqual({
+          intervalSeconds: 60, expanders: [{ serialBus: 1, board: 2, count: 4 }],
+          plants: [{ number: 1, watering: true, valve: { potSize: 3, plantType: 4, board: 2, relay: 5, pump: 7 } }],
+        });
+      }
+      finally
+      {
+        reader.close();
+        socket.destroy();
+        await simulator.stop();
+      }
       await pool.query("UPDATE plants SET moisture_low = 45 WHERE id = $1", [plantId(1)]);
       expect((await loadPlantConfiguration(pool, boardId)).commands).toContain("ap;1;1;2;3;1;3;45;70\n");
       await pool.query("UPDATE devices SET enabled = false WHERE id = $1", [pumpId]);
