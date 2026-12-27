@@ -41,6 +41,15 @@ Arduino boards
 The Controller/API must not bind to a LAN interface. The website server is the
 only client-facing service in the initial deployment.
 
+The service uses Fastify with WebSocket support and listens only on
+`127.0.0.1` (default port 8781). `GET /health` is an unauthenticated liveness
+check, not a readiness check; there are no protected routes or WebSocket
+endpoints yet. Database configuration permits only local loopback or Unix
+socket connections. `PARSER_API_URL` is restricted to HTTP loopback and
+defaults provisionally to `http://127.0.0.1:8782`; the parser command API is
+not implemented yet. Startup requires a website shared secret of at least
+32 bytes, but trusted request authentication is not yet implemented.
+
 ## Request path
 
 1. The website server authenticates the client and supplies the internal user

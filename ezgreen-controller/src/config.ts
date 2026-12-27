@@ -1,0 +1,72 @@
+export interface ControllerConfig
+{
+  host: "127.0.0.1";
+  port: number;
+  parserUrl: URL;
+  websiteSecret: string;
+  database: { host: string; port: number; database: string; user: string; password: string };
+}
+
+function required(env: NodeJS.ProcessEnv, key: string): string
+{
+  const value = env[key];
+  if(!value) throw new Error(`${key} is required`);
+  return value;
+}
+
+function port(value: string, name: string): number
+{
+  if(!/^\d+$/.test(value)) throw new Error(`${name} must be an integer from 1 to 65535`);
+  const result = Number(value);
+  if(!Number.isSafeInteger(result) || result < 1 || result > 65535)
+  {
+    throw new Error(`${name} must be an integer from 1 to 65535`);
+  }
+  return result;
+}
+
+export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ControllerConfig
+{
+  const host = env.CONTROLLER_HOST ?? "127.0.0.1";
+  if(host !== "127.0.0.1") throw new Error("CONTROLLER_HOST must be 127.0.0.1");
+  let parserUrl: URL;
+  try { parserUrl = new URL(env.PARSER_API_URL ?? "http://127.0.0.1:8782"); }
+  catch(error)
+  {
+    if(error instanceof TypeError) throw new Error("PARSER_API_URL must be a valid HTTP loopback URL");
+    throw error;
+  }
+  if(parserUrl.protocol !== "http:" || !["localhost", "127.0.0.1", "[::1]"].includes(parserUrl.hostname) ||
+    parserUrl.username || parserUrl.password || parserUrl.hash || parserUrl.search || parserUrl.port === "0")
+  {
+    throw new Error("PARSER_API_URL must be an HTTP loopback URL without credentials, query, or fragment");
+  }
+  if(parserUrl.hostname === "localhost") parserUrl.hostname = "127.0.0.1";
+  const websiteSecret = required(env, "WEBSITE_SHARED_SECRET");
+  if(Buffer.byteLength(websiteSecret, "utf8") < 32) throw new Error("WEBSITE_SHARED_SECRET must be at least 32 bytes");
+  const databaseHost = required(env, "PGHOST");
+  const localSocket = databaseHost.startsWith("/") && !databaseHost.startsWith("//") && !databaseHost.includes("\0");
+  if(!["localhost", "127.0.0.1", "::1"].includes(databaseHost) && !localSocket)
+  {
+    throw new Error("PGHOST must be a loopback address or local Unix socket directory");
+  }
+  return {
+    host,
+    port: port(env.CONTROLLER_PORT ?? "8781", "CONTROLLER_PORT"),
+    parserUrl,
+    websiteSecret,
+    database: {
+      host: databaseHost, port: port(env.PGPORT ?? "5432", "PGPORT"),
+      database: required(env, "PGDB"), user: required(env, "PGUSER"), password: required(env, "PGPASS"),
+    },
+  };
+}
+
+export function loadEnv(): void
+{
+  try { process.loadEnvFile(".env"); }
+  catch(error)
+  {
+    if(!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+  }
+}

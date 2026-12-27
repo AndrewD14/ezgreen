@@ -21,18 +21,20 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
 
 ## 1. Setup
 
-- [ ] **CT-001 Project.** Create `ezgreen-controller` with TypeScript, an
+- [x] **CT-001 Project.** Create `ezgreen-controller` with TypeScript, an
   HTTP server framework with WebSocket support, Vitest, `build`, `start`,
   `dev`, `typecheck`, and `test` scripts, a README, and `.env.example`.
   Listen on `127.0.0.1` only (API-002, API-027).
   Done when: the service starts, answers a health check on localhost, and
   refuses to start if configured to bind elsewhere.
-- [ ] **CT-002 Configuration.** PostgreSQL connection (database name from
+- [x] **CT-002 Configuration.** PostgreSQL connection (database name from
   the environment so tests use `ezgreen_e2e`), parser command API URL,
   the shared secret the website server uses (CT-011), and the port.
 - [ ] **CT-003 Database access.** Connection pool and query helpers; every
   "delete" is a soft delete and no code path issues a hard delete
   (API-029).
+  Progress: a local PostgreSQL connection pool is configured and closed on
+  shutdown. Query helpers and soft-delete operations remain to be built.
 
 ## 2. Identity, permissions, and errors
 
