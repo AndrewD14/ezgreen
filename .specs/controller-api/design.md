@@ -317,6 +317,13 @@ the first acknowledgement's time and user. The response includes the alert
 ID, acknowledgement time and user, and closing time. A successful
 acknowledgement produces an internal alert refresh signal.
 
+Repeated reports of the same error code from the same board and affected
+sensor or device share one open alert until it is cleared; retain each report
+in error history. Close a board-disconnection alert when the serial connection
+is re-established, without waiting for board initialization. Processing must
+handle duplicate and out-of-order notifications without reopening an alert
+for an older disconnection after a reconnection.
+
 Persist alerts independently from notification delivery. Connected clients
 receive authorized alert refresh signals. The database-outage notice described
 above is the exception while persistence is unavailable. A mobile
