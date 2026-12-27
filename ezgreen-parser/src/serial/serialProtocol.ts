@@ -175,6 +175,9 @@ const LUMINOSITY_INFO: { device: DeviceInfoType; fields: InfoField[] } = {
 
 const WINDOW_POSITION: Record<string, WindowPosition> = { f: "front", s: "side", t: "top" };
 const WINDOW_STATE: Record<string, WindowState> = { o: "open", c: "closed" };
+const READING_FIELD_COUNTS: Record<string, number> = {
+  pm: 5, gw: 4, gh: 4, gl: 4, gt: 4, gZ: 4, gH: 4, gL: 4, zF: 4, zH: 4,
+};
 
 class FieldError extends Error {}
 
@@ -184,9 +187,10 @@ function int(fields: string[], index: number, label: string): number
 
   if(raw === undefined || raw === "") throw new FieldError(`missing ${label}`);
 
+  if(!/^-?\d+$/.test(raw)) throw new FieldError(`${label} is not an integer: "${raw}"`);
   const n = Number(raw);
 
-  if(!Number.isInteger(n)) throw new FieldError(`${label} is not an integer: "${raw}"`);
+  if(!Number.isSafeInteger(n)) throw new FieldError(`${label} is outside the safe integer range: "${raw}"`);
 
   return n;
 }
@@ -218,7 +222,7 @@ function boolean(fields: string[], index: number, label: string): boolean
 function lookup<T>(table: Record<string, T>, fields: string[], index: number, label: string): T
 {
   const raw = fields[index];
-  const value = raw === undefined ? undefined : table[raw];
+  const value = raw === undefined || !Object.hasOwn(table, raw) ? undefined : table[raw];
 
   if(value === undefined) throw new FieldError(`invalid ${label}: "${raw}"`);
 
@@ -275,7 +279,7 @@ function parseError(code: string, fields: string[]): ParsedMessage
 function parseDeviceInfo(prefix: string, f: string[], boardType?: BoardType): ParsedMessage | null
 {
   if(prefix === "dZ") return { kind: "deviceInfo", device: "zone", id: int(f, 1, "id"), fields: f.slice(2) };
-  let info = DEVICE_INFO[prefix];
+  let info = Object.hasOwn(DEVICE_INFO, prefix) ? DEVICE_INFO[prefix] : undefined;
 
   if(prefix === "dl")
   {
@@ -300,6 +304,9 @@ function parseDeviceInfo(prefix: string, f: string[], boardType?: BoardType): Pa
 
 function parseFields(prefix: string, f: string[], boardType?: BoardType): ParsedMessage
 {
+  const expected = Object.hasOwn(READING_FIELD_COUNTS, prefix) ? READING_FIELD_COUNTS[prefix] : undefined;
+
+  if(expected !== undefined && f.length !== expected) throw new FieldError(`expected ${expected - 1} field(s)`);
   switch(prefix)
   {
     case "cfgok":

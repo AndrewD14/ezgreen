@@ -131,7 +131,8 @@ then the [website tasks](../website/tasks.md) and
   are parsed, as are documented plant and environmental device-information
   replies other than the unresolved `dZ` fields. A typed command formatter
   covers the documented commands and is exported as `ezgreen-parser/protocol`.
-  Remaining reply validation and shared-package integration are outstanding.
+  Documented readings and device-information replies are validated, except
+  for the unresolved `dZ` fields. Controller integration is outstanding.
 - [x] **PT-031 Error codes.** Parse every `P###`, `E###`, `W###`, and
   `U###` code with parameters read per the code's parameter column and the
   description from the command reference (PAR-014). Keep the existing

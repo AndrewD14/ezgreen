@@ -14,6 +14,21 @@ describe("parseMessage", () =>
     });
   });
 
+  it.each([
+    ["gw;1;725;123", { kind: "waterLevel", sensor: 1, value: 7.25, timestamp: 123 }],
+    ["gh;1;5512;123", { kind: "humidity", sensor: 1, value: 55.12, timestamp: 123 }],
+    ["gl;1;15025;123", { kind: "light", sensor: 1, value: 150.25, timestamp: 123 }],
+    ["gt;1;-150;123", { kind: "temperature", sensor: 1, value: -1.5, timestamp: 123 }],
+    ["gZ;1;7012;123", { kind: "zoneTemperature", zone: 1, value: 70.12, timestamp: 123 }],
+    ["gH;1;6012;123", { kind: "zoneHumidity", zone: 1, value: 60.12, timestamp: 123 }],
+    ["gL;1;30025;123", { kind: "zoneLight", zone: 1, value: 300.25, timestamp: 123 }],
+    ["zF;1;on;123", { kind: "zoneFan", zone: 1, state: "on", timestamp: 123 }],
+    ["zH;1;off;123", { kind: "zoneHumidifier", zone: 1, state: "off", timestamp: 123 }],
+  ])("parses documented reading %s", (line, expected) =>
+  {
+    expect(parseMessage(line)).toEqual(expected);
+  });
+
   it("recognizes cfgok, but not the outgoing dn command, as an acknowledgement", () =>
   {
     expect(parseMessage("cfgok\n")).toEqual({ kind: "ready" });
@@ -41,6 +56,17 @@ describe("parseMessage", () =>
     expect(parseMessage("zT;1;off;12")).toMatchObject({ kind: "zoneHeat", state: "off", stage: null });
     expect(parseMessage("zT;1;2;on;13")).toMatchObject({ kind: "zoneHeat", state: "on", stage: 2 });
     for(const line of ["zT;1;0;on;12", "zT;1;1;off;12", "zT;1;off;12;extra"])
+    {
+      expect(parseMessage(line).kind).toBe("unknown");
+    }
+  });
+
+  it("rejects malformed readings and unknown prototype-like prefixes", () =>
+  {
+    for(const line of [
+      "gw;1;700;2;extra", "pm;1;100;2", "gZ;1;0x20;3", "gt;1;1e3;3",
+      "gh;9007199254740992;1;3", "wc;constructor;o;1", "toString;1", "constructor;1",
+    ])
     {
       expect(parseMessage(line).kind).toBe("unknown");
     }

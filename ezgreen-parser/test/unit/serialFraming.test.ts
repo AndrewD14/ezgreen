@@ -66,4 +66,24 @@ describe("serial line framing", () =>
       await collector.stop();
     }
   });
+
+  it("uses the configured board type when parsing ambiguous replies", async () =>
+  {
+    const collector = new Collector({ configs: [{ name: "board", boardType: "plant", port: "test-port", baudRate: 1000000 }] });
+    const reading = vi.fn();
+    collector.on("reading", reading);
+    await collector.start();
+    try
+    {
+      serial.ports.at(-1)!.push(Buffer.from("dl;1;2;3;4;120;310\n"));
+      await vi.waitFor(() => expect(reading).toHaveBeenCalledOnce());
+      expect(reading.mock.calls[0][0].message).toMatchObject({
+        kind: "deviceInfo", device: "waterLevelSensor", fields: [2, 3, 4, 1.2, 3.1],
+      });
+    }
+    finally
+    {
+      await collector.stop();
+    }
+  });
 });
