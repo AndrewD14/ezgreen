@@ -63,6 +63,60 @@ describe("simulator transport", () =>
     expect(() => simulatorEnabledFromEnv({ SIMULATOR_ENABLED: "yes", NODE_ENV: "test" })).toThrow();
   });
 
+  it("retains errors for distinct sources across normal readings and reconnects", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const collector = new Collector({
+      simulatorEnabled: true,
+      configs: [{ name: "plant-board", boardType: "plant", port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    const peers: Socket[] = [];
+    const connected = once(server, "connection");
+    try
+    {
+      await collector.start();
+      const [first] = await connected;
+      peers.push(first);
+      first.write("P007;1\nP007;2\npm;1;225;0;42\n");
+      await vi.waitFor(() => {
+        const snapshot = collector.snapshot()[0];
+        expect(snapshot.errors).toHaveLength(2);
+        expect(snapshot.readings.some((record) => record.message.kind === "plantMoisture")).toBe(true);
+      });
+      first.write("P008;1\n");
+      await vi.waitFor(() => {
+        const errors = collector.snapshot()[0].errors.map((record) => record.message);
+        expect(errors).toEqual(expect.arrayContaining([
+          expect.objectContaining({ code: "P007", plant: 1 }),
+          expect.objectContaining({ code: "P008", plant: 1 }),
+          expect.objectContaining({ code: "P007", plant: 2 }),
+        ]));
+        expect(errors).toHaveLength(3);
+      });
+      first.destroy();
+      await vi.waitFor(() => expect(collector.snapshot()[0].status).toBe("disconnected"));
+      expect(collector.snapshot()[0].readings).toEqual([]);
+      expect(collector.snapshot()[0].errors).toHaveLength(3);
+      const reconnected = once(server, "connection");
+      await collector.sync();
+      const [second] = await reconnected;
+      peers.push(second);
+      second.write("pm;1;225;0;43\n");
+      await vi.waitFor(() => expect(collector.snapshot()[0].readings).toHaveLength(1));
+      expect(collector.snapshot()[0].errors).toHaveLength(3);
+    }
+    finally
+    {
+      await collector.stop();
+      for(const peer of peers) peer.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("rejects disabled, production, and non-loopback transports before connecting", async () =>
   {
     const board = (port: string, enabled: boolean) => new SerialDevice({ name: "test", port, baudRate: 1000000 }, enabled);

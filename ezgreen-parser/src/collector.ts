@@ -52,8 +52,10 @@ export interface DeviceSnapshot
   path: string;
   status: SerialDeviceStatus;
   wasConnected: boolean;
-  /** Latest reading per key, most recent first. */
+  /** Latest non-error reading per key, most recent first. */
   readings: ReadingRecord[];
+  /** Reported errors, which may have cleared since error-clear handling is not implemented. */
+  errors: ReadingRecord[];
 }
 
 /** Owns serial ports and emits every parsed reading. */
@@ -64,6 +66,7 @@ export class Collector extends EventEmitter<CollectorEvents>
   private readonly simulatorEnabled: boolean;
   private readonly devices = new Map<string, SerialDevice>();
   private readonly latestByDevice = new Map<string, Map<string, ReadingRecord>>();
+  private readonly errorsByDevice = new Map<string, Map<string, ReadingRecord>>();
   private readonly everConnected = new Set<string>();
   private readonly connectedNow = new Set<string>();
   private discoveryTimer: NodeJS.Timeout | null = null;
@@ -146,6 +149,8 @@ export class Collector extends EventEmitter<CollectorEvents>
       const device = this.devices.get(config.name);
       const readings = [...(this.latestByDevice.get(config.name)?.values() ?? [])]
         .sort((a, b) => b.receivedAt.getTime() - a.receivedAt.getTime());
+      const errors = [...(this.errorsByDevice.get(config.name)?.values() ?? [])]
+        .sort((a, b) => b.receivedAt.getTime() - a.receivedAt.getTime());
 
       return {
         device: config.name,
@@ -153,6 +158,7 @@ export class Collector extends EventEmitter<CollectorEvents>
         status: device?.status ?? "disconnected",
         wasConnected: this.everConnected.has(config.name),
         readings,
+        errors,
       };
     });
   }
@@ -278,6 +284,18 @@ export class Collector extends EventEmitter<CollectorEvents>
 
   private store(record: ReadingRecord): void
   {
+    if(record.message.kind === "error")
+    {
+      let errors = this.errorsByDevice.get(record.device);
+      if(!errors)
+      {
+        errors = new Map();
+        this.errorsByDevice.set(record.device, errors);
+      }
+      const { scope, code, plant, pump, target, targetId } = record.message;
+      errors.set(JSON.stringify([scope, code, plant, pump, target, targetId]), record);
+      return;
+    }
     let byKey = this.latestByDevice.get(record.device);
 
     if(!byKey)

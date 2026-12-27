@@ -261,7 +261,11 @@ then the [website tasks](../website/tasks.md) and
 - [ ] **PT-074 Diagnostics state.** Keep per board: state, port path,
   whether it has connected since start-up, and the latest message per
   source, where a source's error stays shown until it clears (PAR-025).
-  Report database link status (PAR-027).
+  Report database link status (PAR-027). The collector now separately retains
+  reported errors by parsed source and code across normal readings and
+  disconnects. It does not yet know when an error clears, and error details
+  without parsed source fields cannot identify distinct sources. Diagnostics
+  exposure and database-link status remain to be implemented.
 - [ ] **PT-075 Database outage recovery.** Durably retain pending reading and
   diagnostic inserts in local recovery files, replay after PostgreSQL returns,
   preserve original timestamps, and prevent duplicates across uncertain

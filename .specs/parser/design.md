@@ -263,6 +263,11 @@ operations do not hard-delete history.
 
 Expose per-board state, current port path, whether it has connected since
 parser start, latest message per source, and source errors until cleared.
+The current collector snapshot keeps reported errors separately by parsed
+source and code, including across disconnects, while clearing ordinary
+readings on disconnect. Error-clear handling and a diagnostics API are not
+implemented, so these reports can be stale and are not confirmed active
+errors. Unstructured error details do not identify separate sources.
 Persist connect/disconnect events and malformed input with raw control
 characters, reason, timing, port path, and chunk size. Report database
 availability separately from board connection state.
