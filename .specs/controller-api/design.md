@@ -147,8 +147,10 @@ The parser sends a separate `PARSER_NOTIFICATION_SECRET` in
 `x-ezgreen-parser-secret` and refuses redirects. The controller endpoint and
 verification of this secret now reject invalid identities and malformed event
 envelopes. Committed board-error notifications are validated against the
-stored error and can create grouped alerts; other valid events return 503.
-Other individual message payloads are not yet fully validated. Parser, parser
+stored error and can create grouped alerts. Plant-moisture changes are
+validated against the stored reading and signal the broad `plant` topic;
+other valid events return 503. Other individual message payloads are not yet
+fully validated. Parser, parser
 API, and website secrets must be independently generated.
 Committed events reuse the parser recovery journal ID when available; other
 notifications receive a fresh ID. Board-error receipts deduplicate IDs in
@@ -195,7 +197,10 @@ renames signal `plant` and `plant/{id}`; alert acknowledgements and newly
 opened board alerts signal `alert`. Refresh delivery is best-effort and does
 not change the result of a committed database operation. The website and
 mobile forwarding, remaining parser-event processing and topic mapping, and
-other mutation producers are not yet wired.
+other mutation producers are not yet wired. Plant-moisture refreshes do not
+name a specific plant because board names and plant numbers do not establish
+an unambiguous historical plant ID; detail subscribers must also subscribe to
+the broad `plant` topic for these updates. Refresh-only notifications can repeat.
 
 The remaining event-to-topic mapping, WebSocket ownership details, and
 coalescing are still open.

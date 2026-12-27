@@ -81,7 +81,8 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   Progress: the parser sends a separate notification secret and event IDs
   stable across recovery replay. The controller validates committed board-error
   reports, groups identical sources into one open alert, and transactionally
-  deduplicates notification IDs. A database monitor reconciles new stored
+  deduplicates notification IDs. Validated, committed plant-moisture changes
+  signal the broad plant topic. A database monitor reconciles new stored
   board errors after a migration baseline, records malformed reports for
   ADMIN diagnostics, and does not reopen already-cleared reports. Other event
   handling and error clearing remain. With parser diagnostics enabled, a
@@ -95,8 +96,9 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   topic names in [design.md](design.md).
   Progress: the internal WebSocket supports authorized core topics, subscribe,
   unsubscribe, permission rechecks, and refresh delivery. Plant renames, alert
-  acknowledgements, and newly opened board alerts signal internal topics after
-  saving. Remaining parser-event mapping, other mutations, website forwarding,
+  acknowledgements, plant-moisture changes, and newly opened board alerts signal
+  internal topics after saving. Narrow moisture topics, remaining parser-event
+  mapping, other mutations, website forwarding,
   remaining topics, and reconnect refresh remain. Subscription role checks
   use a separate pool with a server-side statement timeout and concurrent
   revalidation, without applying that timeout to history downloads.
@@ -276,6 +278,9 @@ reports partial failures (API-015, API-019).
 - [ ] **CT-091** Notifications: a stored reading signals its topics after
   the write; a failed write produces an alert; clients that reconnect can
   fetch everything they missed.
+  Progress: committed plant-moisture notifications trigger a broad plant
+  refresh; uncommitted or malformed notifications do not. Other reading
+  kinds, narrow topics, failure alerts, and reconnect fetch remain.
 - [ ] **CT-092** Soft delete: deleting and restoring keep all rows and
   history; no request removes rows.
 - [ ] **CT-093** Board removal flags its devices, and the next

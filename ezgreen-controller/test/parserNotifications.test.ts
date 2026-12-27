@@ -28,8 +28,8 @@ describe("parser notification boundary", () =>
         status,
         { eventId, type: "status", component: "board", board: "p1", state: "connected",
           path: "serial", wasConnected: true, at },
-        { eventId, type: "change", board: "p1", kind: "plantMoisture", key: "plantMoisture:1",
-          item: { kind: "plantMoisture", plant: 1, value: 42, wateringAttempt: 0, timestamp: 1 }, at },
+        { eventId, type: "change", board: "p1", kind: "humidity", key: "humidity:1",
+          item: { kind: "humidity", sensor: 1, value: 42, timestamp: 1 }, at },
         { eventId, type: "alert", source: "database", board: "p1", kind: "plantMoisture",
           key: "plantMoisture:1", message: "Database write failed", at },
       ];
@@ -41,7 +41,7 @@ describe("parser notification boundary", () =>
       }
       for(const payload of [
         {}, { ...status, eventId: "bad" }, { ...status, at: "invalid" }, { ...status, extra: true },
-        { ...status, state: "unknown" }, { ...valid[2], item: { kind: "humidity" } },
+        { ...status, state: "unknown" }, { ...valid[2], item: { kind: "temperature" } },
       ])
       {
         expect((await app.inject({ method: "POST", url, headers, payload })).statusCode).toBe(400);

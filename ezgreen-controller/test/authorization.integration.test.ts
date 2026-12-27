@@ -16,7 +16,7 @@ import { createServer } from "../src/server.ts";
 import { authorize } from "../src/authorization.ts";
 import { downloadHistory } from "../src/history/download.ts";
 import { EventProcessor } from "../../ezgreen-parser/src/notifications/eventProcessor.ts";
-import { NotificationClient } from "../../ezgreen-parser/src/notifications/client.ts";
+import { NotificationClient, type ParserNotification } from "../../ezgreen-parser/src/notifications/client.ts";
 import { PgSink } from "../../ezgreen-parser/src/sinks/pgSink.ts";
 import { messageKey, parseMessage } from "../../ezgreen-parser/src/serial/serialProtocol.ts";
 import { ConnectionAlertMonitor, reconcileConnectionAlerts } from "../src/connectionAlerts.ts";
@@ -590,6 +590,63 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       if(monitor) await monitor.close();
       await app.close();
     }
+  }, 30000);
+
+  it("signals plant refresh only for validated, committed moisture readings", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const app = await createServer(pool, secret, pool, null, parserSecret);
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('moisture-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`,
+        { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["plant", "plant/1", "environment"] }));
+      await subscribed;
+      const messages: object[] = [];
+      socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      const at = "2026-01-02T03:04:05.000Z";
+      const payload = {
+        eventId: randomUUID(), type: "change", board: "moisture-board", kind: "plantMoisture",
+        key: "plantMoisture:3", at,
+        item: { kind: "plantMoisture", plant: 3, value: 42.37, wateringAttempt: 1, timestamp: 123 },
+      };
+      const send = (body: object) => app.inject({ method: "POST", url: "/internal/parser/events",
+        headers: { "x-ezgreen-parser-secret": parserSecret }, payload: body });
+      expect((await send(payload)).statusCode).toBe(409);
+      expect((await send({ ...payload, key: "plantMoisture:4" })).statusCode).toBe(400);
+      expect((await send({ ...payload, item: { ...payload.item, plant: 2147483648 } })).statusCode).toBe(400);
+      expect(messages).toEqual([]);
+      await pool.query(`INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at)
+        VALUES ('moisture-board', 3, 42.37, 1, 123, $1)`, [at]);
+      expect((await send({ ...payload, item: { ...payload.item, value: 42.38 } })).statusCode).toBe(409);
+      expect((await send(payload)).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toEqual([{ type: "refresh", topic: "plant" }]));
+      const parserEvents: ParserNotification[] = [];
+      const processor = new EventProcessor(new PgSink(pool), { send: (event) => parserEvents.push(event) });
+      const line = "pm;3;4381;2;124";
+      const parsed = parseMessage(line);
+      expect(await processor.reading({
+        device: "moisture-board", kind: parsed.kind, key: messageKey(parsed), line,
+        message: parsed, receivedAt: new Date("2026-01-02T03:04:06.000Z"),
+      }, randomUUID())).toBe(true);
+      const notification = parserEvents.find((event) => event.type === "change");
+      if(!notification) throw new Error("Parser did not emit a change notification");
+      expect((await send(notification)).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toEqual([
+        { type: "refresh", topic: "plant" }, { type: "refresh", topic: "plant" },
+      ]));
+    }
+    finally { await app.close(); }
   }, 30000);
 
   it("accepts a real parser notification after its board error is committed", async () =>
