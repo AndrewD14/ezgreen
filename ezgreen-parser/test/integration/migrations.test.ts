@@ -80,7 +80,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }]);
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP2MCU', 1000000)")).rejects.toThrow();
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-2', 'plant', '/dev/ttyP1MCU', 1000000)")).rejects.toThrow();
@@ -130,6 +130,11 @@ describe.skipIf(!enabled)("database migrations", () =>
       await expect(client.query("INSERT INTO window_settings (board_id, position, automatic_open, automatic_close) VALUES ($1, 'front', true, true)", [windowBoard.rows[0].id])).rejects.toThrow();
       await client.query("INSERT INTO window_position_readings (board_id, position, state, device_time) VALUES ($1, 'front', 'open', 1700000000)", [windowBoard.rows[0].id]);
       await expect(client.query("INSERT INTO window_position_readings (board_id, position, state, device_time) VALUES ($1, 'front', 'moving', 1700000000)", [windowBoard.rows[0].id])).rejects.toThrow();
+      await client.query("INSERT INTO equipment_state_readings (board_id, zone_number, equipment, state, stage, device_time) VALUES ($1, 1, 'heater', 'on', 2, 1700000000)", [currentBoard.rows[0].id]);
+      await expect(client.query("INSERT INTO equipment_state_readings (board_id, zone_number, equipment, state, stage, device_time) VALUES ($1, 1, 'fan', 'on', 2, 1700000000)", [currentBoard.rows[0].id])).rejects.toThrow();
+      await expect(client.query("INSERT INTO equipment_state_readings (board_id, zone_number, equipment, state, device_time) VALUES ($1, 1, 'heater', 'on', 1700000000)", [currentBoard.rows[0].id])).rejects.toThrow();
+      await client.query("INSERT INTO water_level_readings (board_id, sensor_number, value, device_time) VALUES ($1, 1, 4.5, 1700000000)", [currentBoard.rows[0].id]);
+      await client.query("INSERT INTO device_information_replies (board_id, reply_type, source_number, fields, raw_line) VALUES ($1, 'dp', 1, '[20, 80]'::jsonb, 'dp;1;20;80')", [currentBoard.rows[0].id]);
     }
     finally
     {

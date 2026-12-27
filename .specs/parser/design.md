@@ -136,6 +136,9 @@ return-to-automatic setting. `window_settings` records each position's
 independent opening and closing modes and temperature thresholds; open
 temperature must exceed close temperature. `window_position_readings` keeps
 reported positions with board and receive timestamps.
+Equipment and water-level readings retain board and receive timestamps; device
+information replies retain their parsed fields, raw line, and receive time.
+Window automatic-mode replies have their own reading table.
 The parser continues serial work for other boards through one board's failures.
 When PostgreSQL is unavailable, the parser exposes the database-link failure,
 does not claim writes succeeded, and sends an alert to the Controller/API when
