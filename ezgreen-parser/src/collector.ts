@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { realpathSync } from "node:fs";
 import { deviceConfigs } from "./serial/devices.config.js";
-import { messageKey, parseMessage, type ParsedMessage } from "./serial/serialProtocol.js";
+import { messageKey, parseMessage } from "./serial/serialProtocol.js";
 import {
   listPorts,
   SerialDevice,
@@ -54,10 +54,7 @@ export interface DeviceSnapshot
   readings: ReadingRecord[];
 }
 
-/**
- * Owns the serial ports. Emits a "reading" only when a message's value differs from the
- * last one seen for that device + key; the Arduino timestamp field is ignored for that check.
- */
+/** Owns serial ports and emits every parsed reading. */
 export class Collector extends EventEmitter<CollectorEvents>
 {
   private readonly configs: SerialDeviceConfig[];
@@ -254,14 +251,11 @@ export class Collector extends EventEmitter<CollectorEvents>
     const key = messageKey(message);
     const record: ReadingRecord = { device: name, key, kind: message.kind, line, message, receivedAt };
 
-    if(!this.store(record)) return;
-
+    this.store(record);
     this.emit("reading", record);
   }
 
-  // Only sensor/actuator messages (those carrying a timestamp) are deduplicated;
-  // ready/error/deviceInfo always pass through.
-  private store(record: ReadingRecord): boolean
+  private store(record: ReadingRecord): void
   {
     let byKey = this.latestByDevice.get(record.device);
 
@@ -271,13 +265,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       this.latestByDevice.set(record.device, byKey);
     }
 
-    const previous = byKey.get(record.key);
-
     byKey.set(record.key, record);
-
-    if(!("timestamp" in record.message) || !previous) return true;
-
-    return valueSignature(previous.message) !== valueSignature(record.message);
   }
 
   // Only log real transitions: "connecting" and repeated "disconnected"/"error" are noise.
@@ -320,14 +308,6 @@ export class Collector extends EventEmitter<CollectorEvents>
       });
     }
   }
-}
-
-/** Everything in the message except the Arduino's timestamp, for change detection. */
-function valueSignature(message: ParsedMessage): string
-{
-  const { timestamp: _timestamp, ...rest } = message as ParsedMessage & { timestamp?: number };
-
-  return JSON.stringify(rest);
 }
 
 function resolvePath(config: SerialDeviceConfig, ports: PortInfo[]): string | null

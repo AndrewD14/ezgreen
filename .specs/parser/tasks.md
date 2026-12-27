@@ -200,7 +200,7 @@ then the [website tasks](../website/tasks.md) and
   Progress: currently parsed window, equipment, water-level, and device
   information replies are stored. Remaining protocol reply types depend on
   PT-030 and PT-032.
-- [ ] **PT-061 Change-only storage.** Store a measurement or equipment
+- [x] **PT-061 Change-only storage.** Store a measurement or equipment
   state only when it differs from the last stored value for that board and
   source; always store the first value after start-up or reconnect; never
   deduplicate errors, device information, or unparsed lines (PAR-023).
@@ -248,7 +248,7 @@ before the parser is considered done:
   result and description, including scaled values and malformed lines.
 - [ ] **PT-091** Every documented command formats exactly as the command
   reference shows, including case and field order.
-- [ ] **PT-092** Change-only storage: identical values make one row; a
+- [x] **PT-092** Change-only storage: identical values make one row; a
   changed value, start-up, or reconnect makes a new row; errors are never
   deduplicated.
 - [ ] **PT-093** Daily schedule logic: automatic schedules get today's sun

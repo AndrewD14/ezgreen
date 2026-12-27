@@ -38,4 +38,16 @@ describe("event dispatch", () =>
     }))).rejects.toBe(failure);
     expect(notify).not.toHaveBeenCalled();
   });
+
+  it("does not notify later sinks when the value was already stored", async () =>
+  {
+    const notify = vi.fn();
+    const sinks = [sink(() => false), sink(notify)];
+
+    await dispatchToSinks(sinks, (target) => target.reading({
+      device: "board", key: "ready", kind: "ready", line: "cfgok",
+      message: { kind: "ready" }, receivedAt: new Date(),
+    }));
+    expect(notify).not.toHaveBeenCalled();
+  });
 });

@@ -269,6 +269,65 @@ describe.skipIf(!enabled)("database migrations", () =>
     }
   }, 30000);
 
+  it("deduplicates only successfully stored values and resets after reconnect", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    const record = (line: string) =>
+    {
+      const message = parseMessage(line);
+      return {
+        device: "dedup-test", key: messageKey(message), kind: message.kind,
+        line, message, receivedAt: new Date("2026-01-01T00:00:00Z"),
+      };
+    };
+    try
+    {
+      await expect(sink.reading(record("gw;1;700;1"))).rejects.toThrow();
+      await pool.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('dedup-test', 'plant', 'test-dedup-port', 1000000)");
+      const concurrent = await Promise.all([
+        sink.reading(record("gw;1;700;2")),
+        sink.reading(record("gw;1;700;3")),
+      ]);
+      expect(concurrent).toEqual([true, false]);
+      expect(await sink.reading(record("gw;1;800;4"))).toBe(true);
+      await sink.connection({ device: "dedup-test", path: "test-dedup-port", event: "disconnected", at: new Date() });
+      await sink.connection({ device: "dedup-test", path: "test-dedup-port", event: "connected", at: new Date() });
+      expect(await sink.reading(record("gw;1;800;5"))).toBe(true);
+      expect(await sink.reading(record("gw;2;800;6"))).toBe(true);
+      await sink.reading(record("P007;1"));
+      await sink.reading(record("P007;1"));
+      await sink.reading(record("dF;3;1;2;3;2"));
+      await sink.reading(record("dF;3;1;2;3;2"));
+      const restarted = new PgSink(new pg.Pool({ ...settings, database: databases[0] }));
+      try
+      {
+        expect(await restarted.reading(record("gw;1;800;7"))).toBe(true);
+      }
+      finally
+      {
+        await restarted.close();
+      }
+      const water = await pool.query(`SELECT w.sensor_number, w.value, w.device_time FROM water_level_readings w
+        JOIN boards b ON b.id = w.board_id WHERE b.name = 'dedup-test' ORDER BY w.device_time`);
+      expect(water.rows).toEqual([
+        { sensor_number: 1, value: 7, device_time: "2" }, { sensor_number: 1, value: 8, device_time: "4" },
+        { sensor_number: 1, value: 8, device_time: "5" }, { sensor_number: 2, value: 8, device_time: "6" },
+        { sensor_number: 1, value: 8, device_time: "7" },
+      ]);
+      const errors = await pool.query("SELECT COUNT(*)::int AS count FROM device_errors WHERE device = 'dedup-test'");
+      expect(errors.rows).toEqual([{ count: 2 }]);
+      const info = await pool.query(`SELECT COUNT(*)::int AS count FROM device_information_replies d
+        JOIN boards b ON b.id = d.board_id WHERE b.name = 'dedup-test'`);
+      expect(info.rows).toEqual([{ count: 2 }]);
+    }
+    finally
+    {
+      await sink.close();
+    }
+  }, 30000);
+
   it("upgrades an older schema without deleting legacy tables or error rows", async () =>
   {
     const client = await connect(databases[1]);

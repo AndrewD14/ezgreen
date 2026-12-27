@@ -33,10 +33,10 @@ export interface ConnectionRecord
   at: Date;
 }
 
-/** Destination for collector events. Write failures reject so later sinks are not notified. */
+/** Return false for an unchanged reading; reject on failure to stop later sinks. */
 export interface ReadingSink
 {
-  reading(record: ReadingRecord): Promise<void> | void;
+  reading(record: ReadingRecord): Promise<void | boolean> | void | boolean;
   unparsed(record: UnparsedRecord): Promise<void> | void;
   connection(record: ConnectionRecord): Promise<void> | void;
   close(): Promise<void>;

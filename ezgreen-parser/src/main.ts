@@ -83,7 +83,7 @@ async function main(): Promise<void>
 
   if(process.env.LOG_READINGS === "1") sinks.push(new ConsoleSink());
 
-  const dispatch = (write: (sink: ReadingSink) => Promise<void> | void): void => {
+  const dispatch = (write: (sink: ReadingSink) => Promise<void | boolean> | void | boolean): void => {
     void dispatchToSinks(sinks, write).catch((err) => {
       console.error("[main] event dispatch failed:", err instanceof Error ? err.message : err);
     });

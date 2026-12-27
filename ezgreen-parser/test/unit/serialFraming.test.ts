@@ -49,4 +49,21 @@ describe("serial line framing", () =>
       await collector.stop();
     }
   });
+
+  it("emits repeated readings for storage to decide whether they changed", async () =>
+  {
+    const collector = new Collector({ configs: [{ name: "board", port: "test-port", baudRate: 1000000 }] });
+    const reading = vi.fn();
+    collector.on("reading", reading);
+    await collector.start();
+    try
+    {
+      serial.ports.at(-1)!.push(Buffer.from("gw;1;700;1\ngw;1;700;2\n"));
+      await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(2));
+    }
+    finally
+    {
+      await collector.stop();
+    }
+  });
 });

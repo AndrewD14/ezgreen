@@ -4,11 +4,39 @@ import type { ConnectionRecord, ReadingRecord, ReadingSink, UnparsedRecord } fro
 /** Writes collector events to Postgres after migrations have been applied. */
 export class PgSink implements ReadingSink
 {
+  private readonly lastStored = new Map<string, Map<string, string>>();
+  private readonly pending = new Map<string, Promise<void>>();
+
   constructor(private readonly pool: pg.Pool)
   {
   }
 
-  reading(record: ReadingRecord): Promise<void>
+  reading(record: ReadingRecord): Promise<boolean>
+  {
+    return this.enqueue(record.device, async () => {
+      const m = record.message;
+
+      if(!("timestamp" in m))
+      {
+        await this.writeReading(record);
+        return true;
+      }
+
+      const { timestamp: _timestamp, ...value } = m;
+      const signature = JSON.stringify(value);
+      const previous = this.lastStored.get(record.device);
+
+      if(previous?.get(record.key) === signature) return false;
+      await this.writeReading(record);
+      const stored = previous ?? new Map<string, string>();
+
+      stored.set(record.key, signature);
+      this.lastStored.set(record.device, stored);
+      return true;
+    });
+  }
+
+  private writeReading(record: ReadingRecord): Promise<void>
   {
     const { device, receivedAt } = record;
     const m = record.message;
@@ -86,31 +114,48 @@ export class PgSink implements ReadingSink
         );
 
       default:
-        return Promise.resolve();
+        return Promise.reject(new Error(`Cannot store reading of kind ${m.kind}`));
     }
   }
 
   unparsed(record: UnparsedRecord): Promise<void>
   {
-    return this.run(
+    return this.enqueue(record.device, () => this.run(
       `INSERT INTO unparsed_messages (device, path, line, raw_line, reason, gap_ms, chunk_bytes, received_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [record.device, record.path, record.line.replaceAll("\0", "\\0"), Buffer.from(record.line, "utf8"),
         record.reason.replaceAll("\0", "\\0"), record.gapMs, record.chunkBytes, record.receivedAt],
-    );
+    ));
   }
 
   connection(record: ConnectionRecord): Promise<void>
   {
-    return this.run(
-      `INSERT INTO connection_events (device, path, event, at) VALUES ($1, $2, $3, $4)`,
-      [record.device, record.path, record.event, record.at],
-    );
+    return this.enqueue(record.device, () => {
+      this.lastStored.delete(record.device);
+      return this.run(
+        `INSERT INTO connection_events (device, path, event, at) VALUES ($1, $2, $3, $4)`,
+        [record.device, record.path, record.event, record.at],
+      );
+    });
   }
 
-  close(): Promise<void>
+  async close(): Promise<void>
   {
-    return this.pool.end();
+    await Promise.all(this.pending.values());
+    await this.pool.end();
+  }
+
+  private enqueue<T>(device: string, operation: () => Promise<T>): Promise<T>
+  {
+    const previous = this.pending.get(device) ?? Promise.resolve();
+    const result = previous.then(operation);
+    const settled = result.then(() => undefined, () => undefined);
+
+    this.pending.set(device, settled);
+    void settled.then(() => {
+      if(this.pending.get(device) === settled) this.pending.delete(device);
+    });
+    return result;
   }
 
   private equipment(
