@@ -152,6 +152,27 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       });
       expect((await app.inject({ method: "GET", url: "/internal/alerts/history?before=0", headers })).statusCode).toBe(400);
       expect((await app.inject({ method: "GET", url: "/internal/alerts/history" })).statusCode).toBe(401);
+      const plant = (await pool.query("INSERT INTO plants (name, device, plant) VALUES ('history plant', 'history-board', 1) RETURNING id")).rows[0].id;
+      const zone = (await pool.query("INSERT INTO zones (name, zone_number) VALUES ('history zone', 1) RETURNING id")).rows[0].id;
+      const device = (await pool.query("INSERT INTO devices (name, device_type) VALUES ('history device', 'fan') RETURNING id")).rows[0].id;
+      await pool.query("UPDATE alerts SET plant_id = $1, zone_id = $2, device_id = $3 WHERE message = 'resolved issue'", [plant, zone, device]);
+      const filtered = await app.inject({
+        method: "GET", headers,
+        url: `/internal/alerts/history?from=2026-01-01T00:30:00Z&to=2026-01-02T00:00:00Z&plantId=${plant}&zoneId=${zone}&deviceId=${device}`,
+      });
+      expect(filtered.json().alerts).toEqual([expect.objectContaining({ message: "resolved issue" })]);
+      const boundary = await app.inject({
+        method: "GET", headers, url: "/internal/alerts/history?from=2026-01-01T01:00:00Z&to=2026-01-02T00:00:00Z",
+      });
+      expect(boundary.json().alerts).toEqual([]);
+      for(const query of [
+        "from=2026-02-30T00:00:00Z", "from=0000-01-01T00:00:00Z",
+        "from=2026-01-02T00:00:00Z&to=2026-01-01T00:00:00Z",
+        "deviceId=0", "zoneId=1&zoneId=2", "unknown=1",
+      ])
+      {
+        expect((await app.inject({ method: "GET", url: `/internal/alerts/history?${query}`, headers })).statusCode).toBe(400);
+      }
       expect((await app.inject({
         method: "GET", url: "/internal/alerts/history",
         headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": id("developer") },

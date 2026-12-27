@@ -166,10 +166,14 @@ alert ID, with `nextBefore` as the cursor for the next request or `null` at
 the end. Fields include the affected resources, alarm measurement and range,
 opening time, and acknowledgement time. `GET /internal/alerts/history` uses
 the same authorization and pagination and includes open and closed alerts,
-with closing time, closing reason, and acknowledging user ID. Time-range and
-resource filters for the history page are not implemented yet. These
-PostgreSQL-backed reads do not implement the database-outage emergency notice;
-live relay remains to be implemented.
+with closing time, closing reason, and acknowledging user ID. Optional `from`
+and `to` UTC timestamps select alerts overlapping the half-open interval
+`[from, to)`; optional `plantId`, `zoneId`, and `deviceId` filters match the
+alert's recorded resources. Timestamps use ISO 8601 UTC with seconds and
+optional milliseconds. All supplied filters are combined, and clients retain
+them when requesting a subsequent page. A maximum history range remains
+undecided. These PostgreSQL-backed reads do not implement the database-outage
+emergency notice; live relay remains to be implemented.
 
 Persist alerts independently from notification delivery. Connected clients
 receive authorized alert refresh signals. The database-outage notice described

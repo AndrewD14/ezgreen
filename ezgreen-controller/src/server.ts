@@ -36,6 +36,15 @@ const alertColumns = `a.id, a.kind, a.category, a.message, a.alarm_id AS "alarmI
   a.range_low AS "rangeLow", a.range_high AS "rangeHigh",
   a.opened_at AS "openedAt", a.acknowledged_at AS "acknowledgedAt"`;
 
+function validUtcTimestamp(value: unknown): value is string
+{
+  if(typeof value !== "string" || value.startsWith("0000") ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)) return false;
+  const parsed = new Date(value);
+  return !Number.isNaN(parsed.valueOf()) &&
+    parsed.toISOString() === (value.length === 20 ? value.replace("Z", ".000Z") : value);
+}
+
 export async function createServer(pool: pg.Pool, websiteSecret: string)
 {
   const app = fastify({
@@ -97,15 +106,28 @@ export async function createServer(pool: pg.Pool, websiteSecret: string)
       return reply;
     }
   });
-  app.get("/internal/alerts/history", async (request, reply) => {
+  app.get<{ Querystring: Record<string, unknown> }>("/internal/alerts/history", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;
     const query = request.query;
-    const before = query && typeof query === "object" && "before" in query ? query.before : undefined;
-    if(before !== undefined && !validDatabaseId(before))
+    if(!query || typeof query !== "object" || Array.isArray(query))
     {
-      return reply.code(400).send({ error: { code: "validation", message: "Invalid alert cursor" } });
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid history filters" } });
     }
+    const allowed = new Set(["before", "from", "to", "plantId", "zoneId", "deviceId"]);
+    const params = Object.entries(query);
+    if(params.some(([key]) => !allowed.has(key)))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid history filters" } });
+    const filters = Object.fromEntries(params);
+    const { before, from, to, plantId, zoneId, deviceId } = filters;
+    if((before !== undefined && !validDatabaseId(before)) ||
+      (plantId !== undefined && !validDatabaseId(plantId)) ||
+      (zoneId !== undefined && !validDatabaseId(zoneId)) ||
+      (deviceId !== undefined && !validDatabaseId(deviceId)) ||
+      (from !== undefined && !validUtcTimestamp(from)) ||
+      (to !== undefined && !validUtcTimestamp(to)) ||
+      (from !== undefined && to !== undefined && new Date(from).valueOf() >= new Date(to).valueOf()))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid history filters" } });
     try
     {
       const { rows } = await pool.query<AlertHistory>(`
@@ -113,9 +135,14 @@ export async function createServer(pool: pg.Pool, websiteSecret: string)
           a.acknowledged_by AS "acknowledgedBy"
         FROM alerts a LEFT JOIN alarms ON alarms.id = a.alarm_id
         WHERE ($1::bigint IS NULL OR a.id < $1::bigint)
+          AND ($2::timestamptz IS NULL OR a.closed_at IS NULL OR a.closed_at > $2::timestamptz)
+          AND ($3::timestamptz IS NULL OR a.opened_at < $3::timestamptz)
+          AND ($4::bigint IS NULL OR a.plant_id = $4::bigint)
+          AND ($5::bigint IS NULL OR a.zone_id = $5::bigint)
+          AND ($6::bigint IS NULL OR a.device_id = $6::bigint)
         ORDER BY a.id DESC
         LIMIT 51
-      `, [before ?? null]);
+      `, [before ?? null, from ?? null, to ?? null, plantId ?? null, zoneId ?? null, deviceId ?? null]);
       const alerts = rows.slice(0, 50);
       const last = alerts.at(-1);
       if(rows.length > 50 && !last) throw new Error("Missing alert pagination cursor");

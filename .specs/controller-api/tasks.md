@@ -115,8 +115,8 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   range and export are CT-037.
 - [ ] **CT-034 Alerts.** Open alerts and alert history (WEB-060–063).
   Progress: ADMIN and USER can page through open alerts and all alert history,
-  including closure and acknowledgement details. Time-range and resource
-  filters for history and the database-outage emergency notice remain.
+  including closure and acknowledgement details, with time-range and resource
+  filters for history. The database-outage emergency notice remains.
 - [ ] **CT-035 Diagnostics.** Board states, latest messages, connection
   events, unparsed lines, and database link status (WEB-070–071).
 - [ ] **CT-036 Devices and Config.** Boards and devices grouped by type
