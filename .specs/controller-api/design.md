@@ -178,8 +178,11 @@ There are at most 64 topics per connection and 8 KiB per message.
 
 The controller checks the current USER or ADMIN role at connection,
 subscription, before each refresh, and normally approximately every five
-seconds; revocation closes the subscription. An in-flight database query
-currently has no execution timeout and can delay subsequent checks. Refreshes have
+seconds; revocation closes the subscription. Subscription checks use a
+separate pool with a two-second PostgreSQL `statement_timeout`, and periodic
+checks run concurrently so one stalled check does not serialize all others.
+The pool's two-second acquisition timeout is separate; server-side statement
+timeout does not guarantee a deadline for every network failure. Refreshes have
 `{"type":"refresh","topic":"plant","resourceId":"123"}` when an affected
 resource is known. A detected database connection outage sends
 `{"type":"database_unavailable"}` once to each existing connection until

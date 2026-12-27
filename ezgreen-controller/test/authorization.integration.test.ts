@@ -789,6 +789,54 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally { await app.close(); }
   }, 30000);
 
+  it("cancels stalled subscription authorization in PostgreSQL and closes revoked access after recovery", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const subscriptionPool = createPool({ ...settings, database }, 1, 300);
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret, pool, null, null, subscriptionPool);
+    const lock = await pool.connect();
+    let locked = false;
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('timeout-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`,
+        { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["alert"] }));
+      await subscribed;
+      await lock.query("BEGIN");
+      locked = true;
+      await lock.query("LOCK TABLE roles IN ACCESS EXCLUSIVE MODE");
+      await pool.query("UPDATE user_roles SET deleted_at = now() WHERE user_id = $1 AND role_id = $2", [user, role]);
+      const notice = once(socket, "message");
+      const started = Date.now();
+      await app.topicHub.revalidate();
+      expect(Date.now() - started).toBeLessThan(3000);
+      expect(JSON.parse((await notice)[0].toString())).toEqual({ type: "error", code: "authorization_unavailable" });
+      const backend = await subscriptionPool.query("SELECT pg_backend_pid() AS pid");
+      const activity = await pool.query("SELECT state, wait_event_type FROM pg_stat_activity WHERE pid = $1", [backend.rows[0].pid]);
+      expect(activity.rows[0]).toEqual({ state: "idle", wait_event_type: "Client" });
+      await lock.query("COMMIT");
+      locked = false;
+      const closed = once(socket, "close");
+      await app.topicHub.revalidate();
+      expect((await closed)[0]).toBe(1008);
+    }
+    finally
+    {
+      if(locked) await lock.query("ROLLBACK");
+      lock.release();
+      await app.close();
+    }
+  }, 30000);
+
   it("provides an ADMIN-only inventory with disabled, missing-board and shared-pump assignments", async () =>
   {
     const pool = createPool({ ...settings, database });

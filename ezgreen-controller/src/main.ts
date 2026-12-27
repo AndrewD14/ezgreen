@@ -10,9 +10,10 @@ async function main(): Promise<void>
   const config = configFromEnv();
   const pool = createPool(config.database);
   const historyPool = createPool(config.database, 7);
+  const subscriptionPool = createPool(config.database, 4, 2000);
   const app = await createServer(pool, config.websiteSecret, historyPool,
     config.parserApiSecret ? { url: config.parserUrl, secret: config.parserApiSecret } : null,
-    config.parserNotificationSecret);
+    config.parserNotificationSecret, subscriptionPool);
   const connectionAlerts = config.parserApiSecret
     ? new ConnectionAlertMonitor(pool, app.topicHub, { url: config.parserUrl, secret: config.parserApiSecret },
       (error) => app.log.error({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Connection alert reconciliation failed"))

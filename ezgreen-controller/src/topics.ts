@@ -95,7 +95,7 @@ export class TopicHub
     this.checking = true;
     try
     {
-      for(const subscriber of this.subscribers) await this.authorized(subscriber);
+      await Promise.all([...this.subscribers].map((subscriber) => this.authorized(subscriber)));
     }
     finally { this.checking = false; }
   }

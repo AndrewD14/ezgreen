@@ -102,6 +102,7 @@ export async function createServer(
   pool: pg.Pool, websiteSecret: string, historyPool: pg.Pool = pool,
   parserDiagnostics: { url: URL; secret: string } | null = null,
   parserNotificationSecret: string | null = null,
+  subscriptionPool: pg.Pool = pool,
 )
 {
   const app = fastify({
@@ -109,18 +110,22 @@ export async function createServer(
     logController: new LogController({ disableRequestLogging: true }),
   });
   await app.register(websocket, { options: { maxPayload: 8192 } });
-  const topicHub = new TopicHub(pool, (message) => app.log.warn(message));
+  const topicHub = new TopicHub(subscriptionPool, (message) => app.log.warn(message));
   app.decorate("topicHub", topicHub);
   app.addHook("onClose", async () => {
     topicHub.close();
-    try { if(historyPool !== pool) await historyPool.end(); }
-    finally { await pool.end(); }
+    try { if(subscriptionPool !== pool && subscriptionPool !== historyPool) await subscriptionPool.end(); }
+    finally
+    {
+      try { if(historyPool !== pool) await historyPool.end(); }
+      finally { await pool.end(); }
+    }
   });
   app.get("/health", async () => ({ status: "ok" }));
   app.get("/internal/subscriptions", {
     websocket: true,
     preValidation: async (request, reply) => {
-      const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+      const userId = await authorize(request, reply, subscriptionPool, websiteSecret, "USER");
       if(userId === null) return reply;
     },
   }, (socket, request) => {

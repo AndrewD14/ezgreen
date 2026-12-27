@@ -97,8 +97,9 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   unsubscribe, permission rechecks, and refresh delivery. Plant renames, alert
   acknowledgements, and newly opened board alerts signal internal topics after
   saving. Remaining parser-event mapping, other mutations, website forwarding,
-  remaining topics, and reconnect refresh remain. A stalled role query can delay periodic permission checks;
-  add a timeout that also bounds server-side database work.
+  remaining topics, and reconnect refresh remain. Subscription role checks
+  use a separate pool with a server-side statement timeout and concurrent
+  revalidation, without applying that timeout to history downloads.
 - [ ] **CT-024 Board initialization status.** Expose each board's
   initialization and connection state from the parser (API-017).
 - [ ] **CT-025 Database outage recovery.** Send one emergency outage notice

@@ -36,7 +36,9 @@ with its normal identity headers, then send `subscribe` or `unsubscribe`
 messages with a `topics` array. The implemented topics are `dashboard`,
 `plant`, `environment`, `alert`, and `plant/{id}`. Roles are rechecked at
 subscription, before delivery, and periodically. Reconnects require a fresh
-data fetch. A successful plant rename signals `plant` and `plant/{id}`; alert
+data fetch. Subscription checks use a separate database pool with a two-second
+server-side statement timeout; a network failure can still delay a check.
+A successful plant rename signals `plant` and `plant/{id}`; alert
 acknowledgement and new board alerts signal `alert`. These refreshes are
 best-effort, not durable.
 Website and mobile forwarding and other event-to-topic mapping are not yet

@@ -110,6 +110,37 @@ describe("authorized topic subscriptions", () =>
     finally { await app.close(); }
   });
 
+  it("continues revalidating other subscribers while one role query is stalled", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const query = vi.spyOn(pool, "query").mockResolvedValue({ rows: [{ allowed: true }] });
+    const app = await createServer(pool, secret);
+    let release!: (value: { rows: { allowed: boolean }[] }) => void;
+    try
+    {
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const first = new WebSocket(`${address}/internal/subscriptions`, { headers });
+      await once(first, "open");
+      const second = new WebSocket(`${address}/internal/subscriptions`,
+        { headers: { ...headers, "x-ezgreen-user-id": "2" } });
+      await once(second, "open");
+      await Promise.all([exchange(first, { type: "subscribe", topics: ["alert"] }),
+        exchange(second, { type: "subscribe", topics: ["alert"] })]);
+      const pending = new Promise<{ rows: { allowed: boolean }[] }>((resolve) => { release = resolve; });
+      query.mockReturnValueOnce(pending).mockResolvedValueOnce({ rows: [{ allowed: false }] });
+      const closed = once(second, "close");
+      const checking = app.topicHub.revalidate();
+      expect((await closed)[0]).toBe(1008);
+      release({ rows: [{ allowed: true }] });
+      await checking;
+    }
+    finally
+    {
+      if(release) release({ rows: [{ allowed: true }] });
+      await app.close();
+    }
+  });
+
   it("disconnects a client that floods pending subscription requests", async () =>
   {
     const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
