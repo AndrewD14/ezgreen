@@ -5,6 +5,7 @@ import { resetE2eDatabase } from "../../scripts/e2e-reset-runner.mjs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { databaseSettings, loadEnv } from "../../scripts/database.mjs";
 import { PgSink } from "../../src/sinks/pgSink.js";
+import { messageKey, parseMessage } from "../../src/serial/serialProtocol.js";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
 
@@ -173,6 +174,88 @@ describe.skipIf(!enabled)("database migrations", () =>
       const result = await pool.query("SELECT line, raw_line, reason, gap_ms, chunk_bytes FROM unparsed_messages WHERE device = 'test-board'");
       expect(result.rows).toEqual([{
         line: "bad;\\0;\x07;\r", raw_line: Buffer.from(line, "utf8"), reason: "invalid\\0", gap_ms: 42, chunk_bytes: 16,
+      }]);
+    }
+    finally
+    {
+      await sink.close();
+    }
+  }, 30000);
+
+  it("stores window position and automatic-control replies for their registered board", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    try
+    {
+      await pool.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('window-test', 'window', 'test-window-port', 1000000)");
+      for(const line of ["wc;s;c;123", "wc;1;0;0;1;1;1;124"])
+      {
+        const message = parseMessage(line);
+        await sink.reading({
+          device: "window-test", key: messageKey(message), kind: message.kind,
+          line, message, receivedAt: new Date("2026-01-01T00:00:00Z"),
+        });
+      }
+      const position = await pool.query(`SELECT p.position, p.state, p.device_time
+        FROM window_position_readings p JOIN boards b ON b.id = p.board_id WHERE b.name = 'window-test'`);
+      const automatic = await pool.query(`SELECT a.front_open, a.front_close, a.side_open, a.side_close,
+        a.top_open, a.top_close, a.device_time FROM window_automatic_readings a
+        JOIN boards b ON b.id = a.board_id WHERE b.name = 'window-test'`);
+      expect(position.rows).toEqual([{ position: "side", state: "closed", device_time: "123" }]);
+      expect(automatic.rows).toEqual([{
+        front_open: true, front_close: false, side_open: false, side_close: true,
+        top_open: true, top_close: true, device_time: "124",
+      }]);
+    }
+    finally
+    {
+      await sink.close();
+    }
+  }, 30000);
+
+  it("stores equipment states, water levels, and device information", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    try
+    {
+      await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES
+        ('equipment-test', 'environment', 'test-equipment-port', 1000000),
+        ('water-test', 'plant', 'test-water-port', 1000000)`);
+      for(const [device, line] of [
+        ["equipment-test", "zF;2;on;125"],
+        ["equipment-test", "zT;2;2;on;126"],
+        ["equipment-test", "zT;2;off;127"],
+        ["equipment-test", "zH;2;off;128"],
+        ["equipment-test", "dF;3;1;2;3;2"],
+        ["water-test", "gw;4;725;129"],
+      ])
+      {
+        const message = parseMessage(line);
+        await sink.reading({
+          device, key: messageKey(message), kind: message.kind,
+          line, message, receivedAt: new Date("2026-01-01T00:00:00Z"),
+        });
+      }
+      const equipment = await pool.query(`SELECT e.zone_number, e.equipment, e.state, e.stage, e.device_time
+        FROM equipment_state_readings e JOIN boards b ON b.id = e.board_id
+        WHERE b.name = 'equipment-test' ORDER BY e.device_time`);
+      expect(equipment.rows).toEqual([
+        { zone_number: 2, equipment: "fan", state: "on", stage: null, device_time: "125" },
+        { zone_number: 2, equipment: "heater", state: "on", stage: 2, device_time: "126" },
+        { zone_number: 2, equipment: "heater", state: "off", stage: null, device_time: "127" },
+        { zone_number: 2, equipment: "humidifier", state: "off", stage: null, device_time: "128" },
+      ]);
+      const water = await pool.query(`SELECT w.sensor_number, w.value, w.device_time
+        FROM water_level_readings w JOIN boards b ON b.id = w.board_id WHERE b.name = 'water-test'`);
+      expect(water.rows).toEqual([{ sensor_number: 4, value: 7.25, device_time: "129" }]);
+      const info = await pool.query(`SELECT d.reply_type, d.source_number, d.fields, d.raw_line
+        FROM device_information_replies d JOIN boards b ON b.id = d.board_id WHERE b.name = 'equipment-test'`);
+      expect(info.rows).toEqual([{
+        reply_type: "fan", source_number: 3, fields: ["1", "2", "3", "2"], raw_line: "dF;3;1;2;3;2",
       }]);
     }
     finally

@@ -28,6 +28,7 @@ export type ParsedMessage =
   | { kind: "zoneHeat"; zone: number; state: OnOff; stage: number | null; timestamp: number }
   | { kind: "zoneHumidifier"; zone: number; state: OnOff; timestamp: number }
   | { kind: "windowState"; position: WindowPosition; state: WindowState; timestamp: number }
+  | { kind: "windowAutomatic"; frontOpen: boolean; frontClose: boolean; sideOpen: boolean; sideClose: boolean; topOpen: boolean; topClose: boolean; timestamp: number }
   | { kind: "deviceInfo"; device: DeviceInfoType; id: number; fields: string[] }
   | { kind: "ready" }
   | ErrorMessage
@@ -185,6 +186,15 @@ function onOff(fields: string[], index: number, label: string): OnOff
   throw new FieldError(`${label} must be on/off: "${raw}"`);
 }
 
+function boolean(fields: string[], index: number, label: string): boolean
+{
+  const raw = fields[index];
+
+  if(raw === "1" || raw === "true") return true;
+  if(raw === "0" || raw === "false") return false;
+  throw new FieldError(`${label} must be 0/1 or false/true: "${raw}"`);
+}
+
 function lookup<T>(table: Record<string, T>, fields: string[], index: number, label: string): T
 {
   const raw = fields[index];
@@ -289,18 +299,41 @@ function parseFields(prefix: string, f: string[]): ParsedMessage
     case "zT":
     {
       // zT;zone;off;timestamp  |  zT;zone;stage;on;timestamp
-      if(f[2] === "off") return { kind: "zoneHeat", zone: int(f, 1, "zone"), state: "off", stage: null, timestamp: int(f, 3, "timestamp") };
+      if(f[2] === "off")
+      {
+        if(f.length !== 4) throw new FieldError("expected heat-off fields");
+        return { kind: "zoneHeat", zone: int(f, 1, "zone"), state: "off", stage: null, timestamp: int(f, 3, "timestamp") };
+      }
+
+      if(f.length !== 5 || f[3] !== "on") throw new FieldError("expected heat-on fields");
+      const stage = int(f, 2, "stage");
+
+      if(stage !== 1 && stage !== 2) throw new FieldError("stage must be 1 or 2");
 
       return {
         kind: "zoneHeat",
         zone: int(f, 1, "zone"),
-        state: onOff(f, 3, "state"),
-        stage: int(f, 2, "stage"),
+        state: "on",
+        stage,
         timestamp: int(f, 4, "timestamp"),
       };
     }
 
     case "wc":
+      if(f.length === 8)
+      {
+        return {
+          kind: "windowAutomatic",
+          frontOpen: boolean(f, 1, "frontOpen"),
+          frontClose: boolean(f, 2, "frontClose"),
+          sideOpen: boolean(f, 3, "sideOpen"),
+          sideClose: boolean(f, 4, "sideClose"),
+          topOpen: boolean(f, 5, "topOpen"),
+          topClose: boolean(f, 6, "topClose"),
+          timestamp: int(f, 7, "timestamp"),
+        };
+      }
+      if(f.length !== 4) throw new FieldError("expected window position or automatic configuration fields");
       return {
         kind: "windowState",
         position: lookup(WINDOW_POSITION, f, 1, "position"),
@@ -336,6 +369,7 @@ export function messageKey(message: ParsedMessage): string
     case "zoneHeat":
     case "zoneHumidifier": return `${message.kind}:${message.zone}`;
     case "windowState": return `${message.kind}:${message.position}`;
+    case "windowAutomatic": return message.kind;
     case "deviceInfo": return `${message.kind}:${message.device}:${message.id}`;
     case "error": return `${message.kind}:${message.code}`;
     case "ready":

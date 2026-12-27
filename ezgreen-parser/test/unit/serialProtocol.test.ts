@@ -21,6 +21,31 @@ describe("parseMessage", () =>
     expect(parseMessage("cfgok;extra\n").kind).toBe("unknown");
   });
 
+  it("distinguishes window position and automatic-control replies", () =>
+  {
+    expect(parseMessage("wc;f;o;123")).toEqual({
+      kind: "windowState", position: "front", state: "open", timestamp: 123,
+    });
+    expect(parseMessage("wc;1;0;true;false;1;0;123")).toEqual({
+      kind: "windowAutomatic", frontOpen: true, frontClose: false, sideOpen: true,
+      sideClose: false, topOpen: true, topClose: false, timestamp: 123,
+    });
+    for(const line of ["wc;f;o;123;extra", "wc;1;0;1;0;1;2;123", "wc;1;0;1;0;1;0"])
+    {
+      expect(parseMessage(line).kind).toBe("unknown");
+    }
+  });
+
+  it("only accepts documented heater states", () =>
+  {
+    expect(parseMessage("zT;1;off;12")).toMatchObject({ kind: "zoneHeat", state: "off", stage: null });
+    expect(parseMessage("zT;1;2;on;13")).toMatchObject({ kind: "zoneHeat", state: "on", stage: 2 });
+    for(const line of ["zT;1;0;on;12", "zT;1;1;off;12", "zT;1;off;12;extra"])
+    {
+      expect(parseMessage(line).kind).toBe("unknown");
+    }
+  });
+
   it.each([
     ["P001", "Plant not found", "plant"],
     ["P002", "Water-level sensor not found", "waterLevelSensor"],

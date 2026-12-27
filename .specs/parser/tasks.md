@@ -127,8 +127,8 @@ then the [website tasks](../website/tasks.md) and
   can use the same formatter (API-016), for example as a local package
   dependency.
   Progress: `cfgok` is recognized as the board acknowledgement; `dn` is
-  not treated as an incoming acknowledgement. Formatting and remaining
-  reply types are still outstanding.
+  not treated as an incoming acknowledgement. Both `wc` window reply forms
+  are parsed. Formatting and remaining reply types are still outstanding.
 - [x] **PT-031 Error codes.** Parse every `P###`, `E###`, `W###`, and
   `U###` code with parameters read per the code's parameter column and the
   description from the command reference (PAR-014). Keep the existing
@@ -197,6 +197,9 @@ then the [website tasks](../website/tasks.md) and
 - [ ] **PT-060 Store every message type.** Persist measurements, equipment
   states, window positions, water levels, device information, and board
   errors (PAR-016).
+  Progress: currently parsed window, equipment, water-level, and device
+  information replies are stored. Remaining protocol reply types depend on
+  PT-030 and PT-032.
 - [ ] **PT-061 Change-only storage.** Store a measurement or equipment
   state only when it differs from the last stored value for that board and
   source; always store the first value after start-up or reconnect; never
