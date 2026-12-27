@@ -1,6 +1,7 @@
 import { configFromEnv, loadEnv } from "./config.ts";
 import { createPool } from "./db.ts";
 import { createServer } from "./server.ts";
+import { ConnectionAlertMonitor } from "./connectionAlerts.ts";
 
 async function main(): Promise<void>
 {
@@ -11,9 +12,16 @@ async function main(): Promise<void>
   const app = await createServer(pool, config.websiteSecret, historyPool,
     config.parserApiSecret ? { url: config.parserUrl, secret: config.parserApiSecret } : null,
     config.parserNotificationSecret);
+  const connectionAlerts = config.parserApiSecret
+    ? new ConnectionAlertMonitor(pool, app.topicHub, { url: config.parserUrl, secret: config.parserApiSecret },
+      (error) => app.log.error({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Connection alert reconciliation failed"))
+    : null;
+  if(connectionAlerts) app.addHook("onClose", async () => { await connectionAlerts.close(); });
+  else app.log.warn("Connection alert reconciliation is disabled because parser diagnostics are not configured");
   try
   {
     await app.listen({ host: config.host, port: config.port });
+    connectionAlerts?.start();
   }
   catch(error)
   {

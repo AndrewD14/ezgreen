@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
-import { get } from "node:http";
+import { createServer as createHttpServer, get } from "node:http";
 import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import pg from "pg";
@@ -19,6 +19,8 @@ import { EventProcessor } from "../../ezgreen-parser/src/notifications/eventProc
 import { NotificationClient } from "../../ezgreen-parser/src/notifications/client.ts";
 import { PgSink } from "../../ezgreen-parser/src/sinks/pgSink.ts";
 import { messageKey, parseMessage } from "../../ezgreen-parser/src/serial/serialProtocol.ts";
+import { ConnectionAlertMonitor, reconcileConnectionAlerts } from "../src/connectionAlerts.ts";
+import type { ParserSnapshot } from "../src/parserDiagnostics.ts";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
 const parserRoot = fileURLToPath(new URL("../../ezgreen-parser/", import.meta.url));
@@ -374,6 +376,102 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally
     {
       await app.close();
+    }
+  }, 30000);
+
+  it("reconciles only current disconnections and closes alerts when serial connections return", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const app = await createServer(pool, secret);
+    const failures: unknown[] = [];
+    let monitor: ConnectionAlertMonitor | null = null;
+    const board = (device: string, status: ParserSnapshot["boards"][number]["status"], maintenanceDisabled = false) =>
+      ({ device, status, maintenanceDisabled, path: "test", wasConnected: true, readings: [], errors: [] });
+    const snapshot: ParserSnapshot = { databaseState: "connected", boards: [
+      board("monitor-offline", "disconnected"), board("monitor-recovered", "connected"),
+      board("monitor-disabled", "disconnected", true), board("monitor-unknown", "disconnected"),
+      board("monitor-db-disabled", "disconnected"),
+    ] };
+    const parser = createHttpServer((request, response) => {
+      if(request.headers["x-ezgreen-parser-api-secret"] !== parserSecret) { response.writeHead(401).end(); return; }
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(snapshot));
+    });
+    try
+    {
+      await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        SELECT name, 'plant', name || '-port', 1000000 FROM unnest($1::text[]) name`,
+      [["monitor-offline", "monitor-recovered", "monitor-disabled", "monitor-unknown", "monitor-db-disabled"]]);
+      await pool.query("UPDATE boards SET maintenance_disabled = true WHERE name = 'monitor-db-disabled'");
+      await pool.query(`INSERT INTO connection_events (device, path, event, at) VALUES
+        ('monitor-offline', 'port', 'disconnected', '2026-01-01T01:00:00Z'),
+        ('monitor-recovered', 'port', 'disconnected', '2026-01-01T01:00:00Z'),
+        ('monitor-recovered', 'port', 'connected', '2026-01-01T02:00:00Z'),
+        ('monitor-disabled', 'port', 'disconnected', '2026-01-01T01:00:00Z'),
+        ('monitor-db-disabled', 'port', 'disconnected', '2026-01-01T01:00:00Z'),
+        ('monitor-unknown', 'port', 'connected', '2026-01-01T01:00:00Z')`);
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('connection-monitor-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      await new Promise<void>((resolve) => parser.listen(0, "127.0.0.1", resolve));
+      const port = parser.address();
+      if(!port || typeof port === "string") throw new Error("Missing parser test port");
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`,
+        { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["alert"] }));
+      await subscribed;
+      const refresh = once(socket, "message");
+      monitor = new ConnectionAlertMonitor(pool, app.topicHub,
+        { url: new URL(`http://127.0.0.1:${port.port}`), secret: parserSecret }, (error) => failures.push(error));
+      monitor.start();
+      expect(JSON.parse((await refresh)[0].toString())).toEqual({ type: "refresh", topic: "alert" });
+      await monitor.close();
+      const open = await pool.query(`SELECT parser_disconnection_board, closed_at FROM alerts
+        WHERE parser_disconnection_board LIKE 'monitor-%'`);
+      expect(open.rows).toEqual([{ parser_disconnection_board: "monitor-offline", closed_at: null }]);
+      expect(await reconcileConnectionAlerts(pool, snapshot)).toBe(false);
+      snapshot.boards[0].status = "error";
+      expect(await reconcileConnectionAlerts(pool, snapshot)).toBe(false);
+      snapshot.boards[0].status = "connected";
+      const closedRefresh = once(socket, "message");
+      monitor = new ConnectionAlertMonitor(pool, app.topicHub,
+        { url: new URL(`http://127.0.0.1:${port.port}`), secret: parserSecret }, (error) => failures.push(error));
+      monitor.start();
+      expect(JSON.parse((await closedRefresh)[0].toString())).toEqual({ type: "refresh", topic: "alert" });
+      await monitor.close();
+      expect((await pool.query(`SELECT closed_at, closing_reason FROM alerts
+        WHERE parser_disconnection_board = 'monitor-offline'`)).rows[0]).toEqual({
+        closed_at: expect.any(Date), closing_reason: "board_reconnected",
+      });
+      await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('monitor-race', 'plant', 'monitor-race-port', 1000000)`);
+      await pool.query(`INSERT INTO connection_events (device, path, event)
+        VALUES ('monitor-race', 'port', 'disconnected')`);
+      const race: ParserSnapshot = { databaseState: "connected", boards: [board("monitor-race", "disconnected")] };
+      expect((await Promise.all([reconcileConnectionAlerts(pool, race), reconcileConnectionAlerts(pool, race)]))
+        .sort()).toEqual([false, true]);
+      expect((await pool.query(`SELECT count(*)::integer AS count FROM alerts
+        WHERE parser_disconnection_board = 'monitor-race' AND closed_at IS NULL`)).rows[0].count).toBe(1);
+      expect(failures).toEqual([]);
+      parser.closeAllConnections();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      monitor = new ConnectionAlertMonitor(pool, app.topicHub,
+        { url: new URL(`http://127.0.0.1:${port.port}`), secret: parserSecret }, (error) => failures.push(error));
+      monitor.start();
+      await vi.waitFor(() => expect(failures).toHaveLength(1));
+      await monitor.close();
+    }
+    finally
+    {
+      if(monitor) await monitor.close();
+      await app.close();
+      if(parser.listening) await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
     }
   }, 30000);
 

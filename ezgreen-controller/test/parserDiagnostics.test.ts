@@ -98,6 +98,9 @@ describe("controller parser diagnostics", () =>
       response.end(mode === "oversized" ? "x".repeat(1024 * 1024 + 1) : mode === "bad-record"
         ? JSON.stringify({ boards: [{ device: "board", path: "path", status: "connected", wasConnected: true, maintenanceDisabled: false,
           readings: [{}], errors: [] }], databaseState: "connected" })
+        : mode === "duplicate"
+          ? JSON.stringify({ boards: [1, 2].map(() => ({ device: "board", path: "path", status: "connected",
+            wasConnected: true, maintenanceDisabled: false, readings: [], errors: [] })), databaseState: "connected" })
         : JSON.stringify({ boards: [], databaseState: "unknown" }));
     });
     const url = await listen(server);
@@ -105,6 +108,8 @@ describe("controller parser diagnostics", () =>
     {
       await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("Invalid parser diagnostics response");
       mode = "bad-record";
+      await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("Invalid parser diagnostics response");
+      mode = "duplicate";
       await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("Invalid parser diagnostics response");
       mode = "oversized";
       await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("too large");

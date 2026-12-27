@@ -15,10 +15,18 @@ the parser's separate `PARSER_API_SECRET` in both services and enable its
 read-only API. The parser and website secrets must differ.
 `PARSER_NOTIFICATION_SECRET` configures the separate parser notification
 authentication boundary. Committed board-error reports can create grouped
-alerts and signal `alert` and applicable broad page topics. Other parser events still return
-503. The parser drops failed notifications, so missed errors are not yet
-reconciled and alerts are not reliable. Error clearing and connection-alert
-lifecycle are not implemented.
+alerts and signal `alert` and applicable broad page topics. Other parser events
+still return 503. The parser drops failed notifications, so missed errors are
+not yet reconciled and board-error alerts are not reliable. Error clearing is
+not implemented.
+
+When parser diagnostics are configured and enabled, the controller checks
+connection state about every five seconds. It opens an alert only when the
+live parser reports a board disconnected and its latest stored connection
+event is also a disconnect. It closes the alert when the parser reports the
+board connected, and does not backfill outages already resolved. Maintenance
+boards are excluded. If diagnostics are disabled or unavailable, this monitor
+cannot determine current state; the controller logs that condition.
 
 The trusted website server can open `/internal/subscriptions` as a WebSocket
 with its normal identity headers, then send `subscribe` or `unsubscribe`
@@ -38,7 +46,8 @@ Apply the parser's database migrations before using this controller. Migration
 `012` renames active `developer` and `regular` roles to `ADMIN` and `USER`
 without changing role IDs or assignments. It stops if the corresponding new
 role already exists, so conflicting assignments can be reviewed before retrying.
-Migration `014` adds board-alert grouping and notification receipts.
+Migration `014` adds board-alert grouping and notification receipts; `015`
+adds disconnection-alert state.
 
 ```text
 npm install

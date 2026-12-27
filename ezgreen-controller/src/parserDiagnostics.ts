@@ -1,5 +1,19 @@
 const MAX_SNAPSHOT_BYTES = 1024 * 1024;
 
+export interface ParserSnapshot
+{
+  boards: {
+    device: string;
+    path: string;
+    wasConnected: boolean;
+    maintenanceDisabled: boolean;
+    status: "disconnected" | "connecting" | "connected" | "error";
+    readings: object[];
+    errors: object[];
+  }[];
+  databaseState: "connected" | "disconnected" | null;
+}
+
 function object(value: unknown): value is Record<string, unknown>
 {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -13,21 +27,24 @@ function validRecord(value: unknown, device: string, error: boolean): boolean
     Number.isFinite(Date.parse(value.receivedAt)) && object(value.message) && value.message.kind === value.kind;
 }
 
-function validSnapshot(value: unknown): boolean
+function validSnapshot(value: unknown): value is ParserSnapshot
 {
   if(!object(value) || !Array.isArray(value.boards) ||
     (value.databaseState !== null && value.databaseState !== "connected" && value.databaseState !== "disconnected")) return false;
+  const devices = new Set<string>();
   return value.boards.every((board: unknown) => {
-    if(!object(board) || typeof board.device !== "string" || typeof board.path !== "string" ||
+    if(!object(board) || typeof board.device !== "string" || !board.device || board.device.includes("\0") ||
+      devices.has(board.device) || typeof board.path !== "string" ||
       typeof board.wasConnected !== "boolean" || typeof board.maintenanceDisabled !== "boolean" || typeof board.status !== "string" ||
       !["disconnected", "connecting", "connected", "error"].includes(board.status)) return false;
     const device = board.device;
+    devices.add(device);
     return Array.isArray(board.readings) && board.readings.every((record: unknown) => validRecord(record, device, false)) &&
       Array.isArray(board.errors) && board.errors.every((record: unknown) => validRecord(record, device, true));
   });
 }
 
-export async function readParserDiagnostics(baseUrl: URL, secret: string, timeoutMs = 2000): Promise<unknown>
+export async function readParserDiagnostics(baseUrl: URL, secret: string, timeoutMs = 2000): Promise<ParserSnapshot>
 {
   const url = new URL("/internal/diagnostics", baseUrl);
   if(url.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||

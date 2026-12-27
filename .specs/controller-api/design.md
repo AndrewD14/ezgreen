@@ -334,16 +334,25 @@ The board-error handler creates one open alert per source and does not reopen
 one for a report dated before its recorded closure. A new plant error signals
 `alert`, `plant`, and `dashboard`; a new environment or window error signals
 `alert` and `environment`. Narrow plant-error topics remain unimplemented
-because historical board assignments are not reliably identifiable. Clearing
-and disconnection alerts remain unimplemented; concurrent clearing must be
-coordinated with error processing. The parser may drop notifications; missed
-reports are not yet reconciled into alerts.
+because historical board assignments are not reliably identifiable. Error
+clearing remains unimplemented; concurrent clearing must be coordinated with
+error processing. The parser may drop notifications; missed board-error reports
+are not yet reconciled into alerts.
 
 When reconciliation is first enabled, begin generating board-error alerts
 from new reports; leave older reports in diagnostic history rather than
 assuming uncleared reports are still active. If the controller misses an
 entire disconnection and reconnection, do not backfill an alert for that
 outage; alert if the board is still disconnected when reconciliation runs.
+
+When parser diagnostics are configured, a monitor checks them approximately
+every five seconds. It opens a disconnection alert only when the live snapshot
+reports an active non-maintenance board disconnected and its latest stored
+connection event is a disconnect. It closes an existing alert when the live
+snapshot reports connected, without waiting for initialization. Closure time
+is the monitor's detection time. Other live states do not imply reconnection.
+The monitor logs failures and cannot reconcile when diagnostics are unavailable;
+it does not infer a live state from old database events.
 
 Persist alerts independently from notification delivery. Connected clients
 receive authorized alert refresh signals. The database-outage notice described
