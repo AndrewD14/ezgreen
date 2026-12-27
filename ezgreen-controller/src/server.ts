@@ -73,6 +73,10 @@ export async function createServer(pool: pg.Pool, websiteSecret: string, history
       reason, gap_ms AS "gapMs", chunk_bytes AS "chunkBytes", received_at AS "receivedAt"
       FROM unparsed_messages WHERE ($1::text IS NULL OR device = $1)
       ORDER BY received_at DESC, id DESC LIMIT 50` },
+    { path: "errors", sql: `SELECT id, device AS board, scope, code, description, plant, pump,
+      target_type AS "targetType", target, detail, received_at AS "receivedAt", cleared_at AS "clearedAt"
+      FROM device_errors WHERE ($1::text IS NULL OR device = $1)
+      ORDER BY received_at DESC, id DESC LIMIT 50` },
   ] as const;
   for(const diagnostic of diagnostics)
   {

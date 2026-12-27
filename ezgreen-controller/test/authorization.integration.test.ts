@@ -123,9 +123,16 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await pool.query(`INSERT INTO unparsed_messages
         (device, path, line, raw_line, reason, gap_ms, chunk_bytes, received_at)
         VALUES ('diagnostic-board', 'serial-path', 'bad', decode('62006164', 'hex'), 'invalid', 2, 4, '2020-01-02T00:00:00Z')`);
+      await pool.query(`INSERT INTO device_errors (device, scope, code, description, plant, received_at)
+        SELECT 'diagnostic-board', 'plant', 'P007', 'sensor error', n,
+          '2020-01-01T00:00:00Z'::timestamptz + n * interval '1 minute'
+        FROM generate_series(1, 55) n`);
+      await pool.query(`INSERT INTO device_errors (device, scope, code, description, target_type, target, detail, received_at, cleared_at)
+        VALUES ('other-board', 'environment', 'E001', 'fan error', 'fan', 3, 'detail',
+          '2020-01-03T00:00:00Z', '2020-01-04T00:00:00Z')`);
       const adminHeaders = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": id("developer") };
       const userHeaders = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": id("regular") };
-      for(const path of ["connections", "unparsed"])
+      for(const path of ["connections", "unparsed", "errors"])
       {
         const url = `/internal/admin/diagnostics/${path}`;
         expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
@@ -154,6 +161,20 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await app.inject({
         method: "GET", url: "/internal/admin/diagnostics/unparsed?board=other-board", headers: adminHeaders,
       })).json().items).toEqual([]);
+      const errors = await app.inject({
+        method: "GET", url: "/internal/admin/diagnostics/errors?board=diagnostic-board", headers: adminHeaders,
+      });
+      expect(errors.json().items).toHaveLength(50);
+      expect(errors.json().items[0]).toEqual(expect.objectContaining({
+        board: "diagnostic-board", scope: "plant", code: "P007", description: "sensor error",
+        plant: 55, receivedAt: "2020-01-01T00:55:00.000Z", clearedAt: null,
+      }));
+      const allErrors = await app.inject({
+        method: "GET", url: "/internal/admin/diagnostics/errors", headers: adminHeaders,
+      });
+      expect(allErrors.json().items[0]).toEqual(expect.objectContaining({
+        board: "other-board", targetType: "fan", target: 3, detail: "detail", clearedAt: "2020-01-04T00:00:00.000Z",
+      }));
       await pool.query("UPDATE user_roles SET deleted_at = now() WHERE user_id = $1", [id("developer")]);
       expect((await app.inject({
         method: "GET", url: "/internal/admin/diagnostics/connections", headers: adminHeaders,

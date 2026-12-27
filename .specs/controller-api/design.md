@@ -189,7 +189,7 @@ Deleted and missing plants return 404. Live refresh is not yet implemented.
 
 ## ADMIN diagnostics
 
-`GET /internal/admin/diagnostics/connections` and `/unparsed` require ADMIN
+`GET /internal/admin/diagnostics/connections`, `/unparsed`, and `/errors` require ADMIN
 and return up to 50 records ordered by event time descending, then ID
 descending. An optional exact `board` filter matches the recorded board name,
 not a historical board ID. Connection events include serial paths; unparsed
@@ -198,6 +198,9 @@ reason, gap, chunk size, and receipt time. Stored bytes are UTF-8 of the
 parser's decoded line, not necessarily original serial bytes. The parser does
 not yet expose its current
 board states, latest source messages, or database-link status to this service.
+Error records contain stored clear timestamps, but null does not confirm an
+error is still active; clearing is not implemented. This recent view does not
+provide complete error-history pagination.
 
 `GET /internal/admin/inventory` returns active boards and devices from one
 database read, with hardware details, direct plant or zone assignments, and

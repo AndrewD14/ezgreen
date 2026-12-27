@@ -58,7 +58,8 @@ recomputed on each request. This endpoint does not provide a Full History
 snapshot.
 
 `GET /internal/admin/diagnostics/connections` and
-`GET /internal/admin/diagnostics/unparsed` require ADMIN and return
+`GET /internal/admin/diagnostics/unparsed` and
+`GET /internal/admin/diagnostics/errors` require ADMIN and return
 `{ "items": [...] }` with at most 50 recent records, newest timestamp first
 and newest ID first for ties. An optional `board` query parameter exactly
 matches the board name recorded with the event. Connection records include
@@ -70,6 +71,10 @@ recorded board names, so renaming or reusing a
 name can affect filtering; they do not track board IDs historically. Current
 board state, latest source messages, and parser database status are not yet
 available from these routes.
+Error reports include their stored source, code, details, receipt time, and
+stored clear time. A null clear time does not confirm that an error remains
+active; board-error clear handling is not implemented. This is a recent
+50-record view, not complete error-history pagination.
 
 `GET /internal/admin/inventory` requires ADMIN and returns `boards` and
 `devices` arrays from one database snapshot, excluding soft-deleted boards
@@ -79,8 +84,8 @@ flag includes a missing or deleted board; `disabled` also includes a
 disabled device or board and a board disabled for maintenance. A device's
 stored board ID and name remain visible even if that board was deleted.
 Board `connectionState` is currently null (unknown), not a live parser state.
-The inventory does not yet include live updates, last readings, or error
-history.
+The inventory does not yet include live updates, last readings, or complete
+error history.
 
 `GET /internal/environment/config` lets ADMIN and USER read stored active
 zones, window-board settings, and alarms in one database snapshot. Zone
