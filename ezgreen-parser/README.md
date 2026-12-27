@@ -112,8 +112,9 @@ secret. It binds only to `127.0.0.1`. The trusted controller can use
 `GET /internal/diagnostics` with `x-ezgreen-parser-api-secret`; it must
 authorize its own callers before forwarding this information. Board status
 does not imply initialization, error reports may have cleared, and
-`databaseState: null` means unknown. The controller does not yet call this
-API. It exposes no board commands.
+`databaseState: null` means unknown. The controller's ADMIN diagnostics route
+can fetch this snapshot using the same API secret. It exposes no board
+commands.
 
 On Linux, set `PARSER_RECOVERY_DIR` to an existing, private directory on a
 filesystem that supports syncing directories. A single parser process must own

@@ -15,6 +15,7 @@ describe("controller configuration", () =>
     expect(config.port).toBe(8781);
     expect(config.database.database).toBe("ezgreen_e2e");
     expect(config.parserUrl.href).toBe("http://127.0.0.1:8782/");
+    expect(config.parserApiSecret).toBeNull();
   });
 
   it.each(["0.0.0.0", "localhost", "::", "192.168.1.1"])("rejects a non-supported bind host %s", (host) =>
@@ -39,6 +40,14 @@ describe("controller configuration", () =>
     {
       expect(() => configFromEnv({ ...valid, WEBSITE_SHARED_SECRET: value })).toThrow("32 to 256 printable ASCII");
     }
+  });
+
+  it("accepts only a separate parser API secret when configured", () =>
+  {
+    const secret = "parser-secret-".padEnd(32, "p");
+    expect(configFromEnv({ ...valid, PARSER_API_SECRET: secret }).parserApiSecret).toBe(secret);
+    for(const value of ["short", "x".repeat(257), `${secret} `, valid.WEBSITE_SHARED_SECRET])
+      expect(() => configFromEnv({ ...valid, PARSER_API_SECRET: value })).toThrow("PARSER_API_SECRET");
   });
 
   it("rejects nonlocal database hosts and invalid database ports", () =>

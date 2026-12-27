@@ -3,6 +3,7 @@ export interface ControllerConfig
   host: "127.0.0.1";
   port: number;
   parserUrl: URL;
+  parserApiSecret: string | null;
   websiteSecret: string;
   database: { host: string; port: number; database: string; user: string; password: string };
 }
@@ -47,6 +48,11 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ControllerC
   {
     throw new Error("WEBSITE_SHARED_SECRET must contain 32 to 256 printable ASCII characters without spaces");
   }
+  const parserApiSecret = env.PARSER_API_SECRET || null;
+  if(parserApiSecret && !/^[\x21-\x7e]{32,256}$/.test(parserApiSecret))
+    throw new Error("PARSER_API_SECRET must contain 32 to 256 printable ASCII characters without spaces");
+  if(parserApiSecret === websiteSecret)
+    throw new Error("PARSER_API_SECRET must differ from WEBSITE_SHARED_SECRET");
   const databaseHost = required(env, "PGHOST");
   const localSocket = databaseHost.startsWith("/") && !databaseHost.startsWith("//") && !databaseHost.includes("\0");
   if(!["localhost", "127.0.0.1", "::1"].includes(databaseHost) && !localSocket)
@@ -57,6 +63,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ControllerC
     host,
     port: port(env.CONTROLLER_PORT ?? "8781", "CONTROLLER_PORT"),
     parserUrl,
+    parserApiSecret,
     websiteSecret,
     database: {
       host: databaseHost, port: port(env.PGPORT ?? "5432", "PGPORT"),

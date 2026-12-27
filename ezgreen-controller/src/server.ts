@@ -6,6 +6,7 @@ import type pg from "pg";
 import { authorize, validDatabaseId } from "./authorization.ts";
 import { databaseFailure } from "./errors.ts";
 import { downloadHistory, recentHistoryKinds, type RecentHistoryKind } from "./history/download.ts";
+import { readParserDiagnostics } from "./parserDiagnostics.ts";
 
 interface OpenAlert
 {
@@ -48,7 +49,10 @@ function validUtcTimestamp(value: unknown): value is string
     parsed.toISOString() === (value.length === 20 ? value.replace("Z", ".000Z") : value);
 }
 
-export async function createServer(pool: pg.Pool, websiteSecret: string, historyPool: pg.Pool = pool)
+export async function createServer(
+  pool: pg.Pool, websiteSecret: string, historyPool: pg.Pool = pool,
+  parserDiagnostics: { url: URL; secret: string } | null = null,
+)
 {
   const app = fastify({
     logger: { redact: ["req.headers.authorization", "req.headers.x-ezgreen-secret"] },
@@ -64,6 +68,21 @@ export async function createServer(pool: pg.Pool, websiteSecret: string, history
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;
     return { userId };
+  });
+  app.get("/internal/admin/diagnostics/live", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
+    if(userId === null) return reply;
+    if(!parserDiagnostics)
+      return reply.code(503).send({ error: { code: "parser", message: "Parser diagnostics are not configured" } });
+    try
+    {
+      return await readParserDiagnostics(parserDiagnostics.url, parserDiagnostics.secret);
+    }
+    catch(error)
+    {
+      request.log.warn({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Parser diagnostics unavailable");
+      return reply.code(503).send({ error: { code: "parser", message: "Parser diagnostics are unavailable" } });
+    }
   });
   const diagnostics = [
     { path: "connections", sql: `SELECT id, device AS board, path, event, at

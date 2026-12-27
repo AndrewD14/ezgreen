@@ -195,13 +195,18 @@ descending. An optional exact `board` filter matches the recorded board name,
 not a historical board ID. Connection events include serial paths; unparsed
 lines include display text and stored line bytes as base64 alongside their
 reason, gap, chunk size, and receipt time. Stored bytes are UTF-8 of the
-parser's decoded line, not necessarily original serial bytes. The parser has
-an opt-in read-only diagnostics API, but the controller does not yet call it;
-its current board states, latest messages, and database-link status are not
-available through this service.
+parser's decoded line, not necessarily original serial bytes.
 Error records contain stored clear timestamps, but null does not confirm an
 error is still active; clearing is not implemented. This recent view does not
 provide complete error-history pagination.
+
+`GET /internal/admin/diagnostics/live` checks ADMIN on each request and
+retrieves the parser's opt-in read-only snapshot with a separate
+`PARSER_API_SECRET`. It rejects invalid, unavailable, redirected, oversized
+(over 1 MiB), or slow (over two seconds) responses rather than returning stale
+or success-shaped data. Board connection does not imply initialization;
+retained errors can be stale and database-link state can be unknown. This
+route is a snapshot, not a subscription.
 
 `GET /internal/admin/inventory` returns active boards and devices from one
 database read, with hardware details, direct plant or zone assignments, and

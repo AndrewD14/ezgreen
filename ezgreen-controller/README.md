@@ -10,7 +10,9 @@ For example, generate one locally with
 `node -p "require('node:crypto').randomBytes(32).toString('base64url')"`.
 Never commit the real secret.
 The parser API URL defaults to `http://127.0.0.1:8782`; the parser command
-API itself is not implemented yet.
+API itself is not implemented yet. To use live parser diagnostics, configure
+the parser's separate `PARSER_API_SECRET` in both services and enable its
+read-only API. The parser and website secrets must differ.
 
 Apply the parser's database migrations before using this controller. Migration
 `012` renames active `developer` and `regular` roles to `ADMIN` and `USER`
@@ -70,11 +72,18 @@ as UTF-8 rather than retaining the original serial bytes. These records use
 recorded board names, so renaming or reusing a
 name can affect filtering; they do not track board IDs historically. Current
 board state, latest source messages, and parser database status are not yet
-available from these routes.
+available from these persisted-data routes.
 Error reports include their stored source, code, details, receipt time, and
 stored clear time. A null clear time does not confirm that an error remains
 active; board-error clear handling is not implemented. This is a recent
 50-record view, not complete error-history pagination.
+
+`GET /internal/admin/diagnostics/live` requires ADMIN and fetches the parser's
+current diagnostics snapshot. It requires the parser API secret and returns
+503 if the API is disabled, unavailable, malformed, exceeds 1 MiB, or does
+not respond within two seconds. Connection state does not imply board
+initialization; retained errors may already be clear and database state may
+be unknown. This is a request-time snapshot, not a live subscription.
 
 `GET /internal/admin/inventory` requires ADMIN and returns `boards` and
 `devices` arrays from one database snapshot, excluding soft-deleted boards

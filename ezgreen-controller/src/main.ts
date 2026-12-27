@@ -8,7 +8,8 @@ async function main(): Promise<void>
   const config = configFromEnv();
   const pool = createPool(config.database);
   const historyPool = createPool(config.database, 7);
-  const app = await createServer(pool, config.websiteSecret, historyPool);
+  const app = await createServer(pool, config.websiteSecret, historyPool,
+    config.parserApiSecret ? { url: config.parserUrl, secret: config.parserApiSecret } : null);
   try
   {
     await app.listen({ host: config.host, port: config.port });

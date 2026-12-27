@@ -1,0 +1,73 @@
+const MAX_SNAPSHOT_BYTES = 1024 * 1024;
+
+function object(value: unknown): value is Record<string, unknown>
+{
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validRecord(value: unknown, device: string, error: boolean): boolean
+{
+  return object(value) && value.device === device && typeof value.key === "string" &&
+    typeof value.kind === "string" && (value.kind === "error") === error &&
+    typeof value.line === "string" && typeof value.receivedAt === "string" &&
+    Number.isFinite(Date.parse(value.receivedAt)) && object(value.message) && value.message.kind === value.kind;
+}
+
+function validSnapshot(value: unknown): boolean
+{
+  if(!object(value) || !Array.isArray(value.boards) ||
+    (value.databaseState !== null && value.databaseState !== "connected" && value.databaseState !== "disconnected")) return false;
+  return value.boards.every((board: unknown) => {
+    if(!object(board) || typeof board.device !== "string" || typeof board.path !== "string" ||
+      typeof board.wasConnected !== "boolean" || typeof board.status !== "string" ||
+      !["disconnected", "connecting", "connected", "error"].includes(board.status)) return false;
+    const device = board.device;
+    return Array.isArray(board.readings) && board.readings.every((record: unknown) => validRecord(record, device, false)) &&
+      Array.isArray(board.errors) && board.errors.every((record: unknown) => validRecord(record, device, true));
+  });
+}
+
+export async function readParserDiagnostics(baseUrl: URL, secret: string, timeoutMs = 2000): Promise<unknown>
+{
+  const url = new URL("/internal/diagnostics", baseUrl);
+  if(url.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+    url.username || url.password || url.port === "0")
+    throw new Error("Invalid parser diagnostics URL");
+  if(url.hostname === "localhost") url.hostname = "127.0.0.1";
+  const response = await fetch(url, {
+    headers: { "x-ezgreen-parser-api-secret": secret },
+    redirect: "error",
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if(!response.ok || !response.body ||
+    !/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") ?? ""))
+  {
+    await response.body?.cancel();
+    throw new Error("Parser diagnostics response unavailable");
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try
+  {
+    for(;;)
+    {
+      const { done, value } = await reader.read();
+      if(done) break;
+      bytes += value.byteLength;
+      if(bytes > MAX_SNAPSHOT_BYTES)
+      {
+        await reader.cancel();
+        throw new Error("Parser diagnostics response is too large");
+      }
+      chunks.push(value);
+    }
+  }
+  finally
+  {
+    reader.releaseLock();
+  }
+  const snapshot: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  if(!validSnapshot(snapshot)) throw new Error("Invalid parser diagnostics response");
+  return snapshot;
+}
