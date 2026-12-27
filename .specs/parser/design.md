@@ -127,7 +127,8 @@ Plants keep the existing image, moisture-range, watering, and legacy fields,
 and gain board, pot-size, plant-type, and soft-deletion fields. Moisture sensor
 and valve assignments live on the device, with at most one of each per plant.
 The `plant_water_pumps` table assigns at most one pump per plant while allowing
-a pump to serve multiple plants. Active plants cannot share a plant number on
+a pump to serve multiple plants; removing an assignment preserves its row.
+Active plants cannot share a plant number on
 a board.
 The existing device-name field remains for the old parser until it is migrated;
 the board ID is authoritative for the new registry.

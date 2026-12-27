@@ -97,7 +97,7 @@ then the [website tasks](../website/tasks.md) and
   unit (API-021, API-030, API-031, API-034,
   WEB-060–063, WEB-091). These belong to the Controller/API but live in this
   schema (API-007).
-- [ ] **PT-018 Indexes and soft delete.** Every deletable table has a
+- [x] **PT-018 Indexes and soft delete.** Every deletable table has a
   soft-delete column, nothing is hard deleted by application code, and the
   indexes needed by dashboard, history, and alert queries exist.
 - [ ] **PT-019 Development seed.** Update `scripts/seed-dev-data.mjs` for
