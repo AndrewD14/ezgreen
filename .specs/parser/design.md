@@ -118,8 +118,9 @@ The new `devices` registry begins empty rather than importing the legacy sensor
 tables. It records hardware type, optional board, address, calibration, enabled
 state, soft-deletion time, and plant or zone assignment. Assignments reference
 stable plant or zone IDs so they remain identifiable when a device has no board.
-An initial `zones` table establishes zone identity; PT-014 will add settings
-and schedules.
+The `zones` table stores set points, intervals, and automatic-control flags.
+`zone_schedules` stores independent temperature, humidity, and lighting modes
+and retains manual times while a schedule uses automatic sun times.
 Legacy sensor tables remain untouched until the parser switches to the new
 registry.
 Plants keep the existing image, moisture-range, watering, and legacy fields,

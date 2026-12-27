@@ -80,7 +80,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }]);
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP2MCU', 1000000)")).rejects.toThrow();
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-2', 'plant', '/dev/ttyP1MCU', 1000000)")).rejects.toThrow();
@@ -99,6 +99,15 @@ describe.skipIf(!enabled)("database migrations", () =>
       await expect(client.query("INSERT INTO devices (name, device_type) VALUES ('bad', 'unknown')")).rejects.toThrow();
       await expect(client.query("INSERT INTO devices (name, device_type, board_id) VALUES ('bad', 'fan', -1)")).rejects.toThrow();
       const zone = await client.query("INSERT INTO zones (name, board_id, zone_number) VALUES ('zone', $1, 1) RETURNING id", [currentBoard.rows[0].id]);
+      await client.query("UPDATE zones SET day_heat_on = 65, day_heat_off = 70, day_cool_on = 80, day_cool_off = 75, climate_interval_ms = 4294967296 WHERE id = $1", [zone.rows[0].id]);
+      await expect(client.query("UPDATE zones SET day_heat_on = 71 WHERE id = $1", [zone.rows[0].id])).rejects.toThrow();
+      await expect(client.query("UPDATE zones SET day_humidity_target = 101 WHERE id = $1", [zone.rows[0].id])).rejects.toThrow();
+      await client.query("INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start) VALUES ($1, 'temperature', 'manual', '07:00', '20:00')", [zone.rows[0].id]);
+      await client.query("UPDATE zone_schedules SET mode = 'automatic' WHERE zone_id = $1 AND schedule_type = 'temperature'", [zone.rows[0].id]);
+      const schedule = await client.query("SELECT mode, manual_day_start::text, manual_night_start::text FROM zone_schedules WHERE zone_id = $1", [zone.rows[0].id]);
+      expect(schedule.rows).toEqual([{ mode: "automatic", manual_day_start: "07:00:00", manual_night_start: "20:00:00" }]);
+      await expect(client.query("INSERT INTO zone_schedules (zone_id, schedule_type, mode) VALUES ($1, 'humidity', 'manual')", [zone.rows[0].id])).rejects.toThrow();
+      await expect(client.query("INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start) VALUES ($1, 'light', 'manual', '24:00', '20:00')", [zone.rows[0].id])).rejects.toThrow();
       await client.query("INSERT INTO devices (name, device_type, board_id, assigned_zone_id) VALUES ('fan', 'fan', $1, $2)", [currentBoard.rows[0].id, zone.rows[0].id]);
       await client.query("UPDATE devices SET board_id = NULL WHERE name = 'fan'");
       const orphan = await client.query("SELECT board_id, assigned_zone_id FROM devices WHERE name = 'fan'");

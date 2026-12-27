@@ -80,13 +80,11 @@ then the [website tasks](../website/tasks.md) and
 - [x] **PT-013 Plants.** Plant table changes: picture reference, desired
   moisture range, watering enabled, valve, pump, pot size, plant type,
   nullable sensor, and soft-delete time (WEB-030–039).
-- [ ] **PT-014 Zones and schedules.** Zones, zone settings (day/night
+- [x] **PT-014 Zones and schedules.** Zones, zone settings (day/night
   heating and cooling, stage-2 differential and delay, humidity targets,
   light threshold, reading intervals, automatic flags), and the
   temperature, humidity, and light schedules with mode and manual times
   (WEB-043–046, PAR-031).
-  Progress: the zone identity table exists for device assignments; settings
-  and schedules remain outstanding.
 - [ ] **PT-015 Windows.** Window settings (automatic opening and closing
   per window, open and close temperatures, zone), the return-to-automatic
   setting, and window positions (WEB-041, WEB-042, WEB-049).
