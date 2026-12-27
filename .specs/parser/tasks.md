@@ -73,6 +73,8 @@ then the [website tasks](../website/tasks.md) and
 - [x] **PT-011 Boards.** Board registry table: name, type (plant,
   environmental, window), udev symlink, baud rate, enabled and
   maintenance state, and soft-delete time (PAR-010, PAR-021, API-029).
+  Board-wide plant-reading intervals and relay-expander counts are also stored
+  for initialization (WEB-083).
 - [x] **PT-012 Devices.** Device table covering every device type in
   WEB-081: name, type, board (nullable, meaning "no board"), serial bus,
   IO-expander board, port or relay, sensor model and I2C address,
@@ -80,6 +82,7 @@ then the [website tasks](../website/tasks.md) and
   plant it is assigned to (API-033). Start the new registry empty; leave
   legacy `plant_sensors`, `environment_sensors`, and `water_level_sensors`
   rows untouched rather than importing them, as requested for the first release.
+  Heater configuration includes one or two stage relay connections.
 - [x] **PT-013 Plants.** Plant table changes: picture reference, desired
   moisture range, watering enabled, valve, pump, pot size, plant type,
   nullable sensor, and soft-delete time (WEB-030–039).

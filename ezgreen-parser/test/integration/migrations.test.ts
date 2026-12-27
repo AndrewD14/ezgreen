@@ -88,7 +88,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }]);
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP2MCU', 1000000)")).rejects.toThrow();
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-2', 'plant', '/dev/ttyP1MCU', 1000000)")).rejects.toThrow();
@@ -100,9 +100,20 @@ describe.skipIf(!enabled)("database migrations", () =>
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
       await expect(client.query("UPDATE boards SET deleted_at = NULL WHERE deleted_at IS NOT NULL")).rejects.toThrow();
       const currentBoard = await client.query("SELECT id FROM boards WHERE deleted_at IS NULL");
+      await client.query("UPDATE boards SET plant_read_interval_seconds = 60 WHERE id = $1", [currentBoard.rows[0].id]);
+      await expect(client.query("UPDATE boards SET plant_read_interval_seconds = -1 WHERE id = $1", [currentBoard.rows[0].id])).rejects.toThrow();
+      await client.query("INSERT INTO board_relay_expanders (board_id, serial_bus, expander_board, relay_count) VALUES ($1, 1, 2, 4)", [currentBoard.rows[0].id]);
+      await expect(client.query("INSERT INTO board_relay_expanders (board_id, serial_bus, expander_board, relay_count) VALUES ($1, 1, 2, 4)", [currentBoard.rows[0].id])).rejects.toThrow();
+      await client.query(`INSERT INTO devices
+        (name, device_type, serial_bus, expander_board, relay, heater_stage_count, stage2_serial_bus, stage2_expander_board, stage2_relay)
+        VALUES ('heater-config', 'heater', 1, 2, 3, 2, 1, 2, 4)`);
+      await expect(client.query("UPDATE devices SET stage2_relay = NULL WHERE name = 'heater-config'")).rejects.toThrow();
+      await expect(client.query("UPDATE devices SET heater_stage_count = NULL WHERE name = 'heater-config'")).rejects.toThrow();
+      await expect(client.query("INSERT INTO devices (name, device_type, serial_bus, expander_board, relay, heater_stage_count) VALUES ('bad-fan', 'fan', 1, 2, 3, 1)")).rejects.toThrow();
+      await client.query("UPDATE devices SET heater_stage_count = 1, stage2_serial_bus = NULL, stage2_expander_board = NULL, stage2_relay = NULL WHERE name = 'heater-config'");
       await client.query("INSERT INTO devices (name, device_type, board_id, serial_bus, expander_board, port) VALUES ('moisture', 'moisture_sensor', $1, 0, 0, 1)", [currentBoard.rows[0].id]);
       await client.query("INSERT INTO devices (name, device_type) VALUES ('spare', 'water_level_sensor')");
-      const devices = await client.query("SELECT name, board_id FROM devices ORDER BY name");
+      const devices = await client.query("SELECT name, board_id FROM devices WHERE name IN ('moisture', 'spare') ORDER BY name");
       expect(devices.rows).toEqual([{ name: "moisture", board_id: currentBoard.rows[0].id }, { name: "spare", board_id: null }]);
       await expect(client.query("INSERT INTO devices (name, device_type) VALUES ('bad', 'unknown')")).rejects.toThrow();
       await expect(client.query("INSERT INTO devices (name, device_type, board_id) VALUES ('bad', 'fan', -1)")).rejects.toThrow();
@@ -137,6 +148,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const assignmentHistory = await client.query("SELECT COUNT(*)::int AS count FROM plant_water_pumps WHERE plant_id = $1", [replacement.rows[0].id]);
       expect(assignmentHistory.rows[0].count).toBe(2);
       const windowBoard = await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('window', 'window', '/dev/ttyWinMCU', 1000000) RETURNING id");
+      await expect(client.query("UPDATE boards SET plant_read_interval_seconds = 60 WHERE id = $1", [windowBoard.rows[0].id])).rejects.toThrow();
       await client.query("INSERT INTO window_boards (board_id, zone_id, return_to_automatic) VALUES ($1, $2, true)", [windowBoard.rows[0].id, zone.rows[0].id]);
       await client.query("INSERT INTO window_settings (board_id, position, automatic_open, automatic_close, open_temperature, close_temperature) VALUES ($1, 'front', true, true, 80, 70)", [windowBoard.rows[0].id]);
       await expect(client.query("UPDATE window_settings SET open_temperature = 65 WHERE board_id = $1 AND position = 'front'", [windowBoard.rows[0].id])).rejects.toThrow();

@@ -157,6 +157,8 @@ first, then one section per device type. Collapsed state is kept only while
 the page is open. Entries link to `Config` by board or device ID; Add device
 opens `Config` with no ID. The add form asks for the type first and then shows
 only the inputs that type needs.
+The heater form includes stage count and, for two-stage heaters, the second
+stage's bus, expander board, and relay.
 
 | Action | Stored | Board command |
 | --- | --- | --- |

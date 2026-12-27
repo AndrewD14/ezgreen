@@ -157,6 +157,10 @@ The new `devices` registry begins empty rather than importing the legacy sensor
 tables. It records hardware type, optional board, address, calibration, enabled
 state, soft-deletion time, and plant or zone assignment. Assignments reference
 stable plant or zone IDs so they remain identifiable when a device has no board.
+Board-wide plant-reading intervals and relay-expander counts are stored on
+`boards` and in `board_relay_expanders`. Heater records can represent one or
+two stages, including the second stage's serial bus, expander board, and relay;
+unconfigured heaters remain nullable until their wiring is provided.
 The `zones` table stores set points, intervals, and automatic-control flags.
 `zone_schedules` stores independent temperature, humidity, and lighting modes
 and retains manual times while a schedule uses automatic sun times.
