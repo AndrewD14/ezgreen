@@ -125,17 +125,17 @@ sunrise-sunset.org requires a visible attribution link wherever the data is show
 
 ## Seeding fake data
 
+Set `NODE_ENV=development` and `PGDB` to a separate database whose name ends
+in `_dev` or `_e2e`, then apply migrations and run:
+
 ```
-npm run db:seed                 # last 14 days
-npm run db:seed -- --days 30
-npm run db:seed -- --clear      # remove seeded rows
+npm run db:seed                 # 30 days
+npm run db:seed -- --days 14    # 1–366 days
 ```
 
-Fills `temperature`, `humidity`, `luminosity` (one averaged value per zone, zones 1–2, every 10 min),
-`plant_moisture` (volts, hourly, ~2-day drain/water cycles), a few `connection_events`, the sensor hardware rows
-(`environment_sensors`, `plant_sensors`, `water_level_sensors`) with a few unassigned spares, six `plants`
-on two boards — one deliberately without a sensor (and therefore without readings), one whose sensor fails
-three hours before the end of the window — and the matching `device_errors` (an open P007, a cleared P006).
-Temperature follows a diurnal curve, humidity the inverse, light is zero outside sunrise/sunset (taken from
-`sun_times` when a row exists, else 6:30–18:30). Devices are named `seed:envMCU`, `seed:p1MCU`, `seed:p2MCU`
-so the rows are easy to tell apart and remove; each run clears the previous seed first. Noise is deterministic.
+The transactional seed inserts a plant, zone, devices, schedules, windows,
+alarm, developer and regular user records, and hourly temperature, humidity,
+light, and plant-moisture readings. User records are not login credentials.
+The three simulator boards are disabled by default. The script refuses to
+replace existing seed boards and never deletes existing data; `--clear` is
+not supported. Use a separate disposable database when a fresh seed is needed.

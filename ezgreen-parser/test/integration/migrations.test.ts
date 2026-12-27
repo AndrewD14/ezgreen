@@ -17,7 +17,7 @@ const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
 describe.skipIf(!enabled)("database migrations", () =>
 {
   const suffix = randomUUID().replaceAll("-", "");
-  const databases = [`fresh_${suffix}_e2e`, `legacy_${suffix}_e2e`, `invalid_${suffix}_e2e`];
+  const databases = [`fresh_${suffix}_e2e`, `legacy_${suffix}_e2e`, `invalid_${suffix}_e2e`, `seed_${suffix}_e2e`];
   const created: string[] = [];
   let settings: ReturnType<typeof databaseSettings>;
   let admin: pg.Client;
@@ -169,6 +169,62 @@ describe.skipIf(!enabled)("database migrations", () =>
       await expect(client.query("INSERT INTO alerts (kind, message, alarm_id) VALUES ('alarm', 'duplicate', $1)", [alarm.rows[0].id])).rejects.toThrow();
       await client.query("UPDATE alerts SET closed_at = now(), closing_reason = 'returned' WHERE alarm_id = $1", [alarm.rows[0].id]);
       await client.query("INSERT INTO alerts (kind, message, alarm_id) VALUES ('alarm', 'new excursion', $1)", [alarm.rows[0].id]);
+    }
+    finally
+    {
+      await client.end();
+    }
+  }, 30000);
+
+  it("seeds current development fixtures safely and refuses repeat runs", async () =>
+  {
+    const env = { ...process.env, PGDB: databases[3], NODE_ENV: "development" };
+    runScript("scripts/migrate.mjs", env);
+    const client = await connect(databases[3]);
+    try
+    {
+      await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('existing', 'plant', 'sim://127.0.0.1:18602', 1000000)");
+      const failed = spawnSync(process.execPath, ["scripts/seed-dev-data.mjs"], { env, encoding: "utf8" });
+      expect(failed.status).not.toBe(0);
+      expect((await client.query("SELECT COUNT(*)::int AS count FROM boards WHERE name LIKE 'seed:%'")).rows[0].count).toBe(0);
+      await client.query("DELETE FROM boards WHERE name = 'existing'");
+      await client.query("ALTER TABLE temperature ADD CONSTRAINT reject_seed CHECK (device <> 'seed:environment')");
+      const lateFailure = spawnSync(process.execPath, ["scripts/seed-dev-data.mjs"], { env, encoding: "utf8" });
+      expect(lateFailure.status).not.toBe(0);
+      expect((await client.query("SELECT COUNT(*)::int AS count FROM boards WHERE name LIKE 'seed:%'")).rows[0].count).toBe(0);
+      expect((await client.query("SELECT COUNT(*)::int AS count FROM app_users")).rows[0].count).toBe(0);
+      await client.query("ALTER TABLE temperature DROP CONSTRAINT reject_seed");
+
+      runScript("scripts/seed-dev-data.mjs", env);
+      const fixture = await client.query(`
+        SELECT (SELECT count(*)::int FROM boards WHERE name LIKE 'seed:%' AND NOT enabled) AS boards,
+               (SELECT count(*)::int FROM devices WHERE name LIKE 'Seed %') AS devices,
+               (SELECT count(*)::int FROM plants WHERE name = 'Seed basil') AS plants,
+               (SELECT count(*)::int FROM zones WHERE name = 'Seed greenhouse') AS zones,
+               (SELECT count(*)::int FROM zone_schedules) AS schedules,
+               (SELECT count(*)::int FROM window_settings) AS windows,
+               (SELECT count(*)::int FROM alarms) AS alarms,
+               (SELECT count(*)::int FROM user_roles) AS users,
+               (SELECT count(*)::int FROM temperature WHERE device = 'seed:environment') AS readings,
+               (SELECT count(*)::int FROM humidity WHERE device = 'seed:environment') AS humidity,
+               (SELECT count(*)::int FROM luminosity WHERE device = 'seed:environment') AS luminosity,
+               (SELECT count(*)::int FROM plant_moisture WHERE device = 'seed:plant') AS moisture
+      `);
+      expect(fixture.rows[0]).toEqual({ boards: 3, devices: 4, plants: 1, zones: 1, schedules: 3, windows: 3, alarms: 1, users: 2, readings: 720, humidity: 720, luminosity: 720, moisture: 720 });
+      const repeat = spawnSync(process.execPath, ["scripts/seed-dev-data.mjs"], { env, encoding: "utf8" });
+      expect(repeat.status).not.toBe(0);
+      expect(repeat.stderr).toContain("already exist");
+      expect((await client.query("SELECT COUNT(*)::int AS count FROM temperature WHERE device = 'seed:environment'")).rows[0].count).toBe(720);
+      const clear = spawnSync(process.execPath, ["scripts/seed-dev-data.mjs", "--clear"], { env, encoding: "utf8" });
+      expect(clear.status).not.toBe(0);
+      expect((await client.query("SELECT COUNT(*)::int AS count FROM boards WHERE name LIKE 'seed:%'")).rows[0].count).toBe(3);
+
+      for(const rejectedEnv of [{ ...env, NODE_ENV: "production" }, { ...env, PGDB: "ezgreen" }])
+      {
+        const rejected = spawnSync(process.execPath, ["scripts/seed-dev-data.mjs"], { env: rejectedEnv, encoding: "utf8" });
+        expect(rejected.status).not.toBe(0);
+        expect(rejected.stderr).toContain("requires NODE_ENV=development");
+      }
     }
     finally
     {

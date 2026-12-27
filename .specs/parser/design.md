@@ -148,6 +148,10 @@ legacy tables or data.
 The E2E reset verifies an explicitly separate `_e2e` database, then recreates
 its public schema, applies migrations, and seeds fixed simulator fixtures in
 one transaction. It never resets the database named by `PGDB`.
+The development seed is separate: it inserts current-schema demonstration
+fixtures and hourly history in one transaction, requires `NODE_ENV=development`
+and an `_dev` or `_e2e` database name, refuses existing seed board names, and
+never deletes existing data. Its simulator boards start disabled.
 The `boards` registry stores a stable row ID, name, board type, configured
 port path, baud rate, enabled and maintenance-disabled flags, timestamps, and
 soft-deletion time. Names and port paths are unique among non-deleted boards;

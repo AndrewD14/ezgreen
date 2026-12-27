@@ -106,9 +106,13 @@ then the [website tasks](../website/tasks.md) and
 - [x] **PT-018 Indexes and soft delete.** Every deletable table has a
   soft-delete column, nothing is hard deleted by application code, and the
   indexes needed by dashboard, history, and alert queries exist.
-- [ ] **PT-019 Development seed.** Update `scripts/seed-dev-data.mjs` for
+- [x] **PT-019 Development seed.** Update `scripts/seed-dev-data.mjs` for
   the new schema: boards, devices, plants, zones, schedules, windows,
   alarms, a developer user, a regular user, and 30 days of readings.
+  The seed is transactional, runs only in development against a database
+  ending in `_dev` or `_e2e`, and refuses to replace existing seed boards.
+  Simulator boards are disabled by default; seeded users are records, not
+  login credentials.
 - [x] **PT-020 E2E database.** Add `db:e2e:create` (creates `ezgreen_e2e`
   on the existing PostgreSQL server if missing) and `db:e2e:reset` (drops
   and recreates the schema, runs all migrations, and loads a fixed E2E seed
