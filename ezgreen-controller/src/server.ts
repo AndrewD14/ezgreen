@@ -389,6 +389,9 @@ export async function createServer(
         RETURNING id, name, updated_at AS "updatedAt"
       `, [request.params.id, body.name.trim()]);
       if(!rows[0]) return reply.code(404).send({ error: { code: "not_found", message: "Active plant not found" } });
+      void topicHub.publish(["plant", `plant/${rows[0].id}`], rows[0].id).catch((error: unknown) => {
+        request.log.error({ err: error }, "Failed to publish plant rename refresh");
+      });
       return rows[0];
     }
     catch(error)
@@ -601,6 +604,9 @@ export async function createServer(
         RETURNING id, acknowledged_at AS "acknowledgedAt", acknowledged_by AS "acknowledgedBy", closed_at AS "closedAt"
       `, [request.params.id, userId]);
       if(!rows[0]) return reply.code(404).send({ error: { code: "not_found", message: "Alert not found" } });
+      void topicHub.publish(["alert"], rows[0].id).catch((error: unknown) => {
+        request.log.error({ err: error }, "Failed to publish alert acknowledgement refresh");
+      });
       return rows[0];
     }
     catch(error)

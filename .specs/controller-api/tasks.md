@@ -88,9 +88,10 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   the website server over a WebSocket (API-025, API-026). Record final
   topic names in [design.md](design.md).
   Progress: the internal WebSocket supports authorized core topics, subscribe,
-  unsubscribe, permission rechecks, and refresh delivery. No parser event or
-  application mutation is connected to it yet; event mapping, website
-  forwarding, remaining topics, and reconnect refresh remain.
+  unsubscribe, permission rechecks, and refresh delivery. Plant renames and
+  alert acknowledgements signal their topics after saving. Parser event
+  mapping, other mutations, website forwarding, remaining topics, and reconnect
+  refresh remain.
 - [ ] **CT-024 Board initialization status.** Expose each board's
   initialization and connection state from the parser (API-017).
 - [ ] **CT-025 Database outage recovery.** Send one emergency outage notice
@@ -174,7 +175,7 @@ reports partial failures (API-015, API-019).
   sensor released), and restore with the hardware conflict rules
   (WEB-032, WEB-034, WEB-037–039, API-029).
   Progress: ADMIN and USER can rename active plants in PostgreSQL without a
-  board command. Live refresh and other actions remain.
+  board command and signal plant list and detail topics. Other actions remain.
 - [B] **CT-041 Plant pictures.** Upload and serve plant pictures. Blocked on
   the "Plant images" decision (storage, file types, size, smaller copy for
   cards).
@@ -196,7 +197,7 @@ reports partial failures (API-015, API-019).
 - [ ] **CT-047 Alerts.** Acknowledge alerts and clear board errors, sending
   the board's clear-error command (WEB-061).
   Progress: either role can acknowledge an alert idempotently without closing
-  it. Live acknowledgement signals and board-error clearing remain.
+  it and signals the internal alert topic. Board-error clearing remains.
 - [ ] **CT-048 Boards and devices.** Developers only: add, edit, enable,
   disable, and remove boards and devices; board disable and enable through
   the parser's maintenance operation; board removal flags its devices as

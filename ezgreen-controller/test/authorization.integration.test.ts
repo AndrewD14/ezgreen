@@ -350,6 +350,56 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
+  it("publishes refreshes only after successful plant renames and alert acknowledgements", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('refresh-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const plant = (await pool.query(`INSERT INTO plants (name, device, plant)
+        VALUES ('refresh plant', 'refresh-board', 1) RETURNING id`)).rows[0].id;
+      const alert = (await pool.query("INSERT INTO alerts (kind, message) VALUES ('board', 'refresh alert') RETURNING id")).rows[0].id;
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`, { headers });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["plant", `plant/${plant}`, "plant/9223372036854775807", "alert"] }));
+      await subscribed;
+      const messages: object[] = [];
+      socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      const publish = vi.spyOn(app.topicHub, "publish");
+      const rename = (id: string, name: string) => app.inject({
+        method: "PUT", url: `/internal/plants/${id}/name`, headers, payload: { name },
+      });
+      const acknowledge = (id: string) => app.inject({
+        method: "POST", url: `/internal/alerts/${id}/acknowledge`, headers,
+      });
+      expect((await rename(plant, "")).statusCode).toBe(400);
+      expect((await rename("9223372036854775807", "missing")).statusCode).toBe(404);
+      expect((await acknowledge("9223372036854775807")).statusCode).toBe(404);
+      expect(publish).not.toHaveBeenCalled();
+      expect((await rename(plant, "renamed")).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect(messages).toEqual([
+        { type: "refresh", topic: "plant", resourceId: plant },
+        { type: "refresh", topic: `plant/${plant}`, resourceId: plant },
+      ]);
+      expect((await pool.query("SELECT name FROM plants WHERE id = $1", [plant])).rows[0].name).toBe("renamed");
+      expect((await acknowledge(alert)).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toHaveLength(3));
+      expect(messages[2]).toEqual({ type: "refresh", topic: "alert", resourceId: alert });
+      expect((await pool.query("SELECT acknowledged_by FROM alerts WHERE id = $1", [alert])).rows[0].acknowledged_by).toBe(user);
+    }
+    finally { await app.close(); }
+  }, 30000);
+
   it("rechecks PostgreSQL roles before sending a subscribed refresh", async () =>
   {
     const pool = createPool({ ...settings, database });

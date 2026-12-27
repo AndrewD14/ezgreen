@@ -183,9 +183,11 @@ authorization succeeds again. Authorization failures prevent new
 subscriptions and refresh delivery. Reconnecting clients must re-fetch; no
 missed refresh replay is provided.
 
-This WebSocket is only an internal server-to-server channel. The website and
-mobile forwarding, parser-event and mutation producers, and topic mapping are
-not yet wired, so ordinary changes do not currently produce refreshes.
+This WebSocket is only an internal server-to-server channel. Successful plant
+renames signal `plant` and `plant/{id}`; successful alert acknowledgements
+signal `alert`. Refresh delivery is best-effort and does not change the result
+of a committed database operation. The website and mobile forwarding,
+parser-event processing, and other mutation producers are not yet wired.
 
 The remaining event-to-topic mapping, WebSocket ownership details, and
 coalescing are still open.
@@ -209,7 +211,8 @@ list reflects current database state rather than a fixed browsing snapshot;
 plant detail, restore, and live refresh remain to be implemented.
 `PUT /internal/plants/{id}/name` allows either role to rename an active
 plant, trims its nonempty name, and saves it without a board command.
-Deleted and missing plants return 404. Live refresh is not yet implemented.
+Deleted and missing plants return 404. A successful rename produces internal
+plant-list and plant-detail refresh signals.
 
 ## ADMIN diagnostics
 
@@ -310,8 +313,8 @@ filters remain open.
 acknowledgement without closing the alert or sending a board command. Either
 role may acknowledge an open or closed alert. Repeating the operation retains
 the first acknowledgement's time and user. The response includes the alert
-ID, acknowledgement time and user, and closing time; clients currently need
-to re-fetch because live alert signals are not implemented.
+ID, acknowledgement time and user, and closing time. A successful
+acknowledgement produces an internal alert refresh signal.
 
 Persist alerts independently from notification delivery. Connected clients
 receive authorized alert refresh signals. The database-outage notice described
