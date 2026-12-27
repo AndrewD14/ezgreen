@@ -96,9 +96,9 @@ Use Google sign-in for approved accounts. An existing valid session remains
 usable during an internet outage; otherwise support the account's separately
 pre-enrolled application emergency passkey from the trusted local network.
 Keep the authenticated session in platform-appropriate secure storage; exact
-session technology remains to be designed. The website uses Auth.js, but
-native Android sign-in, emergency passkeys, and the secure session handoff are
-separate integration work and are not assumed to be provided by Auth.js.
+session technology remains to be designed. Better Auth documents Expo and
+passkey integration, but native Android sign-in, emergency passkeys, and the
+secure session handoff still need implementation and device verification.
 Verify emergency sign-in with internet disconnected. Attach identity
 only through the server-recognized session, never a client-supplied user ID or
 role.

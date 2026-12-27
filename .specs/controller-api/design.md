@@ -52,7 +52,7 @@ not implemented yet. Startup requires a random website shared secret of
 The website server sends that secret in `x-ezgreen-secret` and the signed-in
 user's positive PostgreSQL ID in `x-ezgreen-user-id`. It must discard any
 client-supplied versions of these headers and set them from its own session.
-The website's Auth.js Google sign-in must map an approved Google identity to
+The planned Better Auth Google sign-in must map an approved Google identity to
 that internal ID through the Controller/API, not by connecting to PostgreSQL.
 This identity-mapping operation and initial ADMIN bootstrap are not yet
 implemented.
