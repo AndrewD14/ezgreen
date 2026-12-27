@@ -91,9 +91,9 @@ notification.
 Device-information fields are stored in documented order with numeric values
 decoded, including scaled fields. The `dl` reply requires a board type to
 distinguish plant water-level information from environmental light-sensor
-information. Most `dZ` fields are documented, but the four heating values
-are written with slashes rather than semicolon separators; until the wire
-format is confirmed, the reply is retained as raw fields.
+information. The current command reference has conversion errors and is being
+corrected; its `dZ` heating values are ambiguous. Until the corrected wire
+format is available, the reply is retained as raw fields.
 The shared `ezgreen-parser/protocol` export provides the command formatter
 and reply parser without starting the parser or opening a serial port.
 Command names include the board type, and formatting validates field types,

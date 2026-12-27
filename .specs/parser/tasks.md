@@ -146,8 +146,8 @@ then the [website tasks](../website/tasks.md) and
   description from the command reference (PAR-014). Keep the existing
   error-code changes listed in the requirements.
 - [B] **PT-032 Zone configuration reply.** Parse `dZ`. Blocked on
-  confirming whether the four slash-separated heating values in the command
-  reference are separate semicolon-delimited fields (Controller/API open
+  the corrected command reference. Its conversion introduced formatting
+  errors, including ambiguity around the heating fields (Controller/API open
   decision "Protocol verification").
 - [x] **PT-033 Line framing and unparsed lines.** Assemble lines from
   serial chunks and store unparsed lines with raw text, reason, board, port
@@ -214,7 +214,8 @@ then the [website tasks](../website/tasks.md) and
 - [B] **PT-054 Window board initialization.** How a window board signals
   that configuration is complete. Blocked on the window-board `dn`/`cfgok`
   decision. Firmware work for a configuration-complete response is underway;
-  its command and response are not yet specified.
+  its command and response are not yet specified. The command reference is
+  also being corrected after conversion errors.
 - [ ] **PT-055 Daily 02:00 update.** Send `ts` to every connected board
   near 02:00, plus `Tt`, `Ht`, and `sL` with today's sun times for each zone
   schedule set to automatic. Manual schedules are never overwritten. If
