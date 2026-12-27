@@ -210,6 +210,9 @@ reports partial failures (API-015, API-019).
 
 - [ ] **CT-070 Linux service.** systemd unit and start-up order (PostgreSQL,
   parser, Controller/API, website).
+  Progress: a controller unit template orders it after PostgreSQL and the
+  parser when those services are started. Website ordering and Linux
+  verification remain; do not enable for greenhouse hardware yet.
 - [ ] **CT-071 Network check.** A script that confirms the Controller/API,
   parser API, and PostgreSQL are not reachable from another device on the
   network (API-002, API-004).

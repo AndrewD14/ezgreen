@@ -102,6 +102,17 @@ notification master switch. These routes require trusted identity headers.
 Live refresh, category preferences, notification delivery, and board-error
 clearing are not implemented. This service is not ready for production use.
 
+An unverified Linux systemd template is provided in
+`deploy/ezgreen-controller.service`. Adjust its Node.js executable, user,
+paths, and PostgreSQL service name for the target server. Build the controller
+and supply `/etc/ezgreen/controller.env` with restricted permissions and the
+same settings as `.env.example`; do not commit credentials. The template's
+`After=` only orders services that are started; it does not start them or
+guarantee readiness. The future website unit should start after the
+controller. Do not enable these services for greenhouse hardware until parser
+registry synchronization and safe board initialization are complete and the
+deployment has been verified on Linux.
+
 Database integration tests are opt-in: set `RUN_DATABASE_INTEGRATION=1` and
 run `npm test`. They use the parser's local `.env` settings, create a uniquely
 named `_e2e` database, and drop only that database afterward. The configured

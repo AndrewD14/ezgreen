@@ -1,0 +1,21 @@
+[Unit]
+Description=EZGreen greenhouse controller API
+After=postgresql.service ezgreen-parser.service
+
+[Service]
+Type=simple
+User=ezgreen
+Group=ezgreen
+WorkingDirectory=/opt/ezgreen/ezgreen-controller
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/ezgreen/controller.env
+ExecStart=/usr/bin/node /opt/ezgreen/ezgreen-controller/dist/main.js
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
