@@ -62,4 +62,29 @@ describe("trusted developer identity", () =>
       await app.close();
     }
   });
+
+  it("rejects invalid units and reports preference database failures without exposing details", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const query = vi.spyOn(pool, "query").mockResolvedValue({ rows: [{ developer: true }] });
+    const app = await createServer(pool, secret);
+    try
+    {
+      for(const payload of [{}, { unit: "K" }, { unit: "c" }, { unit: 1 }, []])
+      {
+        const response = await app.inject({ method: "PUT", url: "/internal/me/temperature-unit", headers: trusted, payload });
+        expect(response.statusCode).toBe(400);
+      }
+      expect(query).toHaveBeenCalledTimes(5);
+      query.mockResolvedValueOnce({ rows: [{ developer: true }] })
+        .mockRejectedValueOnce(new Error("private database detail"));
+      const response = await app.inject({ method: "PUT", url: "/internal/me/temperature-unit", headers: trusted, payload: { unit: "C" } });
+      expect(response.statusCode).toBe(503);
+      expect(response.body).not.toContain("private database detail");
+    }
+    finally
+    {
+      await app.close();
+    }
+  });
 });

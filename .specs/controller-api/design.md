@@ -142,9 +142,16 @@ unless separately approved.
 
 All temperatures in PostgreSQL, Controller/API requests and responses, and
 board commands are °F, because the boards only report °F. The user's chosen
-display unit is stored with their account and returned with their session
-data; the website and app use it to convert for display and to convert
-entered values back to °F. The Controller/API never converts.
+display unit is stored with their account; the website and app use it to
+convert for display and to convert entered values back to °F. The
+Controller/API never converts.
+
+The trusted website server uses `GET /internal/me/temperature-unit` to read
+the current account's preference and `PUT` on the same path with
+`{"unit":"F"}` or `{"unit":"C"}` to change it. Both use the trusted
+identity headers and currently require the developer role. A supplied body
+user ID is ignored; the authenticated identity determines the account.
+Regular-user access remains subject to the permission matrix decision.
 
 ## Alarms (API-031)
 

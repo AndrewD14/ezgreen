@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
+import { databaseFailure } from "./errors.ts";
 
 function singleHeader(request: FastifyRequest, name: string): string | null
 {
@@ -56,10 +57,7 @@ export async function authorizeDeveloper(
   }
   catch(error)
   {
-    const code = error instanceof Error && "code" in error && typeof error.code === "string" &&
-      /^[A-Z0-9_]{1,32}$/.test(error.code) ? error.code : "UNKNOWN";
-    request.log.error({ code }, "Permission lookup failed");
-    await reply.code(503).send({ error: { code: "database_unavailable", message: "Unable to verify permission" } });
+    await databaseFailure(request, reply, error);
     return null;
   }
   if(!developer)

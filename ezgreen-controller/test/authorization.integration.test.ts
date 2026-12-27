@@ -79,8 +79,24 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
 
       expect((await request(id("developer"))).json()).toEqual({ userId: id("developer") });
       expect((await request(id("regular"))).statusCode).toBe(403);
+      const preference = (userId: string, method: "GET" | "PUT", payload?: object) => app.inject({
+        method, url: "/internal/me/temperature-unit",
+        headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": userId }, payload,
+      });
+      expect((await preference(id("developer"), "GET")).json()).toEqual({ unit: "F" });
+      const update = await preference(id("developer"), "PUT", { unit: "C", userId: id("regular") });
+      expect(update.statusCode).toBe(200);
+      expect(update.json()).toEqual({ unit: "C" });
+      expect((await preference(id("developer"), "GET")).json()).toEqual({ unit: "C" });
+      expect((await preference(id("regular"), "PUT", { unit: "C" })).statusCode).toBe(403);
+      const stored = await pool.query("SELECT display_name, temperature_unit FROM app_users ORDER BY display_name");
+      expect(stored.rows).toEqual([
+        { display_name: "developer", temperature_unit: "C" },
+        { display_name: "regular", temperature_unit: "F" },
+      ]);
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [id("developer")]);
       expect((await request(id("developer"))).statusCode).toBe(403);
+      expect((await preference(id("developer"), "PUT", { unit: "F" })).statusCode).toBe(403);
       await pool.query("UPDATE app_users SET enabled = true WHERE id = $1", [id("developer")]);
       await pool.query("UPDATE user_roles SET deleted_at = now() WHERE user_id = $1", [id("developer")]);
       expect((await request(id("developer"))).statusCode).toBe(403);

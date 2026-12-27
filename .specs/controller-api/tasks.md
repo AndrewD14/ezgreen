@@ -109,6 +109,8 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
 - [ ] **CT-038 Temperature unit setting.** Store, read, and change each
   user's own °F or °C display choice; every temperature in requests and
   responses stays in °F (API-034).
+  Progress: authenticated developers can read and change their own preference.
+  Regular-user access remains blocked on the permission matrix (CT-013).
 - [B] **CT-039 Several zones on the dashboard.** How the dashboard read
   combines zones: greenhouse-wide averages, per zone, or both. Blocked on
   the "Multiple zones" decision.

@@ -25,10 +25,19 @@ npm start
 readiness check. The trusted website server can call `GET /internal/me` with
 `x-ezgreen-secret` and the authenticated `x-ezgreen-user-id`. The website
 must discard those headers from incoming client requests and set them itself.
-The controller reloads the user's developer role for every request and denies
-all other roles until their permissions are decided. No other application,
-notification, or WebSocket routes are exposed yet; this service is not ready
-for production use.
+the controller reloads the user's developer role for every request and denies
+all other roles until their permissions are decided.
+
+`GET /internal/me/temperature-unit` returns the authenticated user's display
+preference as `{ "unit": "F" }` or `{ "unit": "C" }`.
+`PUT /internal/me/temperature-unit` changes that user's preference using the
+same JSON shape and trusted headers. User IDs in the body are ignored. This
+setting does not convert or change readings: temperatures remain Fahrenheit
+in the boards, database, and Controller/API. The website and mobile app
+perform display and input conversion.
+
+No other application, notification, or WebSocket routes are exposed yet;
+this service is not ready for production use.
 
 Database integration tests are opt-in: set `RUN_DATABASE_INTEGRATION=1` and
 run `npm test`. They use the parser's local `.env` settings, create a uniquely
