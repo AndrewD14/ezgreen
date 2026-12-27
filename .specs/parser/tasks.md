@@ -67,7 +67,7 @@ then the [website tasks](../website/tasks.md) and
   Done when: `npm run db:migrate` preserves existing rows, upgrades older
   schema elements when necessary, and creates the full schema on an empty
   database. Existing installations also gain migration metadata.
-- [ ] **PT-011 Boards.** Board registry table: name, type (plant,
+- [x] **PT-011 Boards.** Board registry table: name, type (plant,
   environmental, window), udev symlink, baud rate, enabled and
   maintenance state, and soft-delete time (PAR-010, PAR-021, API-029).
 - [ ] **PT-012 Devices.** Device table covering every device type in

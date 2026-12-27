@@ -107,6 +107,11 @@ Ordered SQL migrations run in a single transaction under an advisory lock, with
 applied versions recorded in `schema_migrations`. The initial migration creates
 the current schema and upgrades older error-table columns without dropping
 legacy tables or data.
+The `boards` registry stores a stable row ID, name, board type, configured
+port path, baud rate, enabled and maintenance-disabled flags, timestamps, and
+soft-deletion time. Names and port paths are unique among non-deleted boards;
+restoring a board with a conflicting active name or path must fail. Production
+port paths must be udev symlinks; simulator paths require the simulator switch.
 The parser continues serial work for other boards through one board's failures.
 When PostgreSQL is unavailable, the parser exposes the database-link failure,
 does not claim writes succeeded, and sends an alert to the Controller/API when

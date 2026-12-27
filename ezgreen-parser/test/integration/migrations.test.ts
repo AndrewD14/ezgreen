@@ -77,10 +77,20 @@ describe.skipIf(!enabled)("database migrations", () =>
     try
     {
       const tables = await client.query("SELECT to_regclass('public.plants') AS plants, to_regclass('public.device_errors') AS errors");
-      const applied = await client.query("SELECT version FROM schema_migrations");
+      const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }]);
+      await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
+      await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP2MCU', 1000000)")).rejects.toThrow();
+      await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-2', 'plant', '/dev/ttyP1MCU', 1000000)")).rejects.toThrow();
+      await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('invalid', 'other', '/dev/test', 1000000)")).rejects.toThrow();
+      await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('invalid', 'plant', '/dev/test', 0)")).rejects.toThrow();
+      const board = await client.query("SELECT enabled, maintenance_disabled FROM boards WHERE name = 'plant-1'");
+      expect(board.rows).toEqual([{ enabled: true, maintenance_disabled: false }]);
+      await client.query("UPDATE boards SET deleted_at = now() WHERE name = 'plant-1'");
+      await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
+      await expect(client.query("UPDATE boards SET deleted_at = NULL WHERE deleted_at IS NOT NULL")).rejects.toThrow();
     }
     finally
     {
