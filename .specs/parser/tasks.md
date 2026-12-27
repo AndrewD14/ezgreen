@@ -204,8 +204,10 @@ then the [website tasks](../website/tasks.md) and
   API-033).
   Progress: plant-board settings and active assignments can be loaded as a
   consistent, validated command plan; missing moisture sensors and unavailable
-  watering hardware are omitted and reported. This plan is not sent to boards
-  yet. Environmental configuration and the handshake remain.
+  watering hardware are omitted and reported. A separate environmental
+  hardware planner covers zones, expanders, sensors, fans, lights, humidifiers,
+  and two-stage heaters. These plans are not sent to boards yet. Environmental
+  settings, full snapshot integration, and the handshake remain.
   One-stage heaters additionally need firmware confirmation of the unused
   stage-2 `aT` fields before their initialization commands can be generated.
 - [B] **PT-054 Window board initialization.** How a window board signals

@@ -76,7 +76,7 @@ export class SimulatedBoard
   private reader: Interface | null = null;
   private timer: NodeJS.Timeout | null = null;
   private readonly plants = new Map<number, SimulatedPlant>();
-  private readonly plantExpanders = new Map<string, { serialBus: number; board: number; count: number }>();
+  private readonly relayExpanders = new Map<string, { serialBus: number; board: number; count: number }>();
   private plantInterval: number | null = null;
   private readonly waterSensors = new Set<number>();
   private readonly pumps = new Map<number, [number, number, number]>();
@@ -162,7 +162,7 @@ export class SimulatedBoard
     if(this.config.type !== "plant") throw new SimulatorStateError("Board is not a plant controller");
     return {
       intervalSeconds: this.plantInterval,
-      expanders: [...this.plantExpanders.values()].map((item) => ({ ...item })),
+      expanders: [...this.relayExpanders.values()].map((item) => ({ ...item })),
       plants: [...this.plants.entries()].map(([number, plant]) => ({
         number, watering: plant.watering, valve: plant.valve ? { ...plant.valve } : null,
       })),
@@ -194,7 +194,7 @@ export class SimulatedBoard
     this.connections++;
     this.configured = false;
     this.plants.clear();
-    this.plantExpanders.clear();
+    this.relayExpanders.clear();
     this.plantInterval = null;
     this.waterSensors.clear();
     this.pumps.clear();
@@ -330,10 +330,11 @@ export class SimulatedBoard
         break;
       }
       case "plant.relayExpanders":
+      case "environment.relayExpanders":
       {
         const serialBus = numberArg(command, 0);
         const board = numberArg(command, 1);
-        this.plantExpanders.set(`${serialBus}:${board}`, { serialBus, board, count: numberArg(command, 2) });
+        this.relayExpanders.set(`${serialBus}:${board}`, { serialBus, board, count: numberArg(command, 2) });
         break;
       }
       case "plant.interval": this.plantInterval = numberArg(command, 0); break;

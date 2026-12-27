@@ -21,6 +21,7 @@ import { NotificationClient, type ParserNotification } from "../../src/notificat
 import { loadSchedulePlan } from "../../src/sun/schedules.js";
 import { loadBoardRegistry } from "../../src/db/boardRegistry.js";
 import { loadPlantConfiguration } from "../../src/db/plantConfiguration.js";
+import { loadEnvironmentHardware } from "../../src/db/environmentHardware.js";
 import { RecoveryJournal } from "../../src/recovery/journal.js";
 import { RecoveryQueue } from "../../src/recovery/queue.js";
 import type { RecoveryEvent } from "../../src/recovery/record.js";
@@ -411,6 +412,83 @@ describe.skipIf(!enabled)("database migrations", () =>
     {
       await pool.end();
     }
+  }, 30000);
+
+  it("plans environmental hardware without sending incomplete or unavailable assignments", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[6] });
+    const pool = new pg.Pool({ ...settings, database: databases[6] });
+    try
+    {
+      const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('environment-plan', 'environment', '/dev/environment-plan', 1000000) RETURNING id`)).rows[0].id;
+      const zone = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('environment-zone', $1, 3) RETURNING id`, [board])).rows[0].id;
+      await pool.query(`INSERT INTO board_relay_expanders (board_id, serial_bus, expander_board, relay_count)
+        VALUES ($1, 1, 2, 8)`, [board]);
+      await pool.query(`INSERT INTO devices
+        (name, device_type, board_id, assigned_zone_id, device_number, serial_bus, expander_board, relay, enabled)
+        VALUES ('plan-fan', 'fan', $1, $2, 1, 1, 2, 3, true),
+          ('plan-humidifier', 'humidifier', $1, $2, 2, 1, 2, 4, true),
+          ('plan-light', 'light', $1, $2, 3, 1, 2, 5, true),
+          ('plan-disabled', 'fan', $1, $2, 9, 1, 2, 6, false),
+          ('plan-missing-board', 'fan', NULL, $2, 10, 1, 2, 7, true)`, [board, zone]);
+      await pool.query(`INSERT INTO devices
+        (name, device_type, board_id, assigned_zone_id, device_number, serial_bus, expander_board, relay,
+         heater_stage_count, stage2_serial_bus, stage2_expander_board, stage2_relay)
+        VALUES ('plan-heater', 'heater', $1, $2, 4, 1, 2, 6, 2, 1, 2, 7),
+          ('plan-one-stage', 'heater', $1, $2, 5, 1, 2, 8, 1, NULL, NULL, NULL)`, [board, zone]);
+      await pool.query(`INSERT INTO devices
+        (name, device_type, board_id, assigned_zone_id, device_number, serial_bus, expander_board, port, sensor_model, i2c_address)
+        VALUES ('plan-dht', 'humidity_temperature_sensor', $1, $2, 1, 1, 2, 1, 'dht22', NULL),
+          ('plan-cht', 'humidity_temperature_sensor', $1, $2, 2, 1, 2, 2, 'cht832x', '0x44'),
+          ('plan-sht', 'humidity_temperature_sensor', $1, $2, 3, 1, 2, 3, 'sht45', '45'),
+          ('plan-lum', 'luminosity_sensor', $1, $2, 1, 1, 2, 4, NULL, '23')`, [board, zone]);
+      const plan = await loadEnvironmentHardware(pool, board);
+      expect(plan.commands).toEqual([
+        "re;1;2;8\n", "az;3\n", "aF;1;3;1;2;3\n", "aH;2;3;1;2;4\n",
+        "aL;3;3;1;2;5\n", "aT;4;2;3;1;2;6;1;2;7\n",
+        "ah;1;d;3;1;2;1\n", "ah;2;c;3;1;2;2;4;4\n",
+        "ah;3;s;3;1;2;3;4;5\n", "al;1;3;1;2;4;2;3\n",
+      ]);
+      expect(plan.notices).toEqual([
+        { device: "plan-missing-board", message: expect.stringContaining("not configured") },
+        { device: "plan-one-stage", message: expect.stringContaining("firmware confirmation") },
+      ]);
+      const simulator = new Simulator([{ name: "environment-plan", type: "environment", port: 0 }], 0);
+      await simulator.start();
+      const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+      const reader = createInterface({ input: socket });
+      const lines: string[] = [];
+      reader.on("line", (line) => lines.push(line));
+      try
+      {
+        await once(socket, "connect");
+        socket.write(plan.commands.join("") + "di;F;1\ndi;T;4\ndi;h;2\ndi;l;1\ndn\n");
+        await vi.waitFor(() => expect(lines).toContain("cfgok"));
+        expect(lines).toContain("dF;1;1;2;3;3");
+        expect(lines).toContain("dT;4;2;3;1;2;6;1;2;7");
+        expect(lines).toContain("dh;2;c;1;2;2;3;4;4");
+        expect(lines).toContain("dl;1;1;2;4;3;2;3");
+        expect(lines.some((line) => /^(?:U101|E\d{3});/.test(line))).toBe(false);
+      }
+      finally
+      {
+        reader.close();
+        socket.destroy();
+        await simulator.stop();
+      }
+      await pool.query("UPDATE devices SET i2c_address = 'invalid' WHERE name = 'plan-cht'");
+      await expect(loadEnvironmentHardware(pool, board)).rejects.toThrow("I2C address");
+      await pool.query("UPDATE devices SET i2c_address = '44' WHERE name = 'plan-cht'");
+      await pool.query(`INSERT INTO devices (name, device_type, board_id, assigned_zone_id, device_number, serial_bus, expander_board, relay)
+        VALUES ('plan-duplicate', 'fan', $1, $2, 1, 1, 2, 9)`, [board, zone]);
+      await expect(loadEnvironmentHardware(pool, board)).rejects.toThrow("Duplicate fan number 1");
+      await pool.query("UPDATE devices SET deleted_at = now() WHERE name = 'plan-duplicate'");
+      await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [board]);
+      await expect(loadEnvironmentHardware(pool, board)).rejects.toThrow("unavailable");
+    }
+    finally { await pool.end(); }
   }, 30000);
 
   it("preserves NUL and other control characters in unparsed lines", async () =>

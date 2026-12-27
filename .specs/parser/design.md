@@ -146,6 +146,16 @@ board skips hardware that was not configured. Invalid required values and
 duplicate water-sensor or pump numbers fail the plan instead of being silently
 ignored. The loader does not send commands or signal initialization success.
 
+The separate environmental hardware planner reads a repeatable-read snapshot
+and plans relay expanders, active zones, and enabled equipment and sensors
+assigned to that board. Missing board or zone assignments and unsupported
+one-stage heaters are reported and omitted; invalid required fields and
+duplicate device numbers for the same type fail the plan. I2C addresses use
+two hexadecimal characters, optionally prefixed by `0x`. This partial planner
+does not include zone settings or schedules and is not connected to serial
+initialization; all initialization data must ultimately share one consistent
+snapshot.
+
 The `dn`/`cfgok` handshake for window boards is not established by the command
 reference and remains an open decision; no distinct completion behavior is
 assumed here.

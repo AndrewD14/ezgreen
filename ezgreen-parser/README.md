@@ -168,6 +168,9 @@ sunrise-sunset.org requires a visible attribution link wherever the data is show
 **Do not enable the service for greenhouse hardware yet.** The collector still
 uses hard-coded board definitions and does not initialize boards or wait for
 `cfgok`; the command API is also incomplete.
+Plant configuration and environmental hardware planners are tested against
+the simulator but are not connected to serial initialization. The
+environmental hardware plan does not yet include settings or schedules.
 
 `deploy/ezgreen-parser.service` is an example systemd unit for a dedicated
 `ezgreen` user and group, an installation at `/opt/ezgreen/ezgreen-parser`,
