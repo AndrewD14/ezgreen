@@ -57,6 +57,11 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
 - [ ] **CT-013 USER permissions.** Implement the approved USER access to
   normal pages and actions, including plants, windows, alarms, and the user's
   own preferences. Deny ADMIN pages and operations (WEB-006, API-010).
+- [ ] **CT-014 Google identity mapping.** Provide a trusted website-server
+  operation to resolve an approved Google identity to its internal user ID,
+  rejecting unapproved or disabled accounts. Design secure initial ADMIN
+  bootstrap and account approval with WT-010; do not grant access based on
+  client-supplied identity or roles.
 
 ## 3. Parser link and live refresh
 

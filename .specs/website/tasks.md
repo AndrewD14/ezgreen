@@ -49,9 +49,11 @@ for end-to-end tests.
 
 ## 2. Sign-in and layout
 
-- [ ] **WT-010 Sign-in.** Google sign-in for approved accounts, sessions,
-  and sign-out (WEB-090, WEB-092). Passkeys are managed by Google. Work out
-  initial ADMIN bootstrap, onboarding, and local-network HTTPS.
+- [ ] **WT-010 Sign-in.** Use Auth.js and its Google provider for approved
+  accounts, sessions, and sign-out (WEB-090, WEB-092). Passkeys are managed
+  by Google. Work out initial ADMIN bootstrap, onboarding, and local-network
+  HTTPS. Configure the Google OAuth client and Auth.js secrets without
+  committing credentials. Account data remains behind the Controller/API.
 - [ ] **WT-011 E2E-only sign-in.** A test-only sign-in that creates a
   session for a seeded user. It only works when the website runs in the
   e2e environment and is absent from production builds.

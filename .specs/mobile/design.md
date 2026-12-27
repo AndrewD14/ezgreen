@@ -95,7 +95,9 @@ sending.
 Use Google sign-in for approved accounts, with passkeys managed through Google
 rather than registered separately in the app. Keep the authenticated session
 in platform-appropriate secure storage; exact session technology remains to be
-designed. Attach identity
+designed. The website uses Auth.js, but native Android sign-in and the secure
+session handoff are separate integration work and are not assumed to be
+provided by Auth.js. Attach identity
 only through the server-recognized session, never a client-supplied user ID or
 role.
 

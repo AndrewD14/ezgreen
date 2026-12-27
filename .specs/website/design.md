@@ -30,12 +30,15 @@ and Controller/API authorization. Omit unauthorized navigation, content, and
 controls from the response; never rely on hidden or disabled UI for security.
 Direct page, route, action, and topic access must still be rejected server-side.
 
-Users sign in with Google; only accounts approved or invited by an ADMIN may
-use the application. Google manages any passkeys; the application does not
-register its own. Initial ADMIN bootstrap, approved-account onboarding,
-session implementation, and local-network HTTPS remain to be designed.
-Google sign-in requires internet access. Signing out invalidates the session
-and closes that browser tab's live connection/subscriptions.
+The website uses Auth.js with its Google provider. Only accounts approved or
+invited by an ADMIN may use the application. Google manages any passkeys; the
+application does not register its own. Auth.js identity and session handling
+must preserve WEB-003: the website uses the Controller/API for account data
+and does not connect to PostgreSQL directly. Initial ADMIN bootstrap,
+approved-account onboarding, identity mapping, session implementation, and
+local-network HTTPS remain to be designed. Google sign-in requires internet
+access. Signing out invalidates the session and closes that browser tab's
+live connection/subscriptions.
 
 ADMIN can access all pages and actions. USER can access normal pages and
 controls, including plants, windows, and alarms, but not ADMIN pages or
