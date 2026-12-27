@@ -70,12 +70,13 @@ then the [website tasks](../website/tasks.md) and
 - [x] **PT-011 Boards.** Board registry table: name, type (plant,
   environmental, window), udev symlink, baud rate, enabled and
   maintenance state, and soft-delete time (PAR-010, PAR-021, API-029).
-- [ ] **PT-012 Devices.** Device table covering every device type in
+- [x] **PT-012 Devices.** Device table covering every device type in
   WEB-081: name, type, board (nullable, meaning "no board"), serial bus,
   IO-expander board, port or relay, sensor model and I2C address,
   calibration values, enabled state, soft-delete time, and the zone or
-  plant it is assigned to. Migrate rows from `plant_sensors`,
-  `environment_sensors`, and `water_level_sensors` (API-033).
+  plant it is assigned to (API-033). Start the new registry empty; leave
+  legacy `plant_sensors`, `environment_sensors`, and `water_level_sensors`
+  rows untouched rather than importing them, as requested for the first release.
 - [ ] **PT-013 Plants.** Plant table changes: picture reference, desired
   moisture range, watering enabled, valve, pump, pot size, plant type,
   nullable sensor, and soft-delete time (WEB-030–039).
@@ -84,6 +85,8 @@ then the [website tasks](../website/tasks.md) and
   light threshold, reading intervals, automatic flags), and the
   temperature, humidity, and light schedules with mode and manual times
   (WEB-043–046, PAR-031).
+  Progress: the zone identity table exists for device assignments; settings
+  and schedules remain outstanding.
 - [ ] **PT-015 Windows.** Window settings (automatic opening and closing
   per window, open and close temperatures, zone), the return-to-automatic
   setting, and window positions (WEB-041, WEB-042, WEB-049).

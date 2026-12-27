@@ -114,6 +114,14 @@ port path, baud rate, enabled and maintenance-disabled flags, timestamps, and
 soft-deletion time. Names and port paths are unique among non-deleted boards;
 restoring a board with a conflicting active name or path must fail. Production
 port paths must be udev symlinks; simulator paths require the simulator switch.
+The new `devices` registry begins empty rather than importing the legacy sensor
+tables. It records hardware type, optional board, address, calibration, enabled
+state, soft-deletion time, and plant or zone assignment. Assignments reference
+stable plant or zone IDs so they remain identifiable when a device has no board.
+An initial `zones` table establishes zone identity; PT-014 will add settings
+and schedules.
+Legacy sensor tables remain untouched until the parser switches to the new
+registry.
 The parser continues serial work for other boards through one board's failures.
 When PostgreSQL is unavailable, the parser exposes the database-link failure,
 does not claim writes succeeded, and sends an alert to the Controller/API when

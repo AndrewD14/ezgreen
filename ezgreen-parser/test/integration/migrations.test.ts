@@ -80,7 +80,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }]);
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP2MCU', 1000000)")).rejects.toThrow();
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-2', 'plant', '/dev/ttyP1MCU', 1000000)")).rejects.toThrow();
@@ -91,6 +91,18 @@ describe.skipIf(!enabled)("database migrations", () =>
       await client.query("UPDATE boards SET deleted_at = now() WHERE name = 'plant-1'");
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
       await expect(client.query("UPDATE boards SET deleted_at = NULL WHERE deleted_at IS NOT NULL")).rejects.toThrow();
+      const currentBoard = await client.query("SELECT id FROM boards WHERE deleted_at IS NULL");
+      await client.query("INSERT INTO devices (name, device_type, board_id, serial_bus, expander_board, port) VALUES ('moisture', 'moisture_sensor', $1, 0, 0, 1)", [currentBoard.rows[0].id]);
+      await client.query("INSERT INTO devices (name, device_type) VALUES ('spare', 'water_level_sensor')");
+      const devices = await client.query("SELECT name, board_id FROM devices ORDER BY name");
+      expect(devices.rows).toEqual([{ name: "moisture", board_id: currentBoard.rows[0].id }, { name: "spare", board_id: null }]);
+      await expect(client.query("INSERT INTO devices (name, device_type) VALUES ('bad', 'unknown')")).rejects.toThrow();
+      await expect(client.query("INSERT INTO devices (name, device_type, board_id) VALUES ('bad', 'fan', -1)")).rejects.toThrow();
+      const zone = await client.query("INSERT INTO zones (name, board_id, zone_number) VALUES ('zone', $1, 1) RETURNING id", [currentBoard.rows[0].id]);
+      await client.query("INSERT INTO devices (name, device_type, board_id, assigned_zone_id) VALUES ('fan', 'fan', $1, $2)", [currentBoard.rows[0].id, zone.rows[0].id]);
+      await client.query("UPDATE devices SET board_id = NULL WHERE name = 'fan'");
+      const orphan = await client.query("SELECT board_id, assigned_zone_id FROM devices WHERE name = 'fan'");
+      expect(orphan.rows).toEqual([{ board_id: null, assigned_zone_id: zone.rows[0].id }]);
     }
     finally
     {
@@ -111,6 +123,14 @@ describe.skipIf(!enabled)("database migrations", () =>
       await client.query("INSERT INTO device_errors (device, scope, code, description) VALUES ('test', 'plant', 'P001', 'preserve')");
       await client.query("CREATE TABLE readings (value INTEGER NOT NULL); INSERT INTO readings VALUES (42)");
       await client.query("CREATE TABLE sensors (value INTEGER NOT NULL); INSERT INTO sensors VALUES (43)");
+      await client.query(`CREATE TABLE plant_sensors (
+        id BIGSERIAL PRIMARY KEY, device TEXT NOT NULL, serial_bus INTEGER NOT NULL,
+        board INTEGER NOT NULL, port INTEGER NOT NULL, calibration_dry REAL,
+        calibration_wet REAL, enabled BOOLEAN NOT NULL DEFAULT true,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (device, serial_bus, board, port)
+      )`);
+      await client.query("INSERT INTO plant_sensors (device, serial_bus, board, port) VALUES ('old-board', 1, 1, 1)");
     }
     finally
     {
@@ -124,10 +144,14 @@ describe.skipIf(!enabled)("database migrations", () =>
       const errors = await upgraded.query("SELECT description, target_type, target, detail FROM device_errors");
       const readings = await upgraded.query("SELECT value FROM readings");
       const sensors = await upgraded.query("SELECT value FROM sensors");
+      const oldSensors = await upgraded.query("SELECT device FROM plant_sensors");
+      const newDevices = await upgraded.query("SELECT id FROM devices");
 
       expect(errors.rows).toEqual([{ description: "preserve", target_type: null, target: null, detail: null }]);
       expect(readings.rows).toEqual([{ value: 42 }]);
       expect(sensors.rows).toEqual([{ value: 43 }]);
+      expect(oldSensors.rows).toEqual([{ device: "old-board" }]);
+      expect(newDevices.rows).toEqual([]);
     }
     finally
     {
