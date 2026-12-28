@@ -129,7 +129,8 @@ its unused I2C fields. Unsupported information types return `U101`.
 
 ### Board initialization
 
-Every successful serial open starts a fresh initialization generation:
+Every successful serial open starts a fresh initialization generation. Wait
+for the board's `ready` request before sending its initialization:
 
 1. Mark the board initializing and send `ts` using server local time.
 2. Read the complete current board configuration from PostgreSQL.

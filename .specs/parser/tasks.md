@@ -196,7 +196,8 @@ then the [website tasks](../website/tasks.md) and
 - [x] **PT-052 Command sequencer.** Per-board queue that writes one command
   at a time in order; different boards run independently; no automatic
   retry unless a command is marked safe to repeat (PAR-009, PAR-020).
-- [ ] **PT-053 Board initialization.** On every connection: send `ts`, read
+- [ ] **PT-053 Board initialization.** On every connection, after the board
+  requests configuration with `ready`: send `ts`, read
   the board's full configuration from PostgreSQL, send it through the
   sequencer (only active plants, and only enabled devices that have a
   board), then for plant and environmental boards send `dn` and wait for
