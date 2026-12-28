@@ -18,7 +18,8 @@
   specified.
 - The board pauses its normal buffer-filling while processing a command. A data
   request receives `ok\n` followed by its data reply; normal readings do not
-  interleave with that reply. A failed request returns its error instead.
+  interleave with that reply. A failed request returns an error, which may be
+  the response after `ok`.
 - For plant and environmental boards, the parser sends `dn\n` after the
   configuration, and the board responds with `cfgok\n` only when configuration
   is complete; it does not also send `ok` for `dn`.

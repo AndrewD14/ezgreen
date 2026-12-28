@@ -371,12 +371,15 @@ describe("simulator transport", () =>
       expect(collector.snapshot()[0].readings.find((record) => record.key === "plantMoisture:1")?.message)
         .toMatchObject({ kind: "plantMoisture", value: 2.3 });
 
-      const errorRequest = collector.test("board", "sp;2");
-      await once(peer!, "data");
-      peer!.write("P007;2\n");
-      await expect(errorRequest).resolves.toMatchObject({
-        status: "boardError", message: { kind: "error", code: "P007", plant: 2 },
-      });
+      for(const acknowledgement of ["", "ok\n"])
+      {
+        const errorRequest = collector.test("board", "sp;2");
+        await once(peer!, "data");
+        peer!.write(`${acknowledgement}P007;2\n`);
+        await expect(errorRequest).resolves.toMatchObject({
+          status: "boardError", message: { kind: "error", code: "P007", plant: 2 },
+        });
+      }
 
       const writtenCommand = once(peer!, "data");
       await collector.command("board", "ap;1;1;1;1;1.2;3.1;40;70");
