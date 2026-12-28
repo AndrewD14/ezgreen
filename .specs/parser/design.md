@@ -217,22 +217,26 @@ separate random secret from `PARSER_NOTIFICATION_SECRET`. It returns `boards`
 from the collector snapshot and `databaseState` (`connected`, `disconnected`,
 or null when unknown). Board status describes the serial connection, not
 initialization; `maintenanceDisabled` is a separate in-memory flag and retained
-errors may already be clear. Only the trusted
-controller should call this API, and it must authorize its own callers before
-forwarding diagnostics. No command, test, or maintenance route exists yet.
+errors may already be clear. `POST /internal/test` accepts exactly `board` and
+`command`, validates the command against the board protocol, and waits for its
+test result. Only the trusted controller should call this API, and it must
+authorize its own callers before forwarding diagnostics or test requests.
+General command and maintenance routes remain unimplemented.
 
 The Controller/API requests a command by stable board name. The parser rejects
 unknown, disconnected, maintenance-disabled, or otherwise unavailable boards
 before writing. Accepted commands enter only that board's ordered sequencer.
-For test requests, wait for `ok` and then the next requested reading; a failed
-command can return an error instead. Without the preceding `ok`, a reading is
-ordinary unsolicited data. Allow one
-outstanding test per board. Report a timeout to the requesting page after 30
-seconds without creating an alert or automatically reconnecting the board.
+For test requests, wait for `ok` and then the next requested reading; a matching
+board-reported error can return in place of `ok`. Without the preceding `ok`, a
+reading is ordinary unsolicited data. Allow one outstanding test per board. Return
+`reply` (HTTP 200) or `boardError` (HTTP 422), `timeout` (HTTP 504) after 30
+seconds without a response, and `disconnected` (HTTP 409) if the board drops.
+Timeout does not create an alert or automatically reconnect the board.
 Because replies have no request ID, a late reply can be mistaken for a later
 test; the user accepts this limitation for the current single-operator use.
 Request IDs may be added to the firmware later. Inbound messages continue through
-normal storage and notification handling. This test-request path is not yet implemented.
+normal storage and notification handling. The Controller/API client and user-facing
+test action are not yet implemented.
 
 ## Persistence and availability
 

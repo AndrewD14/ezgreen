@@ -257,6 +257,15 @@ or success-shaped data. Board connection does not imply initialization;
 retained errors can be stale and database-link state can be unknown. This
 route is a snapshot, not a subscription.
 
+`POST /internal/admin/parser/test` checks ADMIN on every request and forwards
+an exact `{ board, command }` sensor-test request to the authenticated parser
+loopback API. It never accepts a caller-supplied role or parser credential.
+Reply, board-error, timeout, and disconnect outcomes are forwarded with their
+corresponding HTTP status; unavailable parser calls return a sanitized error.
+Only commands recognized by the parser's test-request allowlist are accepted.
+The website's developer test UI and general command/maintenance operations
+remain unimplemented.
+
 `GET /internal/admin/inventory` returns active boards and devices from one
 database read, with hardware details, direct plant or zone assignments, and
 all active shared-pump assignments. A deleted or missing board sets `noBoard`

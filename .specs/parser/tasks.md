@@ -266,14 +266,18 @@ then the [website tasks](../website/tasks.md) and
   Commands to unknown, disconnected, or disabled boards are rejected with a
   reason (PAR-007, PAR-018, PAR-025). Record the routes and payloads in
   [design.md](design.md).
-  Progress: an opt-in authenticated loopback API exposes read-only board and
-  database diagnostics. Command, test, and maintenance operations remain.
-- [ ] **PT-072 Test-request replies.** Return the matching reply, error,
+  Progress: an opt-in authenticated loopback API exposes board/database
+  diagnostics and sensor-test requests. General commands and maintenance
+  operations remain.
+- [x] **PT-072 Test-request replies.** Return the matching reply, error,
   or timeout to the test request that asked for it (PAR-019). Wait for `ok`
-  and then the requested reading; use a 30-second timeout, without an alert
+  and then the requested reading, or return a matching board error instead;
+  use a 30-second timeout, without an alert
   or automatic reconnect. Serialize tests per board. The user accepts the
   risk of confusing a late reply with a subsequent test for now; request IDs
-  may be added later. The request path and matching remain unimplemented.
+  may be added later. The authenticated loopback endpoint returns `reply`,
+  `boardError`, `timeout` (HTTP 504), or disconnect results. The Controller/API
+  client and user-facing test action remain.
 - [x] **PT-073 Notification client.** After each committed write, send a
   change notification naming the board, data kind, and item. After a failed
   write, send an alert notification instead. Also send connection-state and

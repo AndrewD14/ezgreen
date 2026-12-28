@@ -72,6 +72,10 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
 - [ ] **CT-020 Parser client.** Send commands, test requests, and
   maintenance disable and resume to the parser's command API, sequenced per
   board (API-014, API-028).
+  Progress: an ADMIN-only route forwards sensor-test commands through the
+  authenticated parser client and preserves reply, board-error, timeout, and
+  disconnect outcomes. General command mapping and maintenance operations
+  remain unimplemented.
 - [ ] **CT-021 Command mapping.** Turn each application action into the
   right board command with the protocol module, for plant, environmental,
   and window boards (API-011, API-015, API-016).

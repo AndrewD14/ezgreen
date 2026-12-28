@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 import { createPool } from "../src/db.ts";
 import { authorize } from "../src/authorization.ts";
@@ -128,6 +130,66 @@ describe("trusted identity and roles", () =>
     finally
     {
       await app.close();
+    }
+  });
+
+  it("allows only ADMIN to forward validated parser tests and their result states", async () =>
+  {
+    const parserSecret = "p".repeat(32);
+    const forwarded: { secret: string | undefined; board: string; command: string }[] = [];
+    const parser = createHttpServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { board: string; command: string };
+        forwarded.push({ secret: request.headers["x-ezgreen-parser-api-secret"] as string | undefined, ...payload });
+        const results: Record<string, { status: number; body: object }> = {
+          "sp;1": { status: 200, body: { status: "reply", message: { kind: "plantMoisture", plant: 1 } } },
+          "sp;2": { status: 422, body: { status: "boardError", message: { kind: "error", code: "P007" } } },
+          "sp;3": { status: 504, body: { status: "timeout" } },
+          "sp;4": { status: 409, body: { status: "disconnected" } },
+          bad: { status: 400, body: { error: { code: "invalid-command" } } },
+          unavailable: { status: 409, body: { error: { code: "unavailable" } } },
+        };
+        const result = results[payload.command] ?? results["sp;1"];
+        response.writeHead(result.status, { "content-type": "application/json" });
+        response.end(JSON.stringify(result.body));
+      });
+    });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const query = vi.spyOn(pool, "query").mockResolvedValue({ rows: [{ allowed: true }] });
+    const app = await createServer(pool, secret, pool, { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret });
+    const headers = { ...trusted, "x-ezgreen-user-id": "12" };
+    const send = (command: string) => app.inject({
+      method: "POST", url: "/internal/admin/parser/test", headers, payload: { board: "plant-board", command },
+    });
+    try
+    {
+      expect((await send("sp;1")).json()).toEqual({ status: "reply", message: { kind: "plantMoisture", plant: 1 } });
+      expect((await send("sp;2")).statusCode).toBe(422);
+      expect((await send("sp;3")).statusCode).toBe(504);
+      expect((await send("sp;4")).statusCode).toBe(409);
+      expect((await send("bad")).statusCode).toBe(400);
+      expect((await send("unavailable")).statusCode).toBe(409);
+      expect(query.mock.calls[0]?.[1]).toEqual(["12", "ADMIN"]);
+      expect((await app.inject({
+        method: "POST", url: "/internal/admin/parser/test", headers, payload: { board: "plant-board", command: "sp;1", userId: 99 },
+      })).statusCode).toBe(400);
+      expect(forwarded.every((entry) => entry.secret === parserSecret && entry.board === "plant-board")).toBe(true);
+
+      query.mockResolvedValueOnce({ rows: [{ allowed: false }] });
+      expect((await send("sp;1")).statusCode).toBe(403);
+      expect(forwarded).toHaveLength(6);
+    }
+    finally
+    {
+      await app.close();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
     }
   });
 });

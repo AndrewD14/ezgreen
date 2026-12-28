@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import type { DeviceSnapshot } from "../collector.js";
+import { TestRequestError, type BoardTestResult, type DeviceSnapshot } from "../collector.js";
 
 export interface DiagnosticsSettings
 {
@@ -44,35 +44,146 @@ function authorized(request: IncomingMessage, secret: string): boolean
   return received.length === expected.length && timingSafeEqual(received, expected);
 }
 
-export function createDiagnosticsServer(secret: string, snapshot: () => DiagnosticsSnapshot): Server
+export function createDiagnosticsServer(secret: string, snapshot: () => DiagnosticsSnapshot, test?: TestHandler): Server
 {
-  return createServer((request, response) => {
-    request.resume();
+  const server = createServer((request, response) => {
+    void handleRequest(request, response).catch((error: unknown) => {
+      console.error("[parser api] request failed:", error instanceof Error ? error.message : error);
+      if(!response.headersSent)
+      {
+        response.writeHead(500);
+        response.end(JSON.stringify({ error: "Internal parser API error" }));
+      }
+      else response.destroy();
+    });
+  });
+  return server;
+
+  async function handleRequest(request: IncomingMessage, response: import("node:http").ServerResponse): Promise<void>
+  {
     response.setHeader("content-type", "application/json");
     response.setHeader("cache-control", "no-store");
     if(!authorized(request, secret))
     {
+      request.resume();
       response.writeHead(401);
       response.end(JSON.stringify({ error: "Unauthorized" }));
       return;
     }
-    if(request.method !== "GET" || request.url !== "/internal/diagnostics")
+    if(request.method === "GET" && request.url === "/internal/diagnostics")
     {
+      request.resume();
+      try
+      {
+        const body = JSON.stringify(snapshot());
+        response.writeHead(200);
+        response.end(body);
+      }
+      catch(error)
+      {
+        console.error("[diagnostics] snapshot failed:", error instanceof Error ? error.message : error);
+        response.writeHead(503);
+        response.end(JSON.stringify({ error: "Diagnostics unavailable" }));
+      }
+      return;
+    }
+    if(request.method !== "POST" || request.url !== "/internal/test")
+    {
+      request.resume();
       response.writeHead(404);
       response.end(JSON.stringify({ error: "Not found" }));
       return;
     }
+    if(request.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
+    {
+      request.resume();
+      response.writeHead(415);
+      response.end(JSON.stringify({ error: "Expected application/json" }));
+      return;
+    }
+    let body: string;
+    try { body = await readBody(request); }
+    catch(error)
+    {
+      if(error instanceof RequestTooLargeError)
+      {
+        response.writeHead(413);
+        response.end(JSON.stringify({ error: "Request body too large" }));
+        return;
+      }
+      throw error;
+    }
+    let value: unknown;
+    try { value = JSON.parse(body); }
+    catch
+    {
+      response.writeHead(400);
+      response.end(JSON.stringify({ error: "Invalid JSON" }));
+      return;
+    }
+    if(!isTestRequest(value))
+    {
+      response.writeHead(400);
+      response.end(JSON.stringify({ error: "Invalid test request" }));
+      return;
+    }
+    if(!test)
+    {
+      response.writeHead(503);
+      response.end(JSON.stringify({ error: "Command API unavailable" }));
+      return;
+    }
     try
     {
-      const body = JSON.stringify(snapshot());
-      response.writeHead(200);
-      response.end(body);
+      const result = await test(value.board, value.command);
+      const status = result.status === "timeout" ? 504 : result.status === "disconnected" ? 409 :
+        result.status === "boardError" ? 422 : 200;
+      response.writeHead(status);
+      response.end(JSON.stringify(result));
     }
     catch(error)
     {
-      console.error("[diagnostics] snapshot failed:", error instanceof Error ? error.message : error);
-      response.writeHead(503);
-      response.end(JSON.stringify({ error: "Diagnostics unavailable" }));
+      if(error instanceof TestRequestError)
+      {
+        const status = error.code === "invalid-command" ? 400 : 409;
+        response.writeHead(status);
+        response.end(JSON.stringify({ error: { code: error.code, message: error.message } }));
+        return;
+      }
+      console.error("[parser api] test command failed:", error instanceof Error ? error.message : error);
+      response.writeHead(502);
+      response.end(JSON.stringify({ error: "Test command could not be written" }));
     }
-  });
+  }
+}
+
+type TestHandler = (board: string, command: string) => Promise<BoardTestResult>;
+
+class RequestTooLargeError extends Error {}
+
+function isTestRequest(value: unknown): value is { board: string; command: string }
+{
+  if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const request = value as { [key: string]: unknown };
+  return Object.keys(request).length === 2 &&
+    typeof request.board === "string" && request.board.length > 0 && request.board.length <= 128 &&
+    !/[\0\r\n]/.test(request.board) &&
+    typeof request.command === "string" && request.command.length > 0 && request.command.length <= 128 &&
+    !/[\0\r\n]/.test(request.command);
+}
+
+async function readBody(request: IncomingMessage): Promise<string>
+{
+  const chunks: Buffer[] = [];
+  let length = 0;
+  let tooLarge = false;
+  for await (const chunk of request)
+  {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    length += buffer.length;
+    if(length > 4096) tooLarge = true;
+    else if(!tooLarge) chunks.push(buffer);
+  }
+  if(tooLarge) throw new RequestTooLargeError("Parser API request body exceeds 4096 bytes");
+  return Buffer.concat(chunks).toString("utf8");
 }

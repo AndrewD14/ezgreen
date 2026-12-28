@@ -25,7 +25,7 @@ describe("parser diagnostics API", () =>
     })).toThrow("must differ");
   });
 
-  it("requires exactly one secret and exposes only read-only snapshots", async () =>
+  it("requires exactly one secret and exposes authenticated diagnostics", async () =>
   {
     let databaseState: "connected" | "disconnected" | null = null;
     const snapshot = vi.fn(() => ({ boards: [], databaseState }));
@@ -54,6 +54,10 @@ describe("parser diagnostics API", () =>
       const headers = { "x-ezgreen-parser-api-secret": secret };
       expect((await fetch(`${base}/internal/diagnostics`, { method: "POST", headers })).status).toBe(404);
       expect((await fetch(`${base}/internal/commands`, { method: "POST", headers })).status).toBe(404);
+      expect((await fetch(`${base}/internal/test`, {
+        method: "POST", headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ board: "plant", command: "sp;1" }),
+      })).status).toBe(503);
       const first = await fetch(`${base}/internal/diagnostics`, { headers });
       expect(first.status).toBe(200);
       expect(first.headers.get("cache-control")).toBe("no-store");
@@ -61,6 +65,40 @@ describe("parser diagnostics API", () =>
       databaseState = "disconnected";
       expect(await (await fetch(`${base}/internal/diagnostics`, { headers })).json())
         .toEqual({ boards: [], databaseState: "disconnected" });
+    }
+    finally
+    {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("authenticates test commands and returns reply, board error, and timeout results", async () =>
+  {
+    const test = vi.fn()
+      .mockResolvedValueOnce({ status: "reply", message: { kind: "plantMoisture", plant: 1 } })
+      .mockResolvedValueOnce({ status: "boardError", message: { kind: "error", code: "P007" } })
+      .mockResolvedValueOnce({ status: "timeout" });
+    const server = createDiagnosticsServer(secret, () => ({ boards: [], databaseState: null }), test);
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const url = `http://127.0.0.1:${address.port}/internal/test`;
+    const headers = { "x-ezgreen-parser-api-secret": secret, "content-type": "application/json" };
+    try
+    {
+      const reply = await fetch(url, { method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1" }) });
+      expect(reply.status).toBe(200);
+      expect(await reply.json()).toEqual({ status: "reply", message: { kind: "plantMoisture", plant: 1 } });
+      expect(await (await fetch(url, { method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1" }) })).json())
+        .toEqual({ status: "boardError", message: { kind: "error", code: "P007" } });
+      expect((await fetch(url, { method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1" }) })).status)
+        .toBe(504);
+      expect(test).toHaveBeenCalledTimes(3);
+      expect((await fetch(url, { method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1", extra: true }) })).status)
+        .toBe(400);
+      expect((await fetch(url, { method: "POST", headers, body: "x".repeat(4097) })).status).toBe(413);
+      expect(test).toHaveBeenCalledTimes(3);
     }
     finally
     {

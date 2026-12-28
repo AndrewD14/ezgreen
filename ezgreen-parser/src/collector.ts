@@ -1,8 +1,9 @@
 import { EventEmitter } from "node:events";
 import { realpathSync } from "node:fs";
 import { deviceConfigs } from "./serial/devices.config.js";
-import { messageKey, parseMessage } from "./serial/serialProtocol.js";
+import { messageKey, parseMessage, type ErrorMessage, type ParsedMessage } from "./serial/serialProtocol.js";
 import { CommandSequencer } from "./serial/commandSequencer.js";
+import { parseCommand, type ParsedCommand } from "./serial/commands.js";
 import {
   listPorts,
   SerialDevice,
@@ -27,6 +28,20 @@ export interface DeviceErrorEvent
   device: string;
   path: string;
   error: Error;
+}
+
+export type BoardTestResult =
+  | { status: "reply"; message: Exclude<ParsedMessage, ErrorMessage> }
+  | { status: "boardError"; message: ErrorMessage }
+  | { status: "timeout" }
+  | { status: "disconnected" };
+
+export class TestRequestError extends Error
+{
+  constructor(readonly code: "unavailable" | "busy" | "invalid-command", message: string)
+  {
+    super(message);
+  }
 }
 
 // Named "deviceError" (not "error") so an unhandled one never throws out of the emitter.
@@ -73,6 +88,12 @@ export class Collector extends EventEmitter<CollectorEvents>
   private readonly maintenanceQueues = new Map<string, CommandSequencer>();
   private readonly maintenanceRequests = new Map<string, symbol>();
   private readonly maintenancePending = new Set<Promise<void>>();
+  private readonly tests = new Map<string, {
+    acknowledged: boolean;
+    matches: (message: ParsedMessage) => boolean;
+    finish: (result: BoardTestResult) => void;
+    timer: NodeJS.Timeout;
+  }>();
   private readonly everConnected = new Set<string>();
   private readonly connectedNow = new Set<string>();
   private discoveryTimer: NodeJS.Timeout | null = null;
@@ -148,6 +169,54 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(!device) return Promise.reject(new Error(`Unknown or disconnected device: ${name}`));
 
     return device.writeLine(command, () => this.running && !this.maintenanceDisabled.has(name));
+  }
+
+  async test(name: string, commandLine: string): Promise<BoardTestResult>
+  {
+    if(this.maintenanceDisabled.has(name)) throw new TestRequestError("unavailable", "Device disabled for maintenance");
+    const config = this.configs.find((item) => item.name === name);
+    const device = this.devices.get(name);
+    if(!config || !device || !device.isOpen || !this.running)
+      throw new TestRequestError("unavailable", "Unknown or disconnected device");
+    if(this.tests.has(name)) throw new TestRequestError("busy", "A test request is already in progress for this device");
+    if(!config.boardType) throw new TestRequestError("invalid-command", "Device board type is not configured");
+    if(/[\r\n\0]/.test(commandLine)) throw new TestRequestError("invalid-command", "Command must be one line");
+    const parsed = parseCommand(config.boardType, commandLine);
+    const matches = parsed && testReplyMatcher(parsed);
+    if(!parsed || !matches) throw new TestRequestError("invalid-command", "Command is not a supported test request");
+
+    let finish!: (result: BoardTestResult) => void;
+    let outcome: BoardTestResult | null = null;
+    const result = new Promise<BoardTestResult>((resolve) => { finish = resolve; });
+    const pending = {
+      acknowledged: false,
+      matches,
+      finish: (value: BoardTestResult): void => {
+        outcome = value;
+        clearTimeout(pending.timer);
+        if(this.tests.get(name) === pending) this.tests.delete(name);
+        finish(value);
+      },
+      timer: setTimeout(() => pending.finish({ status: "timeout" }), 30000),
+    };
+    this.tests.set(name, pending);
+    try
+    {
+      await device.writeLine(commandLine, () =>
+        this.running && !this.maintenanceDisabled.has(name) && this.tests.get(name) === pending);
+    }
+    catch(error)
+    {
+      if(outcome) return result;
+      if(!device.isOpen)
+      {
+        pending.finish({ status: "disconnected" });
+        return result;
+      }
+      pending.finish({ status: "disconnected" });
+      throw error;
+    }
+    return result;
   }
 
   setMaintenance(name: string, disabled: boolean): Promise<void>
@@ -296,6 +365,7 @@ export class Collector extends EventEmitter<CollectorEvents>
 
     device.on("status", (status) => {
       if(status === "connected") this.everConnected.add(config.name);
+      else this.tests.get(config.name)?.finish({ status: "disconnected" });
 
       this.recordConnection(config.name, device.path, status);
       this.emit("status", {
@@ -339,6 +409,14 @@ export class Collector extends EventEmitter<CollectorEvents>
     const key = messageKey(message);
     const record: ReadingRecord = { device: name, key, kind: message.kind, line, message, receivedAt };
 
+    const test = this.tests.get(name);
+    if(test)
+    {
+      if(message.kind === "acknowledged") test.acknowledged = true;
+      else if(message.kind === "error" && test.matches(message)) test.finish({ status: "boardError", message });
+      else if(message.kind !== "error" && test.acknowledged && test.matches(message))
+        test.finish({ status: "reply", message });
+    }
     if(message.kind !== "acknowledged" && message.kind !== "configurationRequested") this.store(record);
     this.emit("reading", record);
   }
@@ -413,6 +491,63 @@ export class Collector extends EventEmitter<CollectorEvents>
       });
     }
   }
+}
+
+function testReplyMatcher(command: ParsedCommand): ((message: ParsedMessage) => boolean) | null
+{
+  const [first, second] = command.args;
+  let responseKey: string | null = null;
+  let errorMatches: (error: ErrorMessage) => boolean = () => false;
+  switch(command.name)
+  {
+    case "plant.readPlant":
+      responseKey = `plantMoisture:${first}`;
+      errorMatches = (error) => error.scope === "plant" && error.plant === first;
+      break;
+    case "plant.readWaterLevel":
+      responseKey = `waterLevel:${first}`;
+      errorMatches = (error) => error.target === "waterLevelSensor" && error.targetId === first;
+      break;
+    case "environment.readHumidity":
+      responseKey = `humidity:${second}`;
+      errorMatches = (error) => error.target === "humidityTempSensor" && error.targetId === second;
+      break;
+    case "environment.readTemperature":
+      responseKey = `temperature:${second}`;
+      errorMatches = (error) => error.target === "humidityTempSensor" && error.targetId === second;
+      break;
+    case "environment.readLuminosity":
+      responseKey = `light:${second}`;
+      errorMatches = (error) => error.target === "luminositySensor" && error.targetId === second;
+      break;
+    case "window.readAutomatic":
+      responseKey = "windowAutomatic";
+      errorMatches = (error) => error.scope === "window";
+      break;
+    case "plant.deviceInfo":
+    case "environment.deviceInfo":
+    {
+      const infoDevice: Record<string, string> = command.name === "plant.deviceInfo"
+        ? { p: "plantSettings", s: "plantSensor", v: "plantValve", V: "plantPumpAssignment", w: "waterLevelSensor", W: "waterPump" }
+        : { F: "fan", H: "humidifier", h: "humidityTempSensor", L: "light", l: "luminositySensor", T: "heater", z: "zone" };
+      const target: Record<string, string> = {
+        plantSettings: "plant", plantSensor: "plant", plantValve: "plant", plantPumpAssignment: "pump",
+        waterLevelSensor: "waterLevelSensor", waterPump: "pump", fan: "fan", humidifier: "humidifier",
+        humidityTempSensor: "humidityTempSensor", light: "light", luminositySensor: "luminositySensor",
+        heater: "heater", zone: "zone",
+      };
+      const device = infoDevice[String(first)];
+      if(!device) return null;
+      responseKey = `deviceInfo:${device}:${second}`;
+      errorMatches = (error) => error.target === target[device] && error.targetId === second ||
+        (target[device] === "plant" && error.plant === second);
+      break;
+    }
+    default: return null;
+  }
+  return (message) => message.kind === "error"
+    ? errorMatches(message)
+    : messageKey(message) === responseKey;
 }
 
 function resolvePath(config: SerialDeviceConfig, ports: PortInfo[] | null): string | null
