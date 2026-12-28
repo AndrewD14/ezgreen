@@ -322,7 +322,16 @@ null. It returns up to 50 `items` in descending plant ID order. Each item
 includes its ID, name, nullable current `boardId` and `boardName`, the
 `recordedBoard` name stored on the plant, plant number, creation time, and
 nullable deletion time. This is a live list, not a browsing snapshot; plant
-details, restore, and live refresh are not implemented.
+full plant detail, restore, and live refresh are not implemented.
+
+`GET /internal/plants/{id}/moisture-history` returns a rolling 30-day history
+for an active or deleted plant. Readings are paged newest-first, 100 per
+request, with `before=<nextBefore>`; each request is a separate snapshot.
+The response includes the latest reading preceding the window and daily
+minimum, sample average, maximum, and count of stored readings, grouped by the
+Controller host's local day. Older readings without a captured plant ID are
+not attributed. These values do not establish live status; watering counts are
+not provided.
 
 `PUT /internal/plants/{id}/name` lets ADMIN and USER rename an active plant
 with `{ "name": "..." }`. Names are trimmed and must not be empty. It returns

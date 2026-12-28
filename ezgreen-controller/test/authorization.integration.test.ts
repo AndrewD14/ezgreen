@@ -2298,6 +2298,78 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally { await app.close(); }
   }, 30000);
 
+  it("pages thirty-day moisture history by captured plant identity for both roles", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    try
+    {
+      const users = await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('moisture-history-user', true, 'F', false), ('moisture-history-admin', true, 'F', false)
+        RETURNING id, display_name`);
+      const user = users.rows.find((row) => row.display_name === "moisture-history-user").id;
+      const admin = users.rows.find((row) => row.display_name === "moisture-history-admin").id;
+      for(const [id, code] of [[user, "USER"], [admin, "ADMIN"]])
+      {
+        const found = await pool.query("SELECT id FROM roles WHERE code = $1 AND deleted_at IS NULL", [code]);
+        const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ($1) RETURNING id", [code])).rows[0].id;
+        await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [id, role]);
+      }
+      const plants = await pool.query(`INSERT INTO plants (name, device, plant, deleted_at)
+        VALUES ('history-active', 'history-board', 1, NULL), ('history-deleted', 'history-board', 2, now())
+        RETURNING id, name`);
+      const active: string = plants.rows.find((row) => row.name === "history-active").id;
+      const deleted: string = plants.rows.find((row) => row.name === "history-deleted").id;
+      await pool.query(`INSERT INTO plant_moisture (device, plant, plant_id, value, watering_attempt, device_time, received_at)
+        SELECT 'history-board', 1, $1, n % 100, 0, n, now() - (n / 2 + 1) * interval '1 minute'
+        FROM generate_series(1, 105) n`, [active]);
+      const extras = await pool.query(`INSERT INTO plant_moisture
+        (device, plant, plant_id, value, watering_attempt, device_time, received_at) VALUES
+        ('history-board', 1, $1, 5, 0, 1, now() - interval '31 days'),
+        ('history-board', 1, NULL, 6, 0, 2, now() - interval '1 minute'),
+        ('history-board', 2, $2, 7, 0, 3, now() - interval '1 minute')
+        RETURNING id`, [active, deleted]);
+      const url = `/internal/plants/${active}/moisture-history`;
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+      const first = await app.inject({ method: "GET", url, headers });
+      expect(first.statusCode).toBe(200);
+      const data = first.json();
+      expect(data.plant).toEqual({ id: active, name: "history-active", deletedAt: null });
+      expect(data.readings).toHaveLength(100);
+      expect(data.daily.reduce((sum: number, day: { readings: number }) => sum + day.readings, 0)).toBe(105);
+      expect(data.daily.reduce((sum: number, day: { readings: number; average: number }) => sum + day.readings * day.average, 0))
+        .toBeCloseTo(4965);
+      expect(Math.min(...data.daily.map((day: { minimum: number }) => day.minimum))).toBe(0);
+      expect(Math.max(...data.daily.map((day: { maximum: number }) => day.maximum))).toBe(99);
+      expect(data.previous).toEqual(expect.objectContaining({ id: extras.rows[0].id, value: 5 }));
+      expect(data.nextBefore).toBe(data.readings[99].id);
+      expect(new Date(data.range.to).getTime() - new Date(data.range.from).getTime()).toBe(30 * 24 * 60 * 60 * 1000);
+      const second = (await app.inject({ method: "GET", url: `${url}?before=${data.nextBefore}`, headers })).json();
+      expect(second.readings).toHaveLength(5);
+      expect(second.nextBefore).toBeNull();
+      const expected = await pool.query(`SELECT id FROM plant_moisture WHERE plant_id = $1 AND received_at > now() - interval '30 days'
+        ORDER BY received_at DESC, id DESC`, [active]);
+      expect([...data.readings, ...second.readings].map((row: { id: string }) => row.id))
+        .toEqual(expected.rows.map((row) => row.id));
+      for(const cursor of extras.rows.map((row) => row.id))
+        expect((await app.inject({ method: "GET", url: `${url}?before=${cursor}`, headers })).statusCode).toBe(400);
+      expect((await app.inject({ method: "GET", url: `${url}?before=0`, headers })).statusCode).toBe(400);
+      expect((await app.inject({ method: "GET", url: `${url}?unexpected=1`, headers })).statusCode).toBe(400);
+      expect((await app.inject({ method: "GET", url: "/internal/plants/0/moisture-history", headers })).statusCode).toBe(400);
+      expect((await app.inject({ method: "GET", url: "/internal/plants/9223372036854775807/moisture-history", headers })).statusCode).toBe(404);
+      const deletedResult = await app.inject({ method: "GET", url: `/internal/plants/${deleted}/moisture-history`,
+        headers: { ...headers, "x-ezgreen-user-id": admin } });
+      expect(deletedResult.json().plant).toEqual(expect.objectContaining({ id: deleted, deletedAt: expect.any(String) }));
+      expect(deletedResult.json().readings).toHaveLength(1);
+      expect(deletedResult.json().previous).toBeNull();
+      await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
+      expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);
+    }
+    finally { await app.close(); }
+  }, 30000);
+
   it("reads stored environment configuration for both roles without presenting it as live state", async () =>
   {
     const pool = createPool({ ...settings, database });

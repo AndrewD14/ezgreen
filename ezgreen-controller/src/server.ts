@@ -981,6 +981,76 @@ export async function createServer(
       return reply;
     }
   });
+  app.get<{ Params: { id: string }; Querystring: Record<string, unknown> }>("/internal/plants/:id/moisture-history", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const query = request.query;
+    if(!validDatabaseId(request.params.id) || !isRecord(query) ||
+      Object.keys(query).some((key) => key !== "before") ||
+      (query.before !== undefined && !validDatabaseId(query.before)))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid plant moisture history request" } });
+    try
+    {
+      const { rows } = await pool.query<{
+        id: string; name: string; deletedAt: Date | null; asOf: Date; from: Date;
+        validCursor: boolean; readings: { id: string }[]; previous: object | null; daily: object[];
+      }>(`
+        WITH period AS (
+          SELECT transaction_timestamp() AS "asOf", transaction_timestamp() - interval '720 hours' AS "from"
+        ), cursor_row AS (
+          SELECT m.received_at, m.id FROM plant_moisture m CROSS JOIN period
+          WHERE m.id = $2::bigint AND m.plant_id = $1::bigint
+            AND m.received_at >= period."from" AND m.received_at < period."asOf"
+        )
+        SELECT p.id, p.name, p.deleted_at AS "deletedAt", period."asOf", period."from",
+          ($2::bigint IS NULL OR EXISTS (SELECT 1 FROM cursor_row)) AS "validCursor",
+          COALESCE((SELECT json_agg(json_build_object(
+            'id', page.id::text, 'value', page.value, 'wateringAttempt', page.watering_attempt,
+            'deviceTime', page.device_time::text, 'receivedAt', page.received_at
+          ) ORDER BY page.received_at DESC, page.id DESC) FROM (
+            SELECT m.id, m.value, m.watering_attempt, m.device_time, m.received_at
+            FROM plant_moisture m
+            WHERE m.plant_id = p.id AND m.received_at >= period."from" AND m.received_at < period."asOf"
+              AND ($2::bigint IS NULL OR (m.received_at, m.id) < (SELECT received_at, id FROM cursor_row))
+            ORDER BY m.received_at DESC, m.id DESC LIMIT 101
+          ) page), '[]'::json) AS readings,
+          (SELECT json_build_object(
+            'id', m.id::text, 'value', m.value, 'wateringAttempt', m.watering_attempt,
+            'deviceTime', m.device_time::text, 'receivedAt', m.received_at
+          ) FROM plant_moisture m
+            WHERE m.plant_id = p.id AND m.received_at < period."from"
+            ORDER BY m.received_at DESC, m.id DESC LIMIT 1) AS previous,
+          COALESCE((SELECT json_agg(json_build_object(
+            'day', summary.day, 'readings', summary.readings,
+            'minimum', summary.minimum, 'average', summary.average, 'maximum', summary.maximum
+          ) ORDER BY summary.day DESC) FROM (
+            SELECT to_char((m.received_at AT TIME ZONE $3)::date, 'YYYY-MM-DD') AS day,
+              count(*)::int AS readings, min(m.value) AS minimum,
+              avg(m.value)::double precision AS average, max(m.value) AS maximum
+            FROM plant_moisture m
+            WHERE m.plant_id = p.id AND m.received_at >= period."from" AND m.received_at < period."asOf"
+            GROUP BY (m.received_at AT TIME ZONE $3)::date
+          ) summary), '[]'::json) AS daily
+        FROM plants p CROSS JOIN period WHERE p.id = $1::bigint
+      `, [request.params.id, query.before ?? null, Intl.DateTimeFormat().resolvedOptions().timeZone]);
+      const result = rows[0];
+      if(!result) return reply.code(404).send({ error: { code: "not_found", message: "Plant not found" } });
+      if(!result.validCursor) return reply.code(400).send({ error: { code: "validation", message: "Invalid plant moisture cursor" } });
+      const readings = result.readings.slice(0, 100);
+      const last = readings.at(-1);
+      if(result.readings.length > 100 && !last) throw new Error("Missing plant moisture pagination cursor");
+      return {
+        plant: { id: result.id, name: result.name, deletedAt: result.deletedAt },
+        range: { from: result.from, to: result.asOf }, readings, previous: result.previous, daily: result.daily,
+        nextBefore: result.readings.length > 100 && last ? last.id : null,
+      };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
   app.put<{ Params: { id: string } }>("/internal/plants/:id/name", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;

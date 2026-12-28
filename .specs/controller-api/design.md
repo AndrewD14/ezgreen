@@ -611,6 +611,18 @@ the current account's preference and `PUT` on the same path with
 identity headers and require ADMIN or USER. A supplied body user ID is ignored;
 the authenticated identity determines the account.
 
+## Plant moisture history
+
+`GET /internal/plants/:id/moisture-history` returns up to 100 stored readings
+per page, newest first, for an active or deleted plant. `nextBefore` is a
+reading ID cursor; the cursor must belong to this plant and the current rolling
+30-day window. Each request is its own database snapshot. The response includes
+the latest reading before the window, if known, and daily minimum, sample
+average, maximum, and count grouped by the Controller host's local calendar
+day. Summaries count stored changes, not all sensor samples or time-weighted
+values. Readings lacking a captured plant ID are not attributed to any plant.
+The response does not claim that a reading is live or count watering events.
+
 ## Alarms (API-031)
 
 When the parser notifies the Controller/API of a newly stored reading, the
