@@ -27,8 +27,8 @@ describe("parser diagnostics API", () =>
 
   it("requires exactly one secret and exposes authenticated diagnostics", async () =>
   {
-    let databaseState: "connected" | "disconnected" | null = null;
-    const snapshot = vi.fn(() => ({ boards: [], databaseState }));
+    let controllerState: "connected" | "disconnected" | null = null;
+    const snapshot = vi.fn(() => ({ boards: [], controllerState }));
     const server = createDiagnosticsServer(secret, snapshot);
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -65,10 +65,10 @@ describe("parser diagnostics API", () =>
       const first = await fetch(`${base}/internal/diagnostics`, { headers });
       expect(first.status).toBe(200);
       expect(first.headers.get("cache-control")).toBe("no-store");
-      expect(await first.json()).toEqual({ boards: [], databaseState: null });
-      databaseState = "disconnected";
+      expect(await first.json()).toEqual({ boards: [], controllerState: null });
+      controllerState = "disconnected";
       expect(await (await fetch(`${base}/internal/diagnostics`, { headers })).json())
-        .toEqual({ boards: [], databaseState: "disconnected" });
+        .toEqual({ boards: [], controllerState: "disconnected" });
     }
     finally
     {
@@ -82,7 +82,7 @@ describe("parser diagnostics API", () =>
       .mockResolvedValueOnce({ status: "reply", message: { kind: "plantMoisture", plant: 1 } })
       .mockResolvedValueOnce({ status: "boardError", message: { kind: "error", code: "P007" } })
       .mockResolvedValueOnce({ status: "timeout" });
-    const server = createDiagnosticsServer(secret, () => ({ boards: [], databaseState: null }), { test });
+    const server = createDiagnosticsServer(secret, () => ({ boards: [], controllerState: null }), { test });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const address = server.address();
@@ -114,7 +114,7 @@ describe("parser diagnostics API", () =>
   {
     const command = vi.fn(async () => {});
     const maintenance = vi.fn(async () => {});
-    const server = createDiagnosticsServer(secret, () => ({ boards: [], databaseState: null }), { command, maintenance });
+    const server = createDiagnosticsServer(secret, () => ({ boards: [], controllerState: null }), { command, maintenance });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const address = server.address();

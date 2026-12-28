@@ -196,7 +196,57 @@ describe("simulator transport", () =>
     }
   });
 
-  it("reconciles added, changed, disabled, and removed registry boards while retaining state on database errors", async () =>
+  it("sets the board clock on every open and can sync connected clocks", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const collector = new Collector({
+      simulatorEnabled: true,
+      clockSyncOnConnect: true,
+      discoveryIntervalMs: 60000,
+      configs: [{
+        name: "board", boardType: "plant",
+        port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000,
+      }],
+    });
+    const connection = once(server, "connection");
+    let peer: Socket | undefined;
+    try
+    {
+      await collector.start();
+      [peer] = await connection;
+      const [connectedClock] = await once(peer, "data");
+      expect(connectedClock.toString()).toMatch(/^ts;\d{4};\d{1,2};\d{1,2};\d{1,2};\d{1,2};\d{1,2}\n$/);
+
+      const dailyClock = once(peer, "data");
+      await collector.syncClocks();
+      const [daily] = await dailyClock;
+      expect(daily.toString()).toMatch(/^ts;\d{4};\d{1,2};\d{1,2};\d{1,2};\d{1,2};\d{1,2}\n$/);
+
+      const reconnectClock = new Promise<Buffer>((resolve) => {
+        server.once("connection", (socket) => {
+          peer = socket;
+          socket.once("data", (data) => resolve(data));
+        });
+      });
+      peer.destroy();
+      await vi.waitFor(() => expect(collector.snapshot()[0].status).toBe("disconnected"));
+      await collector.sync();
+      const reconnected = await reconnectClock;
+      expect(reconnected.toString()).toMatch(/^ts;\d{4};\d{1,2};\d{1,2};\d{1,2};\d{1,2};\d{1,2}\n$/);
+    }
+    finally
+    {
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("reconciles registry changes while retaining state when the Controller/API is unavailable", async () =>
   {
     const servers = [createServer(), createServer()];
     for(const server of servers)
@@ -216,7 +266,7 @@ describe("simulator transport", () =>
       simulatorEnabled: true,
       discoveryIntervalMs: 60000,
       loadConfigs: async () => {
-        if(registryUnavailable) throw new Error("database unavailable");
+        if(registryUnavailable) throw new Error("Controller/API unavailable");
         return registry;
       },
     });
@@ -239,7 +289,7 @@ describe("simulator transport", () =>
       registryUnavailable = true;
       await collector.sync();
       expect(registryError).toHaveBeenCalledWith(expect.objectContaining({
-        device: "board-registry", error: expect.objectContaining({ message: "database unavailable" }),
+        device: "board-registry", error: expect.objectContaining({ message: "Controller/API unavailable" }),
       }));
       expect(collector.snapshot()[0].status).toBe("connected");
 

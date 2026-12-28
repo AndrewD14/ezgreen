@@ -9,8 +9,10 @@ Companion design: [design.md](design.md). Tasks: [tasks.md](tasks.md).
 ## Purpose
 
 Own every connection to the greenhouse Arduino boards: open and maintain the
-serial links, turn board messages into stored data, send commands on behalf of
-the Controller/API, and report connection health.
+serial links, decode board messages, send commands on behalf of the Controller/API,
+and report connection health. The Controller/API is the sole runtime owner of
+PostgreSQL access; the parser requests data and submits decoded events through
+its authenticated localhost API.
 
 ## Confirmed constraints
 
@@ -21,8 +23,8 @@ the Controller/API, and report connection health.
 | PAR-003 | The parser shall support more than one Arduino board connected at the same time, including plant, environmental, and window controllers. |
 | PAR-004 | Boards shall connect over USB serial only, at the board's stored baud rate (PAR-021; 1,000,000 for current boards), with every command and reply ending in `\n`. Ethernet and Wi-Fi are not supported. |
 | PAR-005 | Message formats shall follow [GreenhouseCommands.md](../GreenhouseCommands.md). |
-| PAR-006 | The parser shall write persisted data to the local PostgreSQL database. The schema it depends on shall reside in `ezgreen-parser`. |
-| PAR-007 | The parser shall expose a command and control API, reachable only from localhost and used only by the Controller/API. The parser shall send its notifications by calling a localhost endpoint on the Controller/API. The parser shall not host a WebSocket server; client WebSockets belong to the Controller/API (API-025). |
+| PAR-006 | The parser shall not connect to PostgreSQL. It shall request board registry and configuration data from the Controller/API and submit readings and diagnostics to it for persistence. The shared schema, migrations, seeds, and E2E database scripts shall reside in `ezgreen-controller`; only the Controller/API shall open runtime database connections. |
+| PAR-007 | The parser shall expose a command and control API, reachable only from localhost and used only by the Controller/API. The parser shall call authenticated localhost Controller/API endpoints for registry/configuration requests and event submission. The parser shall not host a WebSocket server; client WebSockets belong to the Controller/API (API-025). |
 | PAR-008 | The parser shall support disabling and releasing a selected board's serial connection for hardware replacement, and resuming it afterward, as defined in API-023 and API-024. |
 | PAR-009 | Commands to the same board shall be written one at a time in order; boards shall be handled independently, as defined in API-028. |
 
@@ -33,11 +35,11 @@ the Controller/API, and report connection health.
 | PAR-010 | Each configured board shall have a stable name and a board type (plant, environmental, or window). Boards shall be identified only by their udev symlink (for example `/dev/ttyP1MCU`), never by a kernel port path such as `/dev/ttyUSB0` that can change. | A board reconnected to a different USB port, or re-enumerated after reboot, keeps the same name and its data stays attributed to it. A replacement board is picked up once its udev rule points the same symlink at it. |
 | PAR-011 | The parser shall detect when a configured board appears or disappears and open or close its connection automatically, except while the board is disabled for maintenance. | Unplugging and replugging a board restores communication without restarting the parser. Other boards keep operating. |
 | PAR-012 | The parser shall report each board's connection state (for example connecting, initializing, connected, disconnected, error, disabled for maintenance) and record connect and disconnect events with timestamps. | The Controller/API can show current state for every configured board, including boards never seen since start-up. |
-| PAR-013 | A failure on one board, or of the database, shall not stop the parser from reading other boards. | Database outage or a misbehaving board does not crash the parser or block other boards' serial reading. |
-| PAR-021 | Board definitions (name, board type, udev symlink, baud rate, enabled state) shall be stored in PostgreSQL and managed by developers through the website's Config page (WEB-080). The parser shall pick up added, changed, or soft-deleted boards without a restart. A soft-deleted board (API-029) shall no longer be treated as configured. | A developer can register a board from the website and the parser connects to it without editing files or redeploying. A soft-deleted board is no longer connected even if its udev symlink still exists. |
+| PAR-013 | A failure on one board, or of the Controller/API or database, shall not stop the parser from reading other boards. | Controller/API or database outage or a misbehaving board does not crash the parser or block other boards' serial reading. |
+| PAR-021 | Board definitions (name, board type, udev symlink, baud rate, enabled state) shall be stored in PostgreSQL and managed by developers through the website's Config page (WEB-080). The parser shall request the current registry from the Controller/API and pick up added, changed, disabled, or soft-deleted boards without a restart. A soft-deleted board (API-029) shall no longer be treated as configured. | A developer can register a board from the website and the parser connects to it without editing files or redeploying. A soft-deleted board is no longer connected even if its udev symlink still exists. |
 | PAR-022 | Every time the parser opens a board's serial connection, it shall set the board's clock to the server's current time using the `ts` command. It shall also resend `ts` to every connected board once a day at about 02:00 local time to correct drift. | After every connect, including reconnects and replacements, the board receives a `ts` command before normal operation, and each connected board receives one more every day near 02:00. A failed time set is reported as a board error, not ignored. |
-| PAR-030 | On every serial connection, including the first connection and every reconnect regardless of why the board was offline, the parser shall set the clock (PAR-022), read the board's current full configuration from PostgreSQL (zones, devices, sensors, set points, schedules, and so on), and send all applicable settings to the board. Configuration commands may be sent in any order, one at a time (PAR-009). For plant and environmental boards, the parser shall send `dn\n` after the last configuration command to tell the board it can begin normal operation. The parser shall wait for `cfgok\n` from that board before beginning normal data collection and reporting successful initialization to the Controller/API. Other boards keep operating during initialization. | Even a brief disconnect triggers a full resend of the current stored configuration, not just changed settings. Sending `dn` does not complete initialization on the parser side; the board must reply with `cfgok`. A configuration command that fails is reported as a board error. If the configuration cannot be read because the database is unavailable, or the expected `cfgok` does not arrive, the board stays uninitialized, an alert is sent, and initialization is retried. |
-| PAR-031 | Each zone's temperature, humidity, and light schedules are each set to automatic or manual (WEB-046), stored in PostgreSQL. For each schedule set to automatic, the parser shall send the day's sunrise and sunset times (PAR-028) to the zone's environmental board: `Tt;z#;dh;dm;nh;nm` (temperature), `Ht;z#;dh;dm;nh;nm` (humidity), and `sL;z#;eh;em;dh;dm` (light, enabled at sunrise and disabled at sunset). For `Tt`/`Ht`, `dh`/`dm` is sunrise and `nh`/`nm` is sunset. Times are hour (`0`–`23`) and minute in the greenhouse's local time, the same clock the board is set to by `ts`. It shall do this once a day alongside the 02:00 clock sync, and during initialization on connect (PAR-030). Schedules set to manual are sent with their stored manual times instead of sun times, during initialization and when changed, and are never overwritten by sun times. Stored manual times for a schedule set to automatic are never sent. | Every automatic schedule follows the new day's sun times daily and after every connect, and every manual schedule keeps its configured times. Each schedule receives only the times for its selected mode. If today's times are not available at 02:00, the parser reports this and the board keeps the times it already has. On connect without today's times, the parser sends the most recent stored day for automatic schedules so a reset board is not left without a schedule, and reports that it did so. |
+| PAR-030 | On every serial connection, including the first connection and every reconnect regardless of why the board was offline, the parser shall set the clock (PAR-022), request the board's current full configuration snapshot from the Controller/API (zones, devices, sensors, set points, schedules, and so on), and send all applicable settings to the board. Configuration commands may be sent in any order, one at a time (PAR-009). For plant and environmental boards, the parser shall send `dn\n` after the last configuration command to tell the board it can begin normal operation. The parser shall wait for `cfgok\n` from that board before beginning normal data collection and reporting successful initialization to the Controller/API. Other boards keep operating during initialization. | Even a brief disconnect triggers a full resend of the current stored configuration, not just changed settings. Sending `dn` does not complete initialization on the parser side; the board must reply with `cfgok`. A configuration command that fails is reported as a board error. If the configuration cannot be read because the Controller/API is unavailable, or the expected `cfgok` does not arrive, the board stays uninitialized, an alert is sent, and initialization is retried. |
+| PAR-031 | Each zone's temperature, humidity, and light schedules are each set to automatic or manual (WEB-046), stored in PostgreSQL managed by the Controller/API. For each schedule set to automatic, the parser shall send the day's sunrise and sunset times (PAR-028) to the zone's environmental board: `Tt;z#;dh;dm;nh;nm` (temperature), `Ht;z#;dh;dm;nh;nm` (humidity), and `sL;z#;eh;em;dh;dm` (light, enabled at sunrise and disabled at sunset). For `Tt`/`Ht`, `dh`/`dm` is sunrise and `nh`/`nm` is sunset. Times are hour (`0`–`23`) and minute in the greenhouse's local time, the same clock the board is set to by `ts`. It shall do this once a day alongside the 02:00 clock sync, and during initialization on connect (PAR-030). Schedules set to manual are sent with their stored manual times instead of sun times, during initialization and when changed, and are never overwritten by sun times. Stored manual times for a schedule set to automatic are never sent. | Every automatic schedule follows the new day's sun times daily and after every connect, and every manual schedule keeps its configured times. Each schedule receives only the times for its selected mode. If today's times are not available at 02:00, the parser reports this and the board keeps the times it already has. On connect without today's times, the parser sends the most recent stored day for automatic schedules so a reset board is not left without a schedule, and reports that it did so. |
 
 ## Receiving data
 
@@ -46,9 +48,9 @@ the Controller/API, and report connection health.
 | PAR-014 | The parser shall parse every reply and error code in the command reference (`P###`, `E###`, `W###`, and `U###`), converting scaled integers to real values and recording both the board's timestamp and the time received. Error parameters shall be read according to each code's parameter column (plant, sensor, pump, zone, and so on). | Each documented reply type maps to a defined result; documented error codes resolve to the reference's description, with their parameters attributed correctly. |
 | PAR-015 | Lines that cannot be parsed shall be stored with the reason, the board, and receive timing, without being treated as valid data. | Malformed input is visible for diagnostics and never produces a reading. |
 | PAR-016 | Every parsed message type that a client page needs shall be persisted, including measurements, equipment states (fans, heating, humidifiers, windows), water levels, device information replies, and board errors. | No documented message type relevant to a client is silently discarded. |
-| PAR-017 | After a persisted write succeeds, the parser shall send a change notification to the Controller/API identifying the board, the kind of data, and the specific item it belongs to (for example plant, zone, window, or sensor number), so the Controller/API can signal both the page-wide and the item-specific client topics (API-025, API-026). When a write fails, the parser shall instead send an alert notification identifying the board and the failure, so the Controller/API can push an error or alert to clients. A failed write shall never produce a change notification. The parser shall also send notifications for board connection-state changes (PAR-012) and database link status changes (PAR-027). | A client refresh triggered by a change notification always finds the new data. A database failure reaches clients as an alert, not a silent gap. |
-| PAR-032 | Notifications shall not block serial reading or database writes. If the Controller/API is unreachable or slow, the parser shall drop the notification after a short timeout and keep running; it shall not queue or replay missed notifications. | Stopping the Controller/API does not stop data collection. Clients catch up by re-fetching on reconnect (API-026). |
-| PAR-033 | When PostgreSQL is unavailable, the parser shall durably retain pending reading and diagnostic inserts in local recovery file storage, then replay them after the database recovers. It shall not claim the inserts were committed or send their change notifications before they actually commit. Recovery must survive process restart and avoid duplicate records if a commit's result is uncertain. Remove a recovery file only after all of its retained entries are committed. Storage or replay failures shall be reported explicitly. | After a database outage and parser restart, retained readings are inserted once and become visible; a failed write never triggers a committed-data refresh. |
+| PAR-017 | The parser shall submit each parsed event to the Controller/API for validation and persistence. The Controller/API shall send a change signal only after the database commit, identifying the board, data kind, and item for broad and item-specific topics (API-025, API-026). If persistence fails, the Controller/API shall handle and notify the failure; no change signal shall be sent. The parser shall submit board connection-state changes and its Controller/API link status. | A client refresh triggered by a change signal always finds the new data. A failed persistence operation reaches clients as an error/alert, not a successful data refresh. |
+| PAR-032 | Controller/API calls shall not block serial reading or board commands. The parser shall submit readings and command outcomes asynchronously. The Controller/API shall accept parser events while PostgreSQL is unavailable by durably staging them, then persist them after recovery. | A database outage does not stop serial collection or board control; staged events are committed once and client refreshes follow commit. |
+| PAR-033 | The Controller/API owns durable recovery files for parser events and eligible user changes during a database outage. It acknowledges an event only after commit or durable staging, replays staged events after recovery, and deduplicates uncertain retries by stable event ID. The parser shall not create or manage database-outage recovery files and shall not claim persistence or publish client changes. | Controller/API restart after a database outage replays accepted staged events once; failed persistence never triggers a committed-data refresh, and the parser has no database-recovery files. |
 | PAR-023 | To keep storage small, the parser shall store a measurement or equipment state only when its value differs from the last stored value for the same board and source. The board's timestamp alone does not count as a change. The first value after parser start-up or board reconnect shall always be stored. Board errors, device information replies, and unparsed lines are not deduplicated. | Hundreds of identical readings produce one row. A restart or reconnect always records a fresh starting value. |
 | PAR-024 | Consumers shall treat the latest stored value as the current value while its board is connected, and as holding until the next stored change when drawing history and trends. The parser shall expose board connection state so consumers can tell a steady value from a board that stopped reporting. | A sensor that stays at 72 °F for hours shows as 72 °F now and as a flat line in charts; a disconnected board's last value is not presented as live. |
 
@@ -60,7 +62,7 @@ Supports the developer troubleshooting page (previously the `testsite-old` Monit
 | --- | --- | --- |
 | PAR-025 | The parser shall make available, for every configured board: connection state, the current port path, whether it has connected since start-up, and the latest message received from each source on that board. A source's latest error shall stay shown until that source no longer has the error, rather than being replaced by the next normal message. | Developers can see at a glance which boards are connected, which lost their connection, what each last reported, and which sources are still in error. |
 | PAR-026 | The parser shall store connect and disconnect events, and unparsed lines with the raw text (control characters preserved), the reason, the port path, the time since the previous serial read, and the size of the read chunk. | Developers can see when boards dropped and diagnose garbled lines or the server falling behind on serial reads. |
-| PAR-027 | The parser shall report whether its own link to the database is working. | The troubleshooting page can distinguish "board disconnected" from "parser cannot write to the database". |
+| PAR-027 | The parser shall report whether its link to the Controller/API is working; the Controller/API shall report its own database link status. | The troubleshooting page can distinguish "board disconnected", "parser cannot reach the Controller/API", and "Controller/API cannot reach the database". |
 
 ## Sending commands
 
@@ -74,21 +76,20 @@ Supports the developer troubleshooting page (previously the `testsite-old` Monit
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| PAR-028 | The parser shall fetch sunrise and sunset times for the greenhouse location from api.sunrise-sunset.org and store them, keeping a rolling 30 days starting today stored. It shall check once a day, fetch only days not already stored, and retry days that fail. Google sign-in is a separate permitted internet use (API-021). Parser collection and board operation shall keep working without internet; local user access follows API-021. | A new database gets the next 30 days on first start-up, and each day the newest day is added. Losing internet access does not stop data collection or board operation; sun-time fetching resumes when access returns. |
+| PAR-028 | The Controller/API shall fetch sunrise and sunset times for the greenhouse location from api.sunrise-sunset.org and store them, keeping a rolling 30 days starting today. It shall check once a day, fetch only days not already stored, and retry days that fail. The parser shall request required sun-time data through the Controller/API. Google sign-in is a separate permitted internet use (API-021). Parser collection and board operation shall keep working without internet; local user access follows API-021. | A new database gets the next 30 days on first start-up, and each day the newest day is added. Losing internet access does not stop data collection or board operation; sun-time fetching resumes when access returns. |
 | PAR-029 | Wherever sun times are shown, the website shall display the attribution link required by sunrise-sunset.org. | Every view using sun times links to sunrise-sunset.org. |
 
 ## Current behavior gaps
 
 Recorded from `ezgreen-parser` for later tasks; not requirements by themselves.
 
-- The parser runs a WebSocket server (`wsSink.ts`) that listens on all network interfaces. Under PAR-007 it should be replaced by a localhost command API, with notifications sent to the Controller/API.
-- After a failed database write, the parser still sends a change notification. PAR-017 requires an alert notification instead.
-- Only moisture, temperature, humidity, luminosity, and error messages are stored, because that was the test scope. Fan, heating, humidifier, window, water-level, and device information messages must also be stored (PAR-016).
-- Board clocks are never set, neither on connect nor daily (PAR-022), and no configuration or schedules (`Tt`, `Ht`, `sL`) are sent to boards (PAR-030, PAR-031).
-- Commands are written without a per-board queue (PAR-009), and test-request replies are not returned to the request that triggered them (PAR-019).
+- Parser runtime modules still connect directly to PostgreSQL for registry/configuration reads, event writes, and sun-time work, contrary to PAR-006. Move these responsibilities to the Controller/API (CT-004, CT-026).
+- The parser still handles persistence failure and notification sequencing locally; it must instead submit events and command outcomes to the Controller/API, which owns persistence, recovery files, and client alerts (PAR-017, PAR-033).
+- Only moisture, temperature, humidity, luminosity, and error messages were initially stored, because that was the test scope. Fan, heating, humidifier, window, water-level, and device information messages must also be submitted (PAR-016).
+- Configuration and schedules (`Tt`, `Ht`, `sL`) are not yet sent to boards (PAR-030, PAR-031).
 - The parser does not yet send `dn` after configuration, wait for the board's `cfgok` before starting normal data collection, or report successful initialization to the Controller/API (PAR-030).
 - The developer view keeps only the latest message per source, so an error is replaced by the next normal message (PAR-025).
-- The parser does not report its database link status (PAR-027).
+- The legacy parser reports its direct database link rather than the Controller/API link; the Controller/API separately reports database health (PAR-027).
 
 ### Error code changes applied
 
@@ -114,32 +115,32 @@ P001, P003–P011 match apart from wording. P016 "Water-level sensor not found" 
 
 | Topic | Decision still needed |
 | --- | --- |
-| Notification endpoint | The Controller/API endpoint and payload for change, alert, and status notifications (PAR-017). |
-| Database retention | No cleanup policy is defined yet for any database table, including connection events, unparsed lines, and board errors. Until it is, rows are kept indefinitely. Hard deletes are reserved for cleanup directly in PostgreSQL (API-029). |
+| Event submission endpoint | Final Controller/API routes and payloads for configuration snapshots and durable event submission (PAR-017, PAR-032, PAR-033); tracked by CT-026. |
+| Database retention | Table-specific retention periods and cleanup are owned by the Controller/API (CT-027). Until approved, rows are retained; parser code performs no database cleanup. |
 
 ## Verification expectations
 
 - Unit tests: parsing every documented reply and error code, scaled-value
   conversion, malformed-line handling, and command formatting.
-- Integration tests with simulated serial devices: multiple boards, hot-plug
-  and reconnect, maintenance disable/resume, per-board command ordering, test
-  request replies and timeouts, database outage, change notification only after
-  committed writes, alert notification after failed writes, and continued
-  operation while the Controller/API is unreachable.
-- Tests for change-only storage: identical values produce one row, a changed
-  value or a reconnect produces a new row, and errors are never suppressed.
-- Tests that `ts` and the board's full configuration from PostgreSQL are sent
+- Parser integration tests with simulated serial devices: multiple boards,
+  hot-plug and reconnect, maintenance disable/resume, per-board command
+  ordering, test request replies and timeouts, and continued serial operation
+  while the Controller/API is unreachable.
+- Controller/API database tests: change-only storage, durable event receipts,
+  change notification only after commit, alert handling after failed writes,
+  database outages, and migrations/seeds/E2E tooling.
+- Tests that `ts` and the board's full configuration from the Controller/API are sent
   on the first connection and resent after a disconnect even when no settings
   changed. For plant and environmental boards, test that the parser
   sends `dn\n` after the last configuration command and only starts normal data
   collection and reports success to the Controller/API after receiving `cfgok\n`
   from that same board. A missing `cfgok` leaves the board uninitialized.
 - Tests that `ts` is sent daily near 02:00 along with `Tt`, `Ht`, or `sL` for each zone
-  schedule set to automatic (using local sunrise and sunset), that schedules
+  schedule set to automatic (using sun times returned by the Controller/API), that schedules
   set to manual are sent with their stored times on connect and are not
-  changed by the daily update, and that registry changes in
-  PostgreSQL take effect without restarting the parser.
-- Tests for sun-time fetching: a new database fetches the next 30 days, each
-  daily check adds only missing days, and failed days are retried.
+  changed by the daily update, and registry changes returned by the Controller/API
+  take effect without restarting the parser.
+- Controller/API tests for sun-time fetching: a new database fetches the next
+  30 days, each daily check adds only missing days, and failed days are retried.
 - A diagnostic tool for raw serial inspection with the parser stopped (the
   existing `serial-diag.mjs`).

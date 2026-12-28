@@ -35,6 +35,27 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   (API-029).
   Progress: a local PostgreSQL connection pool is configured and closed on
   shutdown. Query helpers and soft-delete operations remain to be built.
+- [x] **CT-004 Database tooling ownership.** Move all database runtime code,
+  SQL migrations, development seeds, E2E database scripts, and related tests
+  into `ezgreen-controller`. The parser, website server, and mobile app must
+  have no direct PostgreSQL access. Preserve the existing schema, migration
+  history, seeds, and verification behavior.
+  Done: migrations, seeds, E2E scripts, database tests, registry and
+  configuration loaders, schedule and sun-time SQL, and event persistence live
+  in `ezgreen-controller`. The parser has no PostgreSQL dependency or SQL
+  runtime modules. Registry and event submission are connected; configuration
+  snapshots and Controller-owned recovery remain under CT-026 and CT-025.
+- [ ] **CT-027 Data retention.** Define table-specific retention periods for
+  readings, diagnostics, and alert history, then implement cleanup only after
+  the policy is approved. Until then, retain rows; do not add application
+  hard-delete behavior.
+- [ ] **CT-028 Active board configuration cache.** Warm an in-memory cache
+  from PostgreSQL at startup. After a user configuration mutation commits,
+  reload the complete snapshot for each affected board, replace the cache
+  entry, then request the parser to apply it and report the board result.
+  Serve the last committed snapshot for parser initialization/reconnect.
+  Never change the cache or send a board command for an uncommitted mutation
+  (API-037).
 
 ## 2. Identity, permissions, and errors
 
@@ -97,7 +118,11 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   unavailable. Board-error refresh signals remain best-effort. Committed
   `dfcfg` events open a default-configuration alert and `cfgok` closes it via
   the distinct `configurationComplete` notification; a database monitor
-  reconciles missed notifications.
+  reconciles missed notifications. Committed water-level changes are verified
+  against PostgreSQL before signaling the plant topic. The parser now submits
+  typed records to the Controller before its separate change/alert
+  notification; connection and unparsed events are stored and verified, but
+  diagnostic topic refresh mapping and outage durability remain.
 - [ ] **CT-023 Topics and relay.** Map each change to its broad and narrow
   topics (the website's "Page topics" table), authorize subscriptions,
   remove them when permissions change, and relay refresh-only signals to
@@ -115,13 +140,23 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
 - [ ] **CT-024 Board initialization status.** Expose each board's
   initialization and connection state from the parser (API-017).
 - [ ] **CT-025 Database outage recovery.** Send one emergency outage notice
-  to previously authorized live connections; durably stage eligible user
-  changes and report them as pending. Revalidate identity, permissions, and
-  constraints after recovery before applying; commit configuration before
-  sending any board command. Survive restarts and uncertain database commits
-  without duplicate changes; never silently retry an uncertain board command.
-  Explicitly report storage and replay failures.
-  Remove recovery files only after all entries are durably processed (API-035).
+  to previously authorized website and mobile clients; durably stage parser
+  events and eligible user changes in Controller-owned files. Acknowledge
+  parser events only after commit or durable staging, then replay them once
+  after recovery and publish client refreshes only after commit. Report user
+  changes as pending; revalidate identity, permissions, and constraints before
+  applying them. Commit configuration and reload its full board snapshot
+  before sending any board command. Survive restarts and uncertain commits
+  without duplicates; never silently retry an uncertain board command. Report
+  storage and replay failures explicitly, and remove files only after durable
+  processing (API-035).
+- [ ] **CT-026 Parser database gateway.** Authenticate parser requests to
+  Controller endpoints for board-registry/configuration snapshots, event
+  submission, and command outcomes. The Controller owns all database
+  reads/writes, event receipts, deduplication, outage files, and post-commit
+  client notifications; parser requests must not expose SQL or generic query
+  execution. The parser must not connect to PostgreSQL or keep database
+  recovery files.
 
 ## 4. Reads
 

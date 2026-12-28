@@ -25,4 +25,30 @@ describe("controller service", () =>
     }
     await expect(pool.query("SELECT 1")).rejects.toThrow();
   });
+
+  it("authenticates and validates parser event submissions", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const parserSecret = "parser-secret-for-controller-tests-012345";
+    const app = await createServer(pool, "x".repeat(32), pool, null, parserSecret);
+    try
+    {
+      const unauthorized = await app.inject({ method: "POST", url: "/internal/parser/events", payload: {} });
+      expect(unauthorized.statusCode).toBe(401);
+      const invalid = await app.inject({
+        method: "POST",
+        url: "/internal/parser/events",
+        headers: { "x-ezgreen-parser-secret": parserSecret },
+        payload: {
+          eventId: "not-an-id", type: "connection",
+          record: { device: "plant-board", path: "/dev/ttyP1", event: "connected", at: "2026-01-01T00:00:00.000Z" },
+        },
+      });
+      expect(invalid.statusCode).toBe(400);
+    }
+    finally
+    {
+      await app.close();
+    }
+  });
 });

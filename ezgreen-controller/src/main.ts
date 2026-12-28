@@ -4,17 +4,22 @@ import { createServer } from "./server.ts";
 import { ConnectionAlertMonitor } from "./connectionAlerts.ts";
 import { BoardErrorMonitor, InvalidBoardErrorReport } from "./boardErrorReconciliation.ts";
 import { ConfigurationAlertMonitor } from "./configurationAlerts.ts";
+import { SunTimesUpdater, sunTimesSettingsFromEnv } from "./sun/sunTimes.ts";
 
 async function main(): Promise<void>
 {
   loadEnv();
   const config = configFromEnv();
+  const sunTimesSettings = sunTimesSettingsFromEnv();
   const pool = createPool(config.database);
   const historyPool = createPool(config.database, 7);
   const subscriptionPool = createPool(config.database, 4, 2000);
   const app = await createServer(pool, config.websiteSecret, historyPool,
     config.parserApiSecret ? { url: config.parserUrl, secret: config.parserApiSecret } : null,
     config.parserNotificationSecret, subscriptionPool);
+  const sunTimes = sunTimesSettings ? new SunTimesUpdater(pool, sunTimesSettings) : null;
+  if(sunTimes) app.addHook("onClose", async () => { await sunTimes.stop(); });
+  else app.log.warn("Sun-time fetching is disabled because LATITUDE and LONGITUDE are not configured");
   const connectionAlerts = config.parserApiSecret
     ? new ConnectionAlertMonitor(pool, app.topicHub, { url: config.parserUrl, secret: config.parserApiSecret },
       (error) => app.log.error({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Connection alert reconciliation failed"))
@@ -36,6 +41,7 @@ async function main(): Promise<void>
     connectionAlerts?.start();
     boardErrors.start();
     configurationAlerts.start();
+    if(sunTimes) void sunTimes.start();
   }
   catch(error)
   {

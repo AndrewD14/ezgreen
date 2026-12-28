@@ -1,6 +1,6 @@
-import { formatCommand } from "../serial/commands.js";
+import { formatCommand } from "ezgreen-parser/protocol";
 import type pg from "pg";
-import { localDay, type SunTimesSettings } from "./sunTimes.js";
+import { localDay, type SunTimesSettings } from "./sunTimes.ts";
 
 export interface ZoneSchedule
 {

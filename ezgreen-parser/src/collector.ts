@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { realpathSync } from "node:fs";
 import { messageKey, parseMessage, type ErrorMessage, type ParsedMessage } from "./serial/serialProtocol.js";
 import { CommandSequencer } from "./serial/commandSequencer.js";
-import { parseCommand, type ParsedCommand } from "./serial/commands.js";
+import { formatCommand, parseCommand, type ParsedCommand } from "./serial/commands.js";
 import {
   listPorts,
   SerialDevice,
@@ -58,6 +58,7 @@ export interface CollectorOptions
   configs?: SerialDeviceConfig[];
   loadConfigs?: () => Promise<SerialDeviceConfig[]>;
   simulatorEnabled?: boolean;
+  clockSyncOnConnect?: boolean;
   /** How often to re-scan ports and (re)open configured devices. */
   discoveryIntervalMs?: number;
 }
@@ -82,6 +83,7 @@ export class Collector extends EventEmitter<CollectorEvents>
   private readonly loadConfigs?: () => Promise<SerialDeviceConfig[]>;
   private readonly discoveryIntervalMs: number;
   private readonly simulatorEnabled: boolean;
+  private readonly clockSyncOnConnect: boolean;
   private readonly devices = new Map<string, SerialDevice>();
   private readonly latestByDevice = new Map<string, Map<string, ReadingRecord>>();
   private readonly errorsByDevice = new Map<string, Map<string, ReadingRecord>>();
@@ -109,6 +111,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     this.loadConfigs = options.loadConfigs;
     this.discoveryIntervalMs = options.discoveryIntervalMs ?? 5000;
     this.simulatorEnabled = options.simulatorEnabled ?? false;
+    this.clockSyncOnConnect = options.clockSyncOnConnect ?? false;
     for(const config of this.configs)
       if(config.maintenanceDisabled) this.maintenanceDisabled.add(config.name);
     this.setMaxListeners(0);
@@ -255,6 +258,16 @@ export class Collector extends EventEmitter<CollectorEvents>
         throw new ParserApiRequestError("busy", "A newer maintenance request superseded this one");
       throw error;
     }
+  }
+
+  async syncClocks(): Promise<void>
+  {
+    await Promise.all(this.configs.map(async (config) => {
+      const device = this.devices.get(config.name);
+      if(config.enabled === false || this.maintenanceDisabled.has(config.name) ||
+        !config.boardType || !device?.isOpen) return;
+      await this.writeClock(config, device);
+    }));
   }
 
   setMaintenance(name: string, disabled: boolean): Promise<void>
@@ -476,7 +489,11 @@ export class Collector extends EventEmitter<CollectorEvents>
     });
 
     device.on("status", (status) => {
-      if(status === "connected") this.everConnected.add(config.name);
+      if(status === "connected")
+      {
+        this.everConnected.add(config.name);
+        if(this.clockSyncOnConnect) void this.writeClock(config, device);
+      }
       else this.tests.get(config.name)?.finish({ status: "disconnected" });
 
       this.recordConnection(config.name, device.path, status);
@@ -493,6 +510,31 @@ export class Collector extends EventEmitter<CollectorEvents>
     });
 
     await this.tryOpen(device);
+  }
+
+  private async writeClock(config: SerialDeviceConfig, device: SerialDevice): Promise<void>
+  {
+    if(!config.boardType) return;
+    const now = new Date();
+    const args = [now.getFullYear(), now.getMonth() + 1, now.getDate(),
+      now.getHours(), now.getMinutes(), now.getSeconds()] as const;
+    const command = config.boardType === "plant" ? formatCommand("plant.clock", ...args) :
+      config.boardType === "environment" ? formatCommand("environment.clock", ...args) :
+        formatCommand("window.clock", ...args);
+    try
+    {
+      await device.write(command, () =>
+        this.running && this.devices.get(config.name) === device && config.enabled !== false &&
+        !this.maintenanceDisabled.has(config.name));
+    }
+    catch(error)
+    {
+      this.emit("deviceError", {
+        device: config.name,
+        path: device.path,
+        error: error instanceof Error ? error : new Error(String(error)),
+      });
+    }
   }
 
   private handleLine(name: string, device: SerialDevice, line: string, boardType?: BoardType): void

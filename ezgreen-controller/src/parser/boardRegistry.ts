@@ -1,5 +1,5 @@
 import type pg from "pg";
-import type { BoardType } from "../serial/boardType.js";
+import type { BoardType } from "ezgreen-parser/protocol";
 
 export interface RegisteredBoard
 {
@@ -16,7 +16,7 @@ export interface RegisteredBoard
 export async function loadBoardRegistry(pool: pg.Pool): Promise<RegisteredBoard[]>
 {
   const result = await pool.query<RegisteredBoard>(`
-    SELECT id, name, board_type AS type, port_path AS "portPath", baud_rate AS "baudRate",
+    SELECT id::text, name, board_type AS type, port_path AS "portPath", baud_rate AS "baudRate",
            enabled, maintenance_disabled AS "maintenanceDisabled"
     FROM boards WHERE deleted_at IS NULL ORDER BY id
   `);

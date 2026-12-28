@@ -9,22 +9,28 @@ set the local database settings, and configure a random
 For example, generate one locally with
 `node -p "require('node:crypto').randomBytes(32).toString('base64url')"`.
 Never commit the real secret.
-The parser API URL defaults to `http://127.0.0.1:8782`; the parser command
-API itself is not implemented yet. To use live parser diagnostics, configure
-the parser's separate `PARSER_API_SECRET` in both services and enable its
-read-only API. The parser and website secrets must differ.
+The parser API URL defaults to `http://127.0.0.1:8782`. To use parser commands
+and live diagnostics, configure the parser's separate `PARSER_API_SECRET` in
+both services and enable its API. The parser and website secrets must differ.
 `PARSER_NOTIFICATION_SECRET` configures the separate parser notification
-authentication boundary. Committed board-error reports can create grouped
+authentication boundary. The parser submits typed reading, diagnostic, and
+connection records to `/internal/parser/events`; the Controller/API validates
+and persists them before accepting them. Committed board-error reports can create grouped
 alerts and signal `alert` and applicable broad page topics. Verified, committed
 plant-moisture and environmental measurements, equipment states, and window
 states signal their broad page topics without resource IDs; zone temperature
 and humidity also signal `dashboard`.
-Other parser events still return 503. The parser drops failed notifications. A separate database
+Parser notifications remain a separate post-persistence request, and the parser
+currently retains a local retry journal until Controller-owned recovery is
+implemented. A separate database
 monitor reconciles post-baseline stored board errors in batches of up to 50
 about every five seconds, independently of parser diagnostics. It skips cleared
 reports, records malformed reports for ADMIN diagnostics and logs them, and
 retries database failures. Refresh delivery is best-effort; error clearing is
 not implemented.
+Controller-owned durable outage recovery is still tracked by CT-025/CT-026.
+Database failures return an error so the parser retries; the Controller does
+not yet durably stage those events or send the outage emergency notice.
 
 When parser diagnostics are configured and enabled, the controller checks
 connection state about every five seconds. It opens an alert only when the
@@ -50,14 +56,33 @@ implemented. See
 Alert reads expose board-error source details as `boardError`; history stream
 rows use `parser_error_source`.
 
-Apply the parser's database migrations before using this controller. Migration
-`012` renames active `developer` and `regular` roles to `ADMIN` and `USER`
+The Controller/API owns PostgreSQL access and all database tooling. Set
+`PGHOST`, `PGPORT`, `PGDB`, `PGUSER`, and `PGPASS` in `.env`, then run
+`npm run db:migrate`. Migrations run transactionally in order and record
+applied versions in `schema_migrations`. To create an isolated E2E database,
+set `E2E_DB_NAME` to a name ending in `_e2e` and run `npm run db:e2e:create`.
+`npm run db:e2e:reset` erases only that database's public schema, reapplies
+migrations, and loads simulator fixtures; it refuses a name matching `PGDB`.
+Alternatively, copy `.env.e2e.example` to `.env.e2e` and run
+`node --env-file=.env.e2e scripts/reset-e2e-db.mjs`. Never commit real
+environment files or put real data in the E2E database.
+For development data, use a separate database whose name ends in `_dev` or
+`_e2e`, set `NODE_ENV=development`, and run `npm run db:seed` (optionally
+`npm run db:seed -- --days 14`).
+
+Migration `012` renames active `developer` and `regular` roles to `ADMIN` and `USER`
 without changing role IDs or assignments. It stops if the corresponding new
 role already exists, so conflicting assignments can be reviewed before retrying.
 Migration `014` adds board-alert grouping and notification receipts; `015`
 adds disconnection-alert state. Migration `016` sets a locked baseline so
 existing error reports remain diagnostic history, and adds reconciliation
 receipts for new reports.
+
+Build `ezgreen-parser` first: the Controller uses its local `protocol` and
+`events` package exports. Set both `LATITUDE` and `LONGITUDE` in the
+Controller environment to enable the sun-time updater. It fetches missing
+days for the next 30 days and retries failures. Show an attribution link to
+sunrise-sunset.org wherever its data is displayed.
 
 ```text
 npm install
@@ -67,6 +92,11 @@ npm run typecheck
 npm run build
 npm start
 ```
+
+PostgreSQL integration tests are opt-in. They create and drop uniquely named
+`_e2e` databases and require a local PostgreSQL role permitted to create
+databases. Set `RUN_DATABASE_INTEGRATION=1` in the environment before running
+`npm test`; use disposable credentials and never point `PGDB` at an E2E name.
 
 `GET /health` is an unauthenticated liveness check, not a database or parser
 readiness check. The trusted website server can call `GET /internal/me` with
@@ -113,7 +143,7 @@ chunk size, and receipt time. The parser currently encodes its decoded line
 as UTF-8 rather than retaining the original serial bytes. These records use
 recorded board names, so renaming or reusing a
 name can affect filtering; they do not track board IDs historically. Current
-board state, latest source messages, and parser database status are not yet
+board state, latest source messages, and parser-to-Controller link status are not yet
 available from these persisted-data routes.
 Error reports include their stored source, code, details, receipt time, stored
 clear time, and `reconciliationFailure` (null unless reconciliation rejected

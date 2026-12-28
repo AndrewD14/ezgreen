@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { formatCommand } from "../serial/commands.js";
+import { formatCommand } from "ezgreen-parser/protocol";
 
 type Position = "front" | "side" | "top";
 const positions: Record<Position, "f" | "s" | "t"> = { front: "f", side: "s", top: "t" };

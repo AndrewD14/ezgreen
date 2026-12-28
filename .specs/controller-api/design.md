@@ -20,9 +20,9 @@ Website server (client-facing routes)
         |
         v  localhost
 Controller/API -----------------> PostgreSQL
-        |                              ^
-        v  localhost                   |
-      Parser --------------------------+
+        ^  localhost
+        |
+      Parser
         |
         v  USB serial
 Arduino boards
@@ -33,8 +33,12 @@ Arduino boards
   Controller/API; clients cannot choose their own trusted user identity or
   roles. The website server does not connect directly to PostgreSQL or the
   parser.
-- The Controller/API reads PostgreSQL, validates and authorizes requests,
-  maps business actions to board-specific operations, and invokes the parser.
+-   The Controller/API is the sole runtime service that connects to PostgreSQL.
+  It validates and authorizes requests, maps business actions to board-specific
+  operations, and invokes the parser. The parser requests registry and
+  configuration snapshots and submits readings and diagnostics through
+  authenticated internal endpoints; neither the parser nor client-facing
+  services open PostgreSQL connections.
 - The parser owns serial links and writes parsed data as specified by PAR.
 - Neither clients nor the Controller/API access parser serial ports directly.
 
@@ -89,32 +93,49 @@ Same-board commands are sequenced; independent boards can proceed in parallel.
 
 PostgreSQL is the persisted source for application-visible configuration,
 history, users, permissions, alerts, and notification preferences. The parser
-records sensor and diagnostic data and notifies the Controller/API after
-committed writes. Configuration-changing requests must make the database
-result and board synchronization status separately visible.
+owns serial collection and board I/O; it submits typed readings, diagnostics,
+connection events, and command outcomes to the Controller/API. The Controller
+validates and persists those events, and publishes client refreshes only after
+commit. Configuration-changing requests report the database result and board
+synchronization result separately.
 
-When PostgreSQL is unavailable, the controller sends one database-outage
-notice to connections already authorized before the outage. This emergency
-notice is an exception to store-before-signal: it cannot depend on a working
-database, and it is not a claim that data was committed. Do not repeatedly
-signal the same outage for each failed insert.
+The Controller/API keeps an in-memory cache of the last committed active
+configuration for each board. It warms the cache from PostgreSQL during
+startup. The cache is a fast serving copy, not a second source of truth.
 
-Eligible user changes are durably staged in local recovery file storage with
-a pending result. Allow staging only for a valid session whose relevant
-permission was verified before the outage; re-check the account, permissions,
-and current constraints after recovery before applying an action. No queued
-user-initiated board command is sent during the outage. Replayed configuration
-is committed before its board command is sent; board write and confirmation remain distinct.
-Rejected or conflicting entries must have a visible failure outcome.
+For a user configuration change, the Controller/API commits the requested
+mutation first, then reloads the complete configuration snapshot for the
+affected board from PostgreSQL and replaces that board's cache entry. Only
+after the reload succeeds does it ask the parser to apply the snapshot. Parser
+initialization and reconnect requests may use the cached last-committed
+snapshot. The parser serializes board commands and reports the result; it does
+not read PostgreSQL or decide that a database mutation succeeded.
+
+When PostgreSQL is unavailable, the Controller sends one database-outage
+notice to already-authorized website and mobile clients. This emergency notice
+is an exception to store-before-signal: it cannot depend on a working database
+and is not a claim that data was committed. Do not repeatedly signal the same
+outage for each failed write.
+
+Parser events that cannot be committed are durably staged in Controller-owned
+recovery files and are acknowledged to the parser only after durable staging.
+On recovery, replay uses their stable event IDs and sends client refreshes only
+after commit. Eligible user changes are also durably staged with a pending
+result. Allow staging only for a valid session whose relevant permission was
+verified before the outage; re-check the account, permissions, and current
+constraints after recovery before applying an action. No queued user-initiated
+board command is sent during the outage. Replayed configuration is committed
+and its full snapshot reloaded before the parser is asked to apply it; board
+write and confirmation remain distinct. Rejected or conflicting entries must
+have a visible failure outcome.
 
 Recovery files contain only required structured operation data rather than
 executable SQL, and must be protected from unauthorized local access.
-Durable identifiers and transactional deduplication are required for an
-uncertain commit or a crash during replay. Preserve retained work and report
-storage, capacity, and replay errors explicitly. Delete a recovery file only
-after all entries have been durably processed, including recording failures.
-Parser readings and diagnostics follow PAR-033; the exact file layout and
-coordination between services remain implementation work.
+Durable identifiers and transactional deduplication are required for uncertain
+commits or a crash during replay. Preserve retained work and report storage,
+capacity, and replay errors explicitly. Delete a recovery file only after all
+entries have been durably processed, including recording failures. The parser
+does not create or manage database-outage recovery files.
 
 Soft delete is the only application delete operation. Deleted resources leave
 active configuration and views but retain rows and history. Restore is
@@ -122,42 +143,53 @@ rejected if required hardware conflicts with an active resource; otherwise its
 configuration is sent to the board and any synchronization failure remains
 visible.
 
-The exact transaction/outbox approach for coordinating saved configuration,
-board commands, and notifications is unresolved. The design must not present a
-partial operation as entirely successful.
+The required ordering is fixed: commit the configuration mutation, reload the
+complete board snapshot, update the cache, then ask the parser to apply it.
+The exact transaction/outbox implementation for coordinating that sequence
+and notifications remains open; the design must not present a partial
+operation as entirely successful.
 
 ## Live refresh
 
-The parser sends internal change, alert, and status events to the
-Controller/API. After a successful write, the Controller/API maps the changed
-resource to every relevant broad and narrow topic and relays refresh-only
-signals through the website server to authorized subscribers. Client payloads
-do not carry authoritative readings; clients re-fetch via normal routes.
+The parser submits typed records and then change, alert, or status notifications
+to the Controller/API. The Controller/API validates and persists records; after
+a successful database commit it maps the changed resource to relevant topics
+and relays refresh-only signals through the website server to authorized
+subscribers. Client payloads do not carry authoritative readings; clients
+re-fetch via normal routes.
 
 The internal endpoint is `POST /internal/parser/events`, on the loopback
 Controller/API listener (default parser URL `http://127.0.0.1:8781/internal/parser/events`).
-Events use the parser contract in [parser design](../parser/design.md), with
-an `eventId` UUID on each notification: `change` carries `board`, `kind`,
-`key`, `item`, and `at`; `alert` carries
+Record submissions use `{ eventId, type, record }` for `reading`, `unparsed`,
+or `connection`; after the Controller commits the record, the parser sends a
+separate notification with the same `eventId`. `change` carries `board`,
+`kind`, `key`, `item`, and `at`; `alert` carries
 `source`, `board`, `kind`, `key`, `message`, `at`, and optional board-error
-`detail`; `status` carries a board or database state. The endpoint must
+`detail`; `status` carries a board or Controller/API link state. The endpoint must
 validate these payloads, handle duplicate or missed notifications safely,
-and return a successful HTTP status after accepting an event.
+and return a successful HTTP status after accepting an event. The current
+record route decodes events with the shared parser protocol and persists them
+through `src/parser/eventStore.ts`; a database failure is returned to the
+parser, whose local retry journal is transitional. Controller-owned durable
+outage staging remains CT-025.
 The parser sends a separate `PARSER_NOTIFICATION_SECRET` in
 `x-ezgreen-parser-secret` and refuses redirects. The controller endpoint and
 verification of this secret now reject invalid identities and malformed event
 envelopes. Committed board-error notifications are validated against the
-stored error and can create grouped alerts. Plant-moisture and environmental
-sensor/zone measurements, equipment states, and window states are validated
-against stored readings and signal their broad page topics; zone temperature and humidity also signal the
-dashboard. Other valid events return 503. Other individual message payloads are not yet
-fully validated. Parser, parser
-API, and website secrets must be independently generated.
-Committed events reuse the parser recovery journal ID when available; other
-notifications receive a fresh ID. Board-error receipts deduplicate IDs in
-the alert transaction and reject reuse with different content. These IDs do
-not recover dropped notifications; the board-error database monitor reconciles
-eligible stored reports independently.
+stored error and can create grouped alerts. Plant-moisture, water-level, and
+environmental sensor/zone measurements, equipment states, and window states
+are validated against stored readings and signal their broad page topics;
+zone temperature and humidity also signal the dashboard. Board and Controller
+status notifications are accepted without persistence. Connection and unparsed
+notifications are checked against committed records, but some event types lack
+a client topic refresh mapping.
+Parser, parser API, and website secrets must be independently generated.
+Each parser event carries a stable ID reused when the parser retries an
+uncertain submission. Controller-owned recovery files preserve that ID during
+database replay; transactional receipts deduplicate it and reject reuse with
+different content. The parser does not own recovery files or database receipts.
+The board-error database monitor reconciles eligible stored reports
+independently.
 
 The core topic names are `dashboard`, `plant`, `environment`, and `alert`,
 with resource-specific topics such as `plant/{id}`. Plant changes signal
@@ -406,10 +438,10 @@ is the monitor's detection time. Other live states do not imply reconnection.
 The monitor logs failures and cannot reconcile when diagnostics are unavailable;
 it does not infer a live state from old database events.
 
-Persist alerts independently from notification delivery. Connected clients
-receive authorized alert refresh signals. The database-outage notice described
-above is the exception while persistence is unavailable. A mobile
-notification is a separate delivery path and follows all three constraints:
+Persist alerts independently from notification delivery. Connected website and mobile clients receive authorized alert refresh
+signals. The database-outage notice described above is the exception while
+persistence is unavailable. Background mobile notification is a separate
+delivery path and follows all three constraints:
 
 1. Only categories designated important may be delivered while the app is
    backgrounded or closed.

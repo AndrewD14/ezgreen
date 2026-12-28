@@ -11,7 +11,7 @@ export interface ParserSnapshot
     readings: object[];
     errors: object[];
   }[];
-  databaseState: "connected" | "disconnected" | null;
+  controllerState: "connected" | "disconnected" | null;
 }
 
 function object(value: unknown): value is Record<string, unknown>
@@ -30,7 +30,7 @@ function validRecord(value: unknown, device: string, error: boolean): boolean
 function validSnapshot(value: unknown): value is ParserSnapshot
 {
   if(!object(value) || !Array.isArray(value.boards) ||
-    (value.databaseState !== null && value.databaseState !== "connected" && value.databaseState !== "disconnected")) return false;
+    (value.controllerState !== null && value.controllerState !== "connected" && value.controllerState !== "disconnected")) return false;
   const devices = new Set<string>();
   return value.boards.every((board: unknown) => {
     if(!object(board) || typeof board.device !== "string" || !board.device || board.device.includes("\0") ||

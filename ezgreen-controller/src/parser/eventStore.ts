@@ -1,20 +1,21 @@
 import { createHash } from "node:crypto";
 import type pg from "pg";
-import type { ConnectionRecord, ReadingRecord, ReadingSink, UnparsedRecord } from "./sink.js";
-import { validPlantId } from "./sink.js";
+import { validPlantId, type ConnectionRecord, type ReadingRecord, type ReadingSink, type UnparsedRecord } from "ezgreen-parser/events";
 
 type Queryable = Pick<pg.Pool, "query">;
 
 /** Writes collector events to Postgres after migrations have been applied. */
-export class PgSink implements ReadingSink
+export class ParserEventStore implements ReadingSink
 {
   private readonly lastStored = new Map<string, Map<string, string>>();
   private readonly pending = new Map<string, Promise<void>>();
   private readonly uncertainReading = new Map<string, { id: string; record: string }>();
   private readonly missingPlantIdentity = new Set<string>();
+  private readonly pool: pg.Pool;
 
-  constructor(private readonly pool: pg.Pool)
+  constructor(pool: pg.Pool)
   {
+    this.pool = pool;
   }
 
   reading(record: ReadingRecord, eventId?: string): Promise<boolean>
@@ -199,8 +200,13 @@ export class PgSink implements ReadingSink
 
   async close(): Promise<void>
   {
-    await Promise.all(this.pending.values());
+    await this.flush();
     await this.pool.end();
+  }
+
+  async flush(): Promise<void>
+  {
+    await Promise.all(this.pending.values());
   }
 
   private enqueue<T>(device: string, operation: () => Promise<T>): Promise<T>

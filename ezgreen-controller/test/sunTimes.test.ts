@@ -1,6 +1,6 @@
 import pg from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SunTimesUpdater, sunTimesSettingsFromEnv } from "../../src/sun/sunTimes.js";
+import { SunTimesUpdater, sunTimesSettingsFromEnv } from "../src/sun/sunTimes.ts";
 
 describe("sun times", () =>
 {
@@ -110,6 +110,26 @@ describe("sun times", () =>
     await vi.advanceTimersByTimeAsync(1000);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(stored.size).toBe(1);
-    updater.stop();
+    await updater.stop();
+  });
+
+  it("waits for an in-flight update before shutdown and does not reschedule", async () =>
+  {
+    const { pool, stored } = fakeDatabase();
+    let resolveFetch: ((value: Response) => void) | undefined;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { resolveFetch = resolve; })));
+    const updater = new SunTimesUpdater(pool, { lat: 0, lng: 0 }, { daysAhead: 1 });
+    const started = updater.start();
+    await vi.waitFor(() => expect(resolveFetch).toBeDefined());
+
+    let stopped = false;
+    const stopping = updater.stop().then(() => { stopped = true; });
+    await Promise.resolve();
+    expect(stopped).toBe(false);
+    if(!resolveFetch) throw new Error("Fetch did not start");
+    resolveFetch(response("2026-01-01"));
+    await Promise.all([started, stopping]);
+    expect(stored.has("2026-01-01")).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

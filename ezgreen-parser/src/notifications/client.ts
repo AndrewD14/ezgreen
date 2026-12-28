@@ -6,12 +6,12 @@ export type ParserNotification = (
   | { type: "change"; board: string; kind: string; key: string; item: ParsedMessage | { reason: string; path: string } | { event: "connected" | "disconnected"; path: string }; at: string }
   | { type: "alert"; source: "board" | "database" | "serial"; board: string; message: string; kind: string; key: string; at: string; detail?: ParsedMessage }
   | { type: "status"; component: "board"; board: string; state: SerialDeviceStatus; path: string; wasConnected: boolean; at: string }
-  | { type: "status"; component: "database"; state: "connected" | "disconnected"; at: string }
+  | { type: "status"; component: "controller"; state: "connected" | "disconnected"; at: string }
 ) & { eventId?: string };
 
 export interface NotificationPublisher
 {
-  send(event: ParserNotification): void;
+  send(event: ParserNotification): Promise<void> | void;
 }
 
 export class NotificationClient implements NotificationPublisher
@@ -38,19 +38,16 @@ export class NotificationClient implements NotificationPublisher
     this.secret = secret;
   }
 
-  send(event: ParserNotification): void
+  async send(event: ParserNotification): Promise<void>
   {
-    void fetch(this.url, {
+    const response = await fetch(this.url, {
       method: "POST",
       headers: { "content-type": "application/json", "x-ezgreen-parser-secret": this.secret },
       body: JSON.stringify({ ...event, eventId: event.eventId ?? randomUUID() }),
       redirect: "error",
       signal: AbortSignal.timeout(this.timeoutMs),
-    }).then(async (response) => {
-      if(response.body) await response.body.cancel();
-      if(!response.ok) throw new Error(`Controller returned HTTP ${response.status}`);
-    }).catch((error: unknown) => {
-      console.error("[controller] notification dropped:", error instanceof Error ? error.message : error);
     });
+    if(response.body) await response.body.cancel();
+    if(!response.ok) throw new Error(`Controller returned HTTP ${response.status}`);
   }
 }

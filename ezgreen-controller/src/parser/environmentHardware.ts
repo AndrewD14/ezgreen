@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { formatCommand } from "../serial/commands.js";
+import { formatCommand } from "ezgreen-parser/protocol";
 
 interface DeviceRow
 {
@@ -38,7 +38,7 @@ function address(value: string | null, device: string): [string, string]
 {
   const match = value?.match(/^(?:0x)?([0-9a-f])([0-9a-f])$/i);
   if(!match) throw new Error(`Missing or invalid ${device} I2C address`);
-  return [match[1], match[2]];
+  return [match[0].slice(-2, -1), match[0].slice(-1)];
 }
 
 /** Plans environmental hardware only; settings, schedules and transmission are separate. */

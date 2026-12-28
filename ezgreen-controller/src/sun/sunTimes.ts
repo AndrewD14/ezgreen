@@ -68,9 +68,11 @@ interface SunDay
 
 class RateLimitedError extends Error
 {
-  constructor(public readonly retryAfterMs: number)
+  readonly retryAfterMs: number;
+  constructor(retryAfterMs: number)
   {
     super(`rate limited; retry after ${Math.round(retryAfterMs / 1000)}s`);
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -123,6 +125,8 @@ function sleep(ms: number): Promise<void>
 
 export class SunTimesUpdater
 {
+  private readonly pool: pg.Pool;
+  private readonly settings: SunTimesSettings;
   private readonly daysAhead: number;
   private readonly batchSize: number;
   private readonly batchPauseMs: number;
@@ -131,14 +135,17 @@ export class SunTimesUpdater
   private readonly endpoint: string;
   private timer: NodeJS.Timeout | null = null;
   private syncing: Promise<boolean> | null = null;
+  private running: Promise<void> | null = null;
   private stopped = false;
 
   constructor(
-    private readonly pool: pg.Pool,
-    private readonly settings: SunTimesSettings,
+    pool: pg.Pool,
+    settings: SunTimesSettings,
     options: SunTimesOptions = {},
   )
   {
+    this.pool = pool;
+    this.settings = settings;
     this.daysAhead = options.daysAhead ?? 30;
     this.batchSize = options.batchSize ?? 5;
     this.batchPauseMs = options.batchPauseMs ?? 2000;
@@ -150,18 +157,20 @@ export class SunTimesUpdater
   /** Syncs now, then once a day shortly after local midnight. */
   start(): Promise<void>
   {
+    if(this.running) return this.running;
     this.stopped = false;
-
-    return this.runAndSchedule();
+    this.running = this.runAndSchedule().finally(() => { this.running = null; });
+    return this.running;
   }
 
-  stop(): void
+  async stop(): Promise<void>
   {
     this.stopped = true;
 
     if(this.timer) clearTimeout(this.timer);
 
     this.timer = null;
+    await this.running;
   }
 
   /** Fetches and stores every missing day in [today, today + daysAhead). Resolves true when nothing is missing afterwards. */
@@ -195,7 +204,10 @@ export class SunTimesUpdater
     // A minute past midnight so the new 30th day is fetched soon after it comes into range.
     const delay = complete ? msUntilNextLocalMidnight(new Date()) + 60_000 : this.retryDelayMs;
 
-    this.timer = setTimeout(() => void this.runAndSchedule(), delay);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.start();
+    }, delay);
     console.info(`[sun] next check in ${Math.round(delay / 60_000)} min`);
   }
 
@@ -203,7 +215,7 @@ export class SunTimesUpdater
   {
     const today = new Date();
     const wanted = Array.from({ length: this.daysAhead }, (_, i) => localDay(addDays(today, i)));
-    const stored = await this.storedDays(wanted[0], wanted[wanted.length - 1]);
+    const stored = await this.storedDays(localDay(today), localDay(addDays(today, this.daysAhead - 1)));
     const missing = wanted.filter((day) => !stored.has(day));
 
     if(missing.length === 0)

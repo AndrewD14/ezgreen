@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planSchedules, type ScheduleSunDay, type ZoneSchedule } from "../../src/sun/schedules.js";
+import { planSchedules, type ScheduleSunDay, type ZoneSchedule } from "../src/sun/schedules.ts";
 
 const now = new Date(2026, 4, 10, 2, 0);
 const sunDay = (day: string, sunriseHour: number, sunsetHour: number): ScheduleSunDay => ({

@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { formatCommand } from "../serial/commands.js";
+import { formatCommand } from "ezgreen-parser/protocol";
 
 interface BoardRow
 {

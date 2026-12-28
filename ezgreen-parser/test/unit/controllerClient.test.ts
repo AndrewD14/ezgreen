@@ -1,0 +1,107 @@
+import { once } from "node:events";
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import { describe, expect, it } from "vitest";
+import { ParserControllerClient } from "../../src/controller/client.js";
+
+const secret = "controller-parser-secret-0123456789";
+
+describe("parser Controller client", () =>
+{
+  it("requests and validates the registry using the shared parser secret", async () =>
+  {
+    let path: string | undefined;
+    let auth: string | undefined;
+    const server = createServer((request, response) => {
+      path = request.url;
+      auth = request.headers["x-ezgreen-parser-secret"] as string | undefined;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ boards: [{
+        id: "12", name: "plant-board", type: "plant", portPath: "/dev/ttyP1",
+        baudRate: 1000000, enabled: true, maintenanceDisabled: false,
+      }] }));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    try
+    {
+      const client = new ParserControllerClient(`http://127.0.0.1:${address.port}`, secret);
+      await expect(client.boards()).resolves.toEqual([{
+        id: "12", name: "plant-board", type: "plant", portPath: "/dev/ttyP1",
+        baudRate: 1000000, enabled: true, maintenanceDisabled: false,
+      }]);
+      expect(path).toBe("/internal/parser/boards");
+      expect(auth).toBe(secret);
+    }
+    finally
+    {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("rejects malformed registry responses and non-loopback controller URLs", async () =>
+  {
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ boards: [{ id: "12", name: "bad", type: "unknown" }] }));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    try
+    {
+      await expect(new ParserControllerClient(`http://127.0.0.1:${address.port}`, secret).boards())
+        .rejects.toThrow("invalid board registry");
+      expect(() => new ParserControllerClient("http://192.0.2.1:8781", secret)).toThrow("loopback");
+    }
+    finally
+    {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("submits a recovery event and requires durable acceptance", async () =>
+  {
+    let path: string | undefined;
+    let auth: string | undefined;
+    let body: unknown;
+    const server = createServer((request, response) => {
+      path = request.url;
+      auth = request.headers["x-ezgreen-parser-secret"] as string | undefined;
+      let raw = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk: string) => { raw += chunk; });
+      request.on("end", () => {
+        body = JSON.parse(raw);
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ accepted: true, changed: true }));
+      });
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const eventId = randomUUID();
+    try
+    {
+      const client = new ParserControllerClient(`http://127.0.0.1:${address.port}`, secret);
+      await expect(client.submitEvent({
+        id: eventId, type: "connection",
+        record: { device: "plant-board", path: "/dev/ttyP1", event: "connected", at: new Date("2026-01-01T00:00:00.000Z") },
+      })).resolves.toBe(true);
+      expect(path).toBe("/internal/parser/events");
+      expect(auth).toBe(secret);
+      expect(body).toEqual({
+        eventId, type: "connection",
+        record: { device: "plant-board", path: "/dev/ttyP1", event: "connected", at: "2026-01-01T00:00:00.000Z" },
+      });
+    }
+    finally
+    {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+});

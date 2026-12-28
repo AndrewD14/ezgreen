@@ -1,5 +1,5 @@
 -- Initial ezgreen database schema. Apply with: npm run db:migrate
--- Measurement/event tables are written by ezgreen-parser (src/sinks/pgSink.ts); configuration tables
+-- Measurement/event tables are written by ezgreen-controller (src/parser/eventStore.ts); configuration tables
 -- (plant_sensors, environment_sensors, water_level_sensors, ...) are written by the website.
 
 -- Sensor hardware registered by the IT person: a row means the sensor is wired to a board and configured.

@@ -10,14 +10,14 @@ import { pipeline } from "node:stream/promises";
 import pg from "pg";
 import WebSocket from "ws";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { databaseSettings } from "../../ezgreen-parser/scripts/database.mjs";
+import { databaseSettings } from "../scripts/database.mjs";
 import { createPool } from "../src/db.ts";
 import { createServer } from "../src/server.ts";
 import { authorize } from "../src/authorization.ts";
 import { downloadHistory } from "../src/history/download.ts";
 import { EventProcessor } from "../../ezgreen-parser/src/notifications/eventProcessor.ts";
 import { NotificationClient, type ParserNotification } from "../../ezgreen-parser/src/notifications/client.ts";
-import { PgSink } from "../../ezgreen-parser/src/sinks/pgSink.ts";
+import { ParserEventStore } from "../src/parser/eventStore.ts";
 import { messageKey, parseMessage } from "../../ezgreen-parser/src/serial/serialProtocol.ts";
 import { ConnectionAlertMonitor, reconcileConnectionAlerts } from "../src/connectionAlerts.ts";
 import { BoardErrorMonitor, InvalidBoardErrorReport, reconcileBoardErrors } from "../src/boardErrorReconciliation.ts";
@@ -25,7 +25,7 @@ import { ConfigurationAlertMonitor, reconcileConfigurationAlerts } from "../src/
 import type { ParserSnapshot } from "../src/parserDiagnostics.ts";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
-const parserRoot = fileURLToPath(new URL("../../ezgreen-parser/", import.meta.url));
+const controllerRoot = fileURLToPath(new URL("../", import.meta.url));
 
 describe.skipIf(!enabled)("PostgreSQL authorization", () =>
 {
@@ -36,7 +36,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
 
   beforeAll(async () =>
   {
-    try { process.loadEnvFile(join(parserRoot, ".env")); }
+    try { process.loadEnvFile(join(controllerRoot, ".env")); }
     catch(error)
     {
       if(!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
@@ -53,7 +53,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     await admin.query(`CREATE DATABASE ${pg.escapeIdentifier(database)} OWNER ${pg.escapeIdentifier(settings.user)}`);
     created = true;
     const migration = spawnSync(process.execPath, ["scripts/migrate.mjs"], {
-      cwd: parserRoot, env: { ...process.env, PGDB: database }, encoding: "utf8",
+      cwd: controllerRoot, env: { ...process.env, PGDB: database }, encoding: "utf8",
     });
     if(migration.status !== 0) throw new Error(`Test database migration failed: ${migration.stderr}`);
   }, 30000);
@@ -93,7 +93,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const role = (name: string): string => roles.rows.find((row) => row.code === name).id;
       await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2), ($3, $4)",
         [id("developer"), role("developer"), id("regular"), role("regular")]);
-      const migration = await readFile(join(parserRoot, "sql", "migrations", "012_application_role_names.sql"), "utf8");
+      const migration = await readFile(join(controllerRoot, "sql", "migrations", "012_application_role_names.sql"), "utf8");
       await pool.query(migration);
       const renamed = await pool.query("SELECT id, code FROM roles ORDER BY id");
       expect(renamed.rows).toEqual([
@@ -409,7 +409,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const messages: object[] = [];
       socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
       const events: ParserNotification[] = [];
-      const processor = new EventProcessor(new PgSink(pool), { send: (event) => events.push(event) });
+      const processor = new EventProcessor(new ParserEventStore(pool), { send: (event) => events.push(event) });
       const write = async (device: string, line: string, at: string) => {
         const message = parseMessage(line, "environment");
         expect(await processor.reading({ device, key: messageKey(message), kind: message.kind,
@@ -477,7 +477,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     let monitor: ConnectionAlertMonitor | null = null;
     const board = (device: string, status: ParserSnapshot["boards"][number]["status"], maintenanceDisabled = false) =>
       ({ device, status, maintenanceDisabled, path: "test", wasConnected: true, readings: [], errors: [] });
-    const snapshot: ParserSnapshot = { databaseState: "connected", boards: [
+    const snapshot: ParserSnapshot = { controllerState: "connected", boards: [
       board("monitor-offline", "disconnected"), board("monitor-recovered", "connected"),
       board("monitor-disabled", "disconnected", true), board("monitor-unknown", "disconnected"),
       board("monitor-db-disabled", "disconnected"),
@@ -541,7 +541,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         VALUES ('monitor-race', 'plant', 'monitor-race-port', 1000000)`);
       await pool.query(`INSERT INTO connection_events (device, path, event)
         VALUES ('monitor-race', 'port', 'disconnected')`);
-      const race: ParserSnapshot = { databaseState: "connected", boards: [board("monitor-race", "disconnected")] };
+      const race: ParserSnapshot = { controllerState: "connected", boards: [board("monitor-race", "disconnected")] };
       expect((await Promise.all([reconcileConnectionAlerts(pool, race), reconcileConnectionAlerts(pool, race)]))
         .sort()).toEqual([false, true]);
       expect((await pool.query(`SELECT count(*)::integer AS count FROM alerts
@@ -728,7 +728,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await vi.waitFor(() => expect(messages).toHaveLength(2));
       expect(messages[1]).toEqual({ type: "refresh", topic: "plant" });
       const parserEvents: ParserNotification[] = [];
-      const processor = new EventProcessor(new PgSink(pool), { send: (event) => parserEvents.push(event) });
+      const processor = new EventProcessor(new ParserEventStore(pool), { send: (event) => parserEvents.push(event) });
       const line = "pm;3;4381;2;124";
       const parsed = parseMessage(line);
       expect(await processor.reading({
@@ -775,7 +775,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const messages: object[] = [];
       socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
       const parserEvents: ParserNotification[] = [];
-      const processor = new EventProcessor(new PgSink(pool), { send: (event) => parserEvents.push(event) });
+      const processor = new EventProcessor(new ParserEventStore(pool), { send: (event) => parserEvents.push(event) });
       const cases = [
         { line: "gt;2;7137;101", topics: ["environment"] },
         { line: "gh;2;4243;102", topics: ["environment"] },
@@ -837,7 +837,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const messages: object[] = [];
       socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
       const parserEvents: ParserNotification[] = [];
-      const processor = new EventProcessor(new PgSink(pool), { send: (event) => parserEvents.push(event) });
+      const processor = new EventProcessor(new ParserEventStore(pool), { send: (event) => parserEvents.push(event) });
       const cases = [
         { board: "state-env", line: "zF;3;on;10" },
         { board: "state-env", line: "zH;3;off;11" },
@@ -875,7 +875,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     const pool = createPool({ ...settings, database });
     const parserSecret = "p".repeat(32);
     const app = await createServer(pool, "x".repeat(32), pool, null, parserSecret);
-    const sink = new PgSink(pool);
+    const sink = new ParserEventStore(pool);
     try
     {
       await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)

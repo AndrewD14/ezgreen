@@ -3,31 +3,34 @@ import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { resetE2eDatabase } from "../../scripts/e2e-reset-runner.mjs";
+import { resetE2eDatabase } from "../scripts/e2e-reset-runner.mjs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { databaseSettings, loadEnv } from "../../scripts/database.mjs";
-import { PgSink } from "../../src/sinks/pgSink.js";
-import type { ReadingSink } from "../../src/sinks/sink.js";
-import { messageKey, parseMessage } from "../../src/serial/serialProtocol.js";
-import { formatCommand } from "../../src/serial/commands.js";
-import { Collector } from "../../src/collector.js";
-import { E2E_BOARDS, Simulator } from "../../src/simulator/simulator.js";
-import { EventProcessor } from "../../src/notifications/eventProcessor.js";
-import { NotificationClient, type ParserNotification } from "../../src/notifications/client.js";
-import { loadSchedulePlan } from "../../src/sun/schedules.js";
-import { loadBoardRegistry } from "../../src/db/boardRegistry.js";
-import { loadPlantConfiguration } from "../../src/db/plantConfiguration.js";
-import { loadEnvironmentHardware } from "../../src/db/environmentHardware.js";
-import { loadWindowConfiguration } from "../../src/db/windowConfiguration.js";
-import { RecoveryJournal } from "../../src/recovery/journal.js";
-import { RecoveryQueue } from "../../src/recovery/queue.js";
-import type { RecoveryEvent } from "../../src/recovery/record.js";
+import { databaseSettings } from "../scripts/database.mjs";
+import { ParserEventStore } from "../src/parser/eventStore.ts";
+import type { ReadingSink } from "ezgreen-parser/events";
+import { messageKey, parseMessage } from "../../ezgreen-parser/src/serial/serialProtocol.js";
+import { formatCommand } from "../../ezgreen-parser/src/serial/commands.js";
+import { Collector } from "../../ezgreen-parser/src/collector.js";
+import { E2E_BOARDS, Simulator } from "../../ezgreen-parser/src/simulator/simulator.js";
+import { EventProcessor } from "../../ezgreen-parser/src/notifications/eventProcessor.js";
+import { NotificationClient, type ParserNotification } from "../../ezgreen-parser/src/notifications/client.js";
+import { loadSchedulePlan } from "../src/sun/schedules.ts";
+import { loadBoardRegistry } from "../src/parser/boardRegistry.ts";
+import { loadPlantConfiguration } from "../src/parser/plantConfiguration.ts";
+import { loadEnvironmentHardware } from "../src/parser/environmentHardware.ts";
+import { loadWindowConfiguration } from "../src/parser/windowConfiguration.ts";
+import { RecoveryJournal } from "../../ezgreen-parser/src/recovery/journal.js";
+import { RecoveryQueue } from "../../ezgreen-parser/src/recovery/queue.js";
+import type { RecoveryEvent } from "../../ezgreen-parser/src/recovery/record.js";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
+const controllerRoot = fileURLToPath(new URL("../", import.meta.url));
 
 describe.skipIf(!enabled)("database migrations", () =>
 {
@@ -37,11 +40,18 @@ describe.skipIf(!enabled)("database migrations", () =>
   let settings: ReturnType<typeof databaseSettings>;
   let admin: pg.Client;
 
-  function runScript(script: string, env: NodeJS.ProcessEnv)
+  function runScript(script: string, env: NodeJS.ProcessEnv, args: string[] = [])
   {
-    const result = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
-
+    const result = runScriptProcess(script, env, args);
     expect(result.status, result.stderr).toBe(0);
+    return result;
+  }
+
+  function runScriptProcess(script: string, env: NodeJS.ProcessEnv, args: string[] = [])
+  {
+    const result = spawnSync(process.execPath, [script, ...args], { cwd: controllerRoot, env, encoding: "utf8" });
+    if(result.error) throw result.error;
+    return result;
   }
 
   async function connect(database: string)
@@ -54,7 +64,11 @@ describe.skipIf(!enabled)("database migrations", () =>
 
   beforeAll(async () =>
   {
-    loadEnv();
+    try { process.loadEnvFile(resolve(controllerRoot, ".env")); }
+    catch(error)
+    {
+      if(!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    }
     settings = databaseSettings();
     admin = new pg.Client({
       ...settings,
@@ -199,12 +213,12 @@ describe.skipIf(!enabled)("database migrations", () =>
     try
     {
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('existing', 'plant', 'sim://127.0.0.1:18602', 1000000)");
-      const failed = spawnSync(process.execPath, ["scripts/seed-dev-data.mjs"], { env, encoding: "utf8" });
+      const failed = runScriptProcess("scripts/seed-dev-data.mjs", env);
       expect(failed.status).not.toBe(0);
       expect((await client.query("SELECT COUNT(*)::int AS count FROM boards WHERE name LIKE 'seed:%'")).rows[0].count).toBe(0);
       await client.query("DELETE FROM boards WHERE name = 'existing'");
       await client.query("ALTER TABLE temperature ADD CONSTRAINT reject_seed CHECK (device <> 'seed:environment')");
-      const lateFailure = spawnSync(process.execPath, ["scripts/seed-dev-data.mjs"], { env, encoding: "utf8" });
+      const lateFailure = runScriptProcess("scripts/seed-dev-data.mjs", env);
       expect(lateFailure.status).not.toBe(0);
       expect((await client.query("SELECT COUNT(*)::int AS count FROM boards WHERE name LIKE 'seed:%'")).rows[0].count).toBe(0);
       expect((await client.query("SELECT COUNT(*)::int AS count FROM app_users")).rows[0].count).toBe(0);
@@ -226,17 +240,17 @@ describe.skipIf(!enabled)("database migrations", () =>
                (SELECT count(*)::int FROM plant_moisture WHERE device = 'seed:plant') AS moisture
       `);
       expect(fixture.rows[0]).toEqual({ boards: 3, devices: 4, plants: 1, zones: 1, schedules: 3, windows: 3, alarms: 1, users: 2, readings: 720, humidity: 720, luminosity: 720, moisture: 720 });
-      const repeat = spawnSync(process.execPath, ["scripts/seed-dev-data.mjs"], { env, encoding: "utf8" });
+      const repeat = runScriptProcess("scripts/seed-dev-data.mjs", env);
       expect(repeat.status).not.toBe(0);
       expect(repeat.stderr).toContain("already exist");
       expect((await client.query("SELECT COUNT(*)::int AS count FROM temperature WHERE device = 'seed:environment'")).rows[0].count).toBe(720);
-      const clear = spawnSync(process.execPath, ["scripts/seed-dev-data.mjs", "--clear"], { env, encoding: "utf8" });
+      const clear = runScriptProcess("scripts/seed-dev-data.mjs", env, ["--clear"]);
       expect(clear.status).not.toBe(0);
       expect((await client.query("SELECT COUNT(*)::int AS count FROM boards WHERE name LIKE 'seed:%'")).rows[0].count).toBe(3);
 
       for(const rejectedEnv of [{ ...env, NODE_ENV: "production" }, { ...env, PGDB: "ezgreen" }])
       {
-        const rejected = spawnSync(process.execPath, ["scripts/seed-dev-data.mjs"], { env: rejectedEnv, encoding: "utf8" });
+        const rejected = runScriptProcess("scripts/seed-dev-data.mjs", rejectedEnv);
         expect(rejected.status).not.toBe(0);
         expect(rejected.stderr).toContain("requires NODE_ENV=development");
       }
@@ -561,7 +575,7 @@ describe.skipIf(!enabled)("database migrations", () =>
   {
     runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[6] });
     const pool = new pg.Pool({ ...settings, database: databases[6] });
-    const sink = new PgSink(pool);
+    const sink = new ParserEventStore(pool);
     try
     {
       const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
@@ -597,7 +611,7 @@ describe.skipIf(!enabled)("database migrations", () =>
   {
     runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
     const pool = new pg.Pool({ ...settings, database: databases[0] });
-    const sink = new PgSink(pool);
+    const sink = new ParserEventStore(pool);
     const line = "bad;\0;\x07;\r";
     try
     {
@@ -620,8 +634,8 @@ describe.skipIf(!enabled)("database migrations", () =>
   {
     runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
     const pool = new pg.Pool({ ...settings, database: databases[0] });
-    const sink = new PgSink(pool);
-    const other = new PgSink(pool);
+    const sink = new ParserEventStore(pool);
+    const other = new ParserEventStore(pool);
     const line = "gw;1;700;1";
     const message = parseMessage(line);
     const record = {
@@ -677,7 +691,7 @@ describe.skipIf(!enabled)("database migrations", () =>
     runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
     const path = await mkdtemp(join(tmpdir(), "ezgreen-replay-test-"));
     const pool = new pg.Pool({ ...settings, database: databases[0] });
-    const sink = new PgSink(pool);
+    const sink = new ParserEventStore(pool);
     const disconnectedServer = createServer((socket) => socket.destroy());
     await new Promise<void>((resolve, reject) => {
       disconnectedServer.once("error", reject);
@@ -685,7 +699,7 @@ describe.skipIf(!enabled)("database migrations", () =>
     });
     const disconnectedAddress = disconnectedServer.address();
     if(!disconnectedAddress || typeof disconnectedAddress === "string") throw new Error("Expected TCP address");
-    const unavailable = new PgSink(new pg.Pool({
+    const unavailable = new ParserEventStore(new pg.Pool({
       ...settings, host: "127.0.0.1", port: disconnectedAddress.port, database: databases[0], connectionTimeoutMillis: 1000,
     }));
     const send = vi.fn();
@@ -765,7 +779,7 @@ describe.skipIf(!enabled)("database migrations", () =>
   {
     runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
     const pool = new pg.Pool({ ...settings, database: databases[0] });
-    const sink = new PgSink(pool);
+    const sink = new ParserEventStore(pool);
     try
     {
       await pool.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('uncertain-test', 'plant', 'test-uncertain-port', 1000000)");
@@ -819,7 +833,7 @@ describe.skipIf(!enabled)("database migrations", () =>
   {
     runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
     const pool = new pg.Pool({ ...settings, database: databases[0] });
-    const sink = new PgSink(pool);
+    const sink = new ParserEventStore(pool);
     try
     {
       await pool.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('window-test', 'window', 'test-window-port', 1000000)");
@@ -852,7 +866,7 @@ describe.skipIf(!enabled)("database migrations", () =>
   {
     runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
     const pool = new pg.Pool({ ...settings, database: databases[0] });
-    const sink = new PgSink(pool);
+    const sink = new ParserEventStore(pool);
     try
     {
       await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES
@@ -912,7 +926,7 @@ describe.skipIf(!enabled)("database migrations", () =>
   {
     runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
     const pool = new pg.Pool({ ...settings, database: databases[0] });
-    const sink = new PgSink(pool);
+    const sink = new ParserEventStore(pool);
     const client = await pool.connect();
     try
     {
@@ -955,7 +969,7 @@ describe.skipIf(!enabled)("database migrations", () =>
     runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
     const path = await mkdtemp(join(tmpdir(), "ezgreen-config-replay-test-"));
     const pool = new pg.Pool({ ...settings, database: databases[0] });
-    const sink = new PgSink(pool);
+    const sink = new ParserEventStore(pool);
     let queue: RecoveryQueue | undefined;
     try
     {
@@ -998,7 +1012,7 @@ describe.skipIf(!enabled)("database migrations", () =>
   {
     runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
     const pool = new pg.Pool({ ...settings, database: databases[0] });
-    const sink = new PgSink(pool);
+    const sink = new ParserEventStore(pool);
     const simulator = new Simulator([{ name: "configuration-simulator", type: "environment", port: 0 }], 0);
     const events: ParserNotification[] = [];
     const failures: unknown[] = [];
@@ -1036,7 +1050,7 @@ describe.skipIf(!enabled)("database migrations", () =>
   {
     runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
     const pool = new pg.Pool({ ...settings, database: databases[0] });
-    const sink = new PgSink(pool);
+    const sink = new ParserEventStore(pool);
     const record = (line: string) =>
     {
       const message = parseMessage(line);
@@ -1063,7 +1077,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       await sink.reading(record("P007;1"));
       await sink.reading(record("dF;3;1;2;3;2"));
       await sink.reading(record("dF;3;1;2;3;2"));
-      const restarted = new PgSink(new pg.Pool({ ...settings, database: databases[0] }));
+      const restarted = new ParserEventStore(new pg.Pool({ ...settings, database: databases[0] }));
       try
       {
         expect(await restarted.reading(record("gw;1;800;7"))).toBe(true);
@@ -1167,10 +1181,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       await client.end();
     }
 
-    const result = spawnSync(process.execPath, ["scripts/migrate.mjs"], {
-      env: { ...process.env, PGDB: databases[2] },
-      encoding: "utf8",
-    });
+    const result = runScriptProcess("scripts/migrate.mjs", { ...process.env, PGDB: databases[2] });
 
     expect(result.status).not.toBe(0);
     const unchanged = await connect(databases[2]);
@@ -1228,16 +1239,14 @@ describe.skipIf(!enabled)("database migrations", () =>
     runScript("scripts/reset-e2e-db.mjs", env);
     expect(await snapshot()).toEqual(first);
 
-    const refused = spawnSync(process.execPath, ["scripts/reset-e2e-db.mjs"], {
-      env: { ...process.env, PGDB: databases[0], E2E_DB_NAME: databases[0] },
-      encoding: "utf8",
+    const refused = runScriptProcess("scripts/reset-e2e-db.mjs", {
+      ...process.env, PGDB: databases[0], E2E_DB_NAME: databases[0],
     });
     expect(refused.status).not.toBe(0);
     expect(await snapshot()).toEqual(first);
 
-    const invalid = spawnSync(process.execPath, ["scripts/reset-e2e-db.mjs"], {
-      env: { ...process.env, E2E_DB_NAME: "not_a_test_database" },
-      encoding: "utf8",
+    const invalid = runScriptProcess("scripts/reset-e2e-db.mjs", {
+      ...process.env, E2E_DB_NAME: "not_a_test_database",
     });
     expect(invalid.status).not.toBe(0);
 
@@ -1258,7 +1267,7 @@ describe.skipIf(!enabled)("database migrations", () =>
   {
     runScript("scripts/reset-e2e-db.mjs", { ...process.env, E2E_DB_NAME: databases[0] });
     const pool = new pg.Pool({ ...settings, database: databases[0] });
-    const sink = new PgSink(pool);
+    const sink = new ParserEventStore(pool);
     const simulator = new Simulator([{ name: "e2e:plant", type: "plant", port: 0 }], 0, 25);
     let collector: Collector | undefined;
     const failures: unknown[] = [];
@@ -1313,7 +1322,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         });
         expect(notifications.some((event) => event.type === "alert" && event.source === "database" && event.board === "not-registered")).toBe(true);
         expect(notifications.some((event) => event.type === "change" && event.board === "not-registered")).toBe(false);
-        expect(notifications.some((event) => event.type === "status" && event.component === "database" && event.state === "disconnected")).toBe(false);
+        expect(notifications.some((event) => event.type === "status" && event.component === "controller" && event.state === "disconnected")).toBe(false);
       }
       finally
       {
@@ -1333,7 +1342,7 @@ describe.skipIf(!enabled)("database migrations", () =>
   {
     runScript("scripts/reset-e2e-db.mjs", { ...process.env, E2E_DB_NAME: databases[0] });
     const pool = new pg.Pool({ ...settings, database: databases[0] });
-    const sink = new PgSink(pool);
+    const sink = new ParserEventStore(pool);
     const simulator = new Simulator([
       { name: "e2e:plant", type: "plant", port: 0 },
       { name: "e2e:environment", type: "environment", port: 0 },
@@ -1396,13 +1405,16 @@ describe.skipIf(!enabled)("database migrations", () =>
     }
   }, 30000);
 
-  it("keeps storing simulated readings when the Controller/API is unavailable", async () =>
+  it("continues processing simulated readings when notifications are rejected", async () =>
   {
     runScript("scripts/reset-e2e-db.mjs", { ...process.env, E2E_DB_NAME: databases[0] });
     const pool = new pg.Pool({ ...settings, database: databases[0] });
-    const sink = new PgSink(pool);
+    const sink = new ParserEventStore(pool);
     const simulator = new Simulator([{ name: "e2e:plant", type: "plant", port: 0 }], 0, 25);
-    const unavailable = createServer((socket) => socket.destroy());
+    const unavailable = createHttpServer((_request, response) => {
+      response.writeHead(503);
+      response.end();
+    });
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const failures: unknown[] = [];
     let collector: Collector | undefined;
@@ -1426,13 +1438,13 @@ describe.skipIf(!enabled)("database migrations", () =>
       await collector.send("e2e:plant", "dn");
       await vi.waitFor(async () => {
         expect((await pool.query("SELECT COUNT(*)::int AS count FROM plant_moisture WHERE device = 'e2e:plant' AND value = 2.25")).rows[0].count).toBe(1);
-        expect(log).toHaveBeenCalledWith("[controller] notification dropped:", expect.any(String));
+        expect(failures.some((error) => error instanceof Error && error.message.includes("HTTP 503"))).toBe(true);
       });
       simulator.boards[0].send("pm;1;250;1;1770000000");
       await vi.waitFor(async () => {
         expect((await pool.query("SELECT COUNT(*)::int AS count FROM plant_moisture WHERE device = 'e2e:plant' AND value = 2.5")).rows[0].count).toBe(1);
       });
-      expect(failures).toEqual([]);
+      expect(failures.every((error) => error instanceof Error && error.message.includes("HTTP 503"))).toBe(true);
     }
     finally
     {

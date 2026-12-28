@@ -11,7 +11,7 @@ export interface DiagnosticsSettings
 export interface DiagnosticsSnapshot
 {
   boards: DeviceSnapshot[];
-  databaseState: "connected" | "disconnected" | null;
+  controllerState: "connected" | "disconnected" | null;
 }
 
 export function diagnosticsSettingsFromEnv(env: NodeJS.ProcessEnv): DiagnosticsSettings | null

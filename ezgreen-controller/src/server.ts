@@ -12,8 +12,12 @@ import { ParserRequestError, requestParserTest, sendParserCommand, setParserMain
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
 import { reconcileConfigurationAlerts } from "./configurationAlerts.ts";
+import { decodeRecoveryEvent } from "ezgreen-parser/events";
+import { ParserEventStore } from "./parser/eventStore.ts";
+import { loadBoardRegistry } from "./parser/boardRegistry.ts";
 import { environmentReadingChange, environmentReadingTopics, isEnvironmentReadingKind, isStateKind,
-  plantMoistureChange, stateChange, storedEnvironmentReading, storedPlantMoisture, storedStateChange } from "./parserReadingChange.ts";
+  plantMoistureChange, stateChange, storedEnvironmentReading, storedPlantMoisture, storedStateChange,
+  storedWaterLevel, waterLevelChange } from "./parserReadingChange.ts";
 import type { BoardErrorSource } from "./parserBoardAlert.ts";
 
 declare module "fastify"
@@ -79,7 +83,7 @@ function validParserNotificationEnvelope(value: unknown): boolean
   const text = (value: unknown): value is string => typeof value === "string" && value.length > 0;
   if(event.type === "status")
   {
-    if(event.component === "database")
+    if(event.component === "controller")
       return only(["eventId", "type", "component", "state", "at"]) &&
         (event.state === "connected" || event.state === "disconnected");
     return event.component === "board" &&
@@ -150,11 +154,13 @@ export async function createServer(
       "req.headers.x-ezgreen-parser-api-secret"] },
     logController: new LogController({ disableRequestLogging: true }),
   });
+  const parserEventStore = new ParserEventStore(pool);
   await app.register(websocket, { options: { maxPayload: 8192 } });
   const topicHub = new TopicHub(subscriptionPool, (message) => app.log.warn(message));
   app.decorate("topicHub", topicHub);
   app.addHook("onClose", async () => {
     topicHub.close();
+    await parserEventStore.flush();
     try { if(subscriptionPool !== pool && subscriptionPool !== historyPool) await subscriptionPool.end(); }
     finally
     {
@@ -178,6 +184,24 @@ export async function createServer(
     }
     topicHub.attach(socket, userId);
   });
+  app.get("/internal/parser/boards", {
+    onRequest: async (request, reply) => {
+      if(!parserNotificationSecret)
+        return reply.code(503).send({ error: { code: "unavailable", message: "Parser access is not configured" } });
+      if(!hasTrustedSecret(request, "x-ezgreen-parser-secret", parserNotificationSecret))
+        return reply.code(401).send({ error: { code: "unauthorized", message: "Parser identity is required" } });
+    },
+  }, async (request, reply) => {
+    try
+    {
+      return { boards: await loadBoardRegistry(pool) };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
   app.post("/internal/parser/events", {
     bodyLimit: 65536,
     onRequest: async (request, reply) => {
@@ -187,6 +211,49 @@ export async function createServer(
         return reply.code(401).send({ error: { code: "unauthorized", message: "Parser identity is required" } });
     },
   }, async (request, reply) => {
+    if(isRecord(request.body) &&
+      (request.body.type === "reading" || request.body.type === "unparsed" || request.body.type === "connection"))
+    {
+      const body = request.body;
+      if(Object.keys(body).some((key) => !["eventId", "type", "record"].includes(key)) ||
+        typeof body.eventId !== "string" || !isRecord(body.record))
+        return reply.code(400).send({ error: { code: "validation", message: "Invalid parser event envelope" } });
+      let event;
+      try
+      {
+        event = decodeRecoveryEvent(JSON.stringify({ id: body.eventId, type: body.type, record: body.record }));
+      }
+      catch(error)
+      {
+        if(error instanceof Error)
+          return reply.code(400).send({ error: { code: "validation", message: "Invalid parser event" } });
+        throw error;
+      }
+      try
+      {
+        let changed: boolean;
+        switch(event.type)
+        {
+          case "reading":
+            changed = await parserEventStore.reading(event.record, event.id);
+            break;
+          case "unparsed":
+            await parserEventStore.unparsed(event.record, event.id);
+            changed = true;
+            break;
+          case "connection":
+            await parserEventStore.connection(event.record, event.id);
+            changed = true;
+            break;
+        }
+        return { accepted: true, changed };
+      }
+      catch(error)
+      {
+        await databaseFailure(request, reply, error);
+        return reply;
+      }
+    }
     if(!validParserNotificationEnvelope(request.body))
       return reply.code(400).send({ error: { code: "validation", message: "Invalid parser notification" } });
     if(isRecord(request.body) && request.body.type === "change" && request.body.kind === "plantMoisture")
@@ -199,6 +266,14 @@ export async function createServer(
         return { stored: result.stored, pageTopics: plantId ? ["plant", `plant/${plantId}`] : ["plant"],
           ...(plantId ? { resourceId: plantId } : {}) };
       });
+    }
+    if(isRecord(request.body) && request.body.type === "change" && request.body.kind === "waterLevel")
+    {
+      const event = waterLevelChange(request.body);
+      if(!event) return reply.code(400).send({ error: { code: "validation", message: "Invalid water level notification" } });
+      return publishStoredChange(request, reply, topicHub, "Water level reading", async () => ({
+        stored: await storedWaterLevel(pool, event), pageTopics: ["plant"],
+      }));
     }
     if(isRecord(request.body) && request.body.type === "change" && isEnvironmentReadingKind(request.body.kind))
     {
@@ -267,6 +342,34 @@ export async function createServer(
           return reply.code(409).send({ error: { code: "conflict", message: "Notification ID was already used" } });
         if(error instanceof BoardErrorNotStored)
           return reply.code(409).send({ error: { code: "conflict", message: "Board error report is not stored" } });
+        await databaseFailure(request, reply, error);
+        return reply;
+      }
+    }
+    if(isRecord(request.body) && request.body.type === "status")
+      return { accepted: true };
+    if(isRecord(request.body) && request.body.type === "change" &&
+      (request.body.kind === "connection" || request.body.kind === "unparsed"))
+    {
+      const event = request.body;
+      if(!isRecord(event.item))
+        return reply.code(400).send({ error: { code: "validation", message: "Invalid parser event item" } });
+      const item = event.item;
+      try
+      {
+        const stored = event.kind === "connection"
+          ? await pool.query(`SELECT 1 FROM connection_events
+              WHERE device = $1 AND path = $2 AND event = $3 AND at = $4::timestamptz LIMIT 1`,
+            [event.board, item.path, item.event, event.at])
+          : await pool.query(`SELECT 1 FROM unparsed_messages
+              WHERE device = $1 AND path = $2 AND reason = $3 AND received_at = $4::timestamptz LIMIT 1`,
+            [event.board, item.path, item.reason, event.at]);
+        if(!stored.rowCount)
+          return reply.code(409).send({ error: { code: "conflict", message: "Parser event is not stored" } });
+        return { accepted: true };
+      }
+      catch(error)
+      {
         await databaseFailure(request, reply, error);
         return reply;
       }

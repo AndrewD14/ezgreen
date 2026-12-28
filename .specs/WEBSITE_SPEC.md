@@ -274,7 +274,7 @@ type WireTable = "readings" | "unparsed_messages" | "connection_events";   // "r
 - `invalidate` → schedule a server-action re-query for that table, throttled per table (trailing edge, nothing missed).
 - `EventSource` reconnects on its own; the server resends the device list on each connect.
 
-## Postgres tables (`ezgreen-parser/sql/schema.sql`)
+## Postgres tables (`ezgreen-controller/sql/schema.sql`)
 
 | Table               | Purpose                                                          |
 | ------------------- | ---------------------------------------------------------------- |
@@ -321,7 +321,7 @@ created without one or the sensor was removed — and the Plants / plant detail 
 `moisture_high` (desired band, percent; `ap` mLow/mHigh), `watering_enabled` (`pe`), timestamps.
 Valve / pump / pot settings (`pv`) are a later table.
 
-Dev data: `npm run db:seed` in `ezgreen-parser` fills the measurement tables with 14 days of realistic fake
+Dev data: `npm run db:seed -- --days 14` in `ezgreen-controller` fills the measurement tables with 14 days of realistic fake
 readings (zone rows only), the sensor hardware rows, six plants (one without a sensor, one whose sensor fails
 three hours before the end of the window with an open P007 in `device_errors`) under device names prefixed
 `seed:` (`--clear` removes them). Use it to exercise the pages before the real boards are connected.

@@ -1,7 +1,8 @@
 # ezgreen-parser
 
-Standalone daemon that owns the greenhouse Arduino serial ports, stores their
-messages, and notifies the local Controller/API. It does not host WebSockets.
+Standalone daemon that owns the greenhouse Arduino serial ports and submits
+their events to the local Controller/API. It does not host WebSockets or open
+a PostgreSQL connection.
 
 ## Layout
 
@@ -9,25 +10,20 @@ messages, and notifies the local Controller/API. It does not host WebSockets.
 src/
   main.ts                 entry point: builds the collector and handles shutdown
   collector.ts            port discovery loop + per-device parsing, emits readings/events
+  sinks/
+    sink.ts               event record types and sink interface
+    consoleSink.ts        echoes to stdout when LOG_READINGS=1
+  controller/
+    client.ts             authenticated board registry and event submission
+    eventSink.ts          submits collector events to the Controller/API
   serial/
     commands.ts           typed board-command formatter
     serialProtocol.ts     board-reply parser
     serialUsb.ts          SerialDevice: one open port + ReadlineParser
-  db/
-    boardRegistry.ts      loads configured boards from PostgreSQL
-  sinks/
-    sink.ts               ReadingSink interface (what the collector writes to)
-    pgSink.ts             writes readings/events to Postgres
-    consoleSink.ts        echoes to stdout when LOG_READINGS=1
   notifications/          loopback Controller/API notifications
   simulator/              loopback simulator and control API
-  sun/
-    sunTimes.ts           fills the sun_times table from api.sunrise-sunset.org once a day
 scripts/
   serial-diag.mjs         raw-port diagnostic; run with the daemon stopped
-  migrate.mjs             applies ordered sql/migrations files
-  create-e2e-db.mjs       creates the separate E2E database if it is missing
-  seed-dev-data.mjs       fills the dev database with fake readings (npm run db:seed)
 ```
 
 ## Running
@@ -36,36 +32,21 @@ scripts/
 npm install
 npm run dev            # tsx watch
 npm run build && npm start
-npm test               # run unit tests; database tests are opt-in
+npm test               # run parser unit tests
 npm run test:watch     # rerun tests while developing
 ```
 
-Unit tests live in `test/unit`; integration tests belong in `test/integration`.
+Parser tests cover serial protocol, transport, and Controller/API client
+behavior. PostgreSQL-backed integration tests belong to `ezgreen-controller`.
 
-## Database setup
+## Controller/API boundary
 
-Set `PGHOST`, `PGPORT`, `PGDB`, `PGUSER`, and `PGPASS` in `.env`, then run
-`npm run db:migrate`. Migrations run in order inside a transaction, and applied
-versions are recorded in `schema_migrations`. The initial migration preserves
-existing rows and adds missing columns to the existing `device_errors` table.
-The old `npm run db:schema` command runs the same migrations.
-
-To create a separate local test database, set `E2E_DB_NAME=ezgreen_e2e` in
-`.env` and run `npm run db:e2e:create`. The name must end in `_e2e` and must
-differ from `PGDB`. If the parser's PostgreSQL role cannot create databases,
-set `E2E_ADMIN_USER` and `E2E_ADMIN_PASSWORD` in `.env` to a local role that
-can create databases and assign ownership to `PGUSER`. Never commit `.env`.
-The create command leaves an existing test database untouched. Run
-`npm run db:e2e:reset` to **erase the test database's public schema**, apply
-the migrations, and load fixed simulator fixtures. The reset refuses a name
-without the `_e2e` suffix or one matching `PGDB`. It is transactional: a
-failed migration or seed rolls the reset back. Never put real data in that
-test database.
-
-Alternatively, copy `.env.e2e.example` to `.env.e2e`, edit it locally, and run
-`node --env-file=.env.e2e scripts/reset-e2e-db.mjs`. The normal `.env` is not
-overwritten. The seeded simulator addresses are documented in
-`sql/e2e-seed.sql` and match the simulator's default boards.
+The parser submits authenticated event records to
+`POST /internal/parser/events`. The Controller/API validates and persists them
+before the parser receives acceptance. After accepting a changed record, the
+parser sends a separate change or alert notification for Controller-side topic
+refresh. PostgreSQL configuration, writes, and client notifications belong to
+`ezgreen-controller`; see its README for database setup and commands.
 The parser accepts `sim://127.0.0.1:PORT` (or loopback IPv6) only with
 `SIMULATOR_ENABLED=1` and `NODE_ENV=development` or `test`; it refuses
 simulator connections in production or when the environment is unspecified.
@@ -90,48 +71,32 @@ unused I2C reply fields are not specified. Unsupported commands and
 information types return `U101` and are logged. Full command behavior
 remains under development.
 
-Database integration tests are opt-in: set `RUN_DATABASE_INTEGRATION=1` and
-run `npm test`. They create uniquely named `_e2e` databases and drop only those
-they created; the configured administrator must have database-creation and
-ownership-assignment privileges.
+Database integration tests run in `ezgreen-controller`.
 
-Environment: see `.env.example`. Notifications are sent to the loopback
-`CONTROLLER_NOTIFICATION_URL` after storage; failures and connection changes
-are sent as alerts and status events. Startup requires a randomly generated
+Environment: see `.env.example`. The intended design sends typed events and
+command outcomes to the Controller/API using a randomly generated
 `PARSER_NOTIFICATION_SECRET` of 32-256 printable ASCII characters without
-spaces. Keep it private and separate from the website secret. The parser sends
-it in `x-ezgreen-parser-secret` and refuses redirects. Failed or slow
-notifications are logged and dropped. Events carry UUIDs, reusing recovery
-journal IDs for committed records when recovery is enabled; IDs do not
-guarantee delivery. The Controller/API notification endpoint authenticates
-requests but returns 503 until processing is implemented; notifications are
-not yet delivered. The parser command API also remains unimplemented.
+spaces. Keep it private and separate from the website secret. Requests use
+`x-ezgreen-parser-secret` and refuse redirects. The Controller/API owns
+database persistence, outage files, and client notifications.
 
-The optional read-only diagnostics API is enabled with `PARSER_API_ENABLED=1`,
+The optional command and diagnostics API is enabled with `PARSER_API_ENABLED=1`,
 `PARSER_API_PORT` (default 8782), and a random `PARSER_API_SECRET` of 32-256
 printable ASCII characters without spaces, distinct from the notification
 secret. It binds only to `127.0.0.1`. The trusted controller can use
 `GET /internal/diagnostics` with `x-ezgreen-parser-api-secret`; it must
 authorize its own callers before forwarding this information. Board status
-does not imply initialization, maintenance state is currently in-memory only
-and is not exposed as an operation, error reports may have cleared, and
-`databaseState: null` means unknown. The controller's ADMIN diagnostics route
-can fetch this snapshot using the same API secret. It exposes no board
-commands.
+does not imply initialization, and error reports may have cleared. The
+Controller/API's ADMIN diagnostics route can fetch this snapshot using the
+same API secret. Its command and test routes are also available to the
+Controller/API.
 
-On Linux, set `PARSER_RECOVERY_DIR` to an existing, private directory on a
-filesystem that supports syncing directories. A single parser process must own
-it. The example systemd service provides `/var/lib/ezgreen-parser`. With this
-setting, records are staged before database writes, retried after failure, and
-replayed after restart using ingestion receipts from migration 013. Recovery
-storage and replay failures are logged and notifications are attempted to the Controller/API;
-monitor disk space and retain any damaged or incomplete files for diagnosis.
-The parser refuses to start with a configured recovery directory it cannot
-sync. Directory syncing through Node fails in the current Windows environment;
-do not configure recovery there. Without `PARSER_RECOVERY_DIR`, failed writes
-remain unprotected and can be lost. Filesystem crash durability and the full
-outage flow and sustained write throughput still need verification on the target
-Linux server.
+**Outage recovery migration is still in progress.** The parser submits events
+through the Controller/API, but `PARSER_RECOVERY_DIR` still enables
+parser-owned local retry files. With that
+journal enabled, failed event acceptance or post-commit notification keeps the
+event pending for retry. Move recovery ownership to the Controller/API before
+treating outage handling as complete or deploying it.
 
 ## Shared protocol
 
@@ -154,21 +119,16 @@ or reconnect is stored, and failed writes do not update the comparison cache.
 
 ## Sun times
 
-When `LATITUDE`/`LONGITUDE` and Postgres are configured, the daemon keeps `sun_times` populated
-for today plus the next 29 days using the free [sunrise-sunset.org](https://sunrise-sunset.org)
-API (v2). It checks the table on startup and again a minute after local midnight; only days that
-are missing are requested, five requests at a time with a pause between batches, honouring
-`Retry-After` on a 429. Old rows are never deleted. If any day fails it retries in an hour.
-Both latitude and longitude must be configured together. Responses for a different date
-are rejected and the requested day is retried.
+The Controller/API fetches and stores sun times when configured. The parser
+does not fetch them; schedule delivery and board initialization remain open.
 
 sunrise-sunset.org requires a visible attribution link wherever the data is shown.
 
 ## Linux service preparation
 
-**Do not enable the service for greenhouse hardware yet.** The collector still
-uses hard-coded board definitions and does not initialize boards or wait for
-`cfgok`; the command API is also incomplete.
+**Do not enable the service for greenhouse hardware yet.** The collector uses
+the Controller/API board registry, but does not yet initialize boards or wait
+for `cfgok`.
 Plant configuration and environmental hardware planners are tested against
 the simulator but are not connected to serial initialization. The
 environmental hardware plan does not yet include settings or schedules.
@@ -195,20 +155,3 @@ tested on the server, install the unit under `/etc/systemd/system`, run
 `systemd-analyze verify` against it, reload systemd, and start the service.
 Verify logs and hardware behavior before enabling it at boot. This unit has
 not yet been verified on the target Linux server.
-
-## Seeding fake data
-
-Set `NODE_ENV=development` and `PGDB` to a separate database whose name ends
-in `_dev` or `_e2e`, then apply migrations and run:
-
-```
-npm run db:seed                 # 30 days
-npm run db:seed -- --days 14    # 1–366 days
-```
-
-The transactional seed inserts a plant, zone, devices, schedules, windows,
-alarm, developer and regular user records, and hourly temperature, humidity,
-light, and plant-moisture readings. User records are not login credentials.
-The three simulator boards are disabled by default. The script refuses to
-replace existing seed boards and never deletes existing data; `--clear` is
-not supported. Use a separate disposable database when a fresh seed is needed.

@@ -36,7 +36,7 @@ describe("controller parser diagnostics", () =>
             plant: 1, pump: null, target: null, targetId: null, detail: null },
           receivedAt: new Date("2026-01-01T00:00:00Z"),
         }] }],
-      databaseState: "connected" as const,
+      controllerState: "connected" as const,
     }));
     const parser = createDiagnosticsServer(parserSecret, snapshot);
     const url = await listen(parser);
@@ -97,11 +97,11 @@ describe("controller parser diagnostics", () =>
       response.writeHead(200, { "content-type": "application/json" });
       response.end(mode === "oversized" ? "x".repeat(1024 * 1024 + 1) : mode === "bad-record"
         ? JSON.stringify({ boards: [{ device: "board", path: "path", status: "connected", wasConnected: true, maintenanceDisabled: false,
-          readings: [{}], errors: [] }], databaseState: "connected" })
+          readings: [{}], errors: [] }], controllerState: "connected" })
         : mode === "duplicate"
           ? JSON.stringify({ boards: [1, 2].map(() => ({ device: "board", path: "path", status: "connected",
-            wasConnected: true, maintenanceDisabled: false, readings: [], errors: [] })), databaseState: "connected" })
-        : JSON.stringify({ boards: [], databaseState: "unknown" }));
+            wasConnected: true, maintenanceDisabled: false, readings: [], errors: [] })), controllerState: "connected" })
+        : JSON.stringify({ boards: [], controllerState: "unknown" }));
     });
     const url = await listen(server);
     try

@@ -7,6 +7,13 @@ interface PlantMoistureChange
   item: { plant: number; value: number; wateringAttempt: number; timestamp: number };
 }
 
+interface WaterLevelChange
+{
+  board: string;
+  at: string;
+  item: { sensor: number; value: number; timestamp: number };
+}
+
 const environmentReadings = {
   temperature: { table: "temperature", source: "sensor", other: "zone", dashboard: false },
   humidity: { table: "humidity", source: "sensor", other: "zone", dashboard: false },
@@ -36,6 +43,31 @@ export function isEnvironmentReadingKind(value: unknown): value is EnvironmentKi
 function int32(value: unknown): value is number
 {
   return typeof value === "number" && Number.isInteger(value) && value >= -2147483648 && value <= 2147483647;
+}
+
+export function waterLevelChange(value: unknown): WaterLevelChange | null
+{
+  if(!record(value) || value.kind !== "waterLevel" || typeof value.board !== "string" || value.board.includes("\0") ||
+    typeof value.at !== "string" || typeof value.key !== "string" || !record(value.item)) return null;
+  const item = value.item;
+  if(item.kind !== "waterLevel" || !int32(item.sensor) || item.sensor < 0 ||
+    typeof item.value !== "number" || !Number.isFinite(item.value) || Math.abs(item.value) > Number.MAX_SAFE_INTEGER / 100 ||
+    typeof item.timestamp !== "number" || !Number.isSafeInteger(item.timestamp) ||
+    value.key !== `waterLevel:${item.sensor}` ||
+    Object.keys(item).some((key) => !["kind", "sensor", "value", "timestamp"].includes(key))) return null;
+  return { board: value.board, at: value.at, item: { sensor: item.sensor, value: item.value, timestamp: item.timestamp } };
+}
+
+export async function storedWaterLevel(pool: pg.Pool, event: WaterLevelChange): Promise<boolean>
+{
+  const result = await pool.query<{ stored: boolean }>(`
+    SELECT EXISTS (
+      SELECT 1 FROM water_level_readings r JOIN boards b ON b.id = r.board_id
+      WHERE b.name = $1 AND b.deleted_at IS NULL AND r.sensor_number = $2 AND r.value = $3::real
+        AND r.device_time = $4::bigint AND r.received_at = $5::timestamptz
+    ) AS stored
+  `, [event.board, event.item.sensor, event.item.value, event.item.timestamp, event.at]);
+  return result.rows[0]?.stored === true;
 }
 
 function record(value: unknown): value is Record<string, unknown>

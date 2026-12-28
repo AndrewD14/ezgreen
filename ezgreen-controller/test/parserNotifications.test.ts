@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createPool } from "../src/db.ts";
 import { createServer } from "../src/server.ts";
+import { TopicHub } from "../src/topics.ts";
 
 const websiteSecret = "website-secret-".padEnd(32, "w");
 const parserSecret = "parser-notification-".padEnd(32, "n");
@@ -9,13 +10,39 @@ const at = "2026-01-01T00:00:00.000Z";
 
 describe("parser notification boundary", () =>
 {
-  it("authenticates, validates the envelope, and never acknowledges unimplemented processing", async () =>
+  it("serves board registry data only to the authenticated parser", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const query = vi.spyOn(pool, "query").mockResolvedValueOnce({ rows: [{
+      id: "12", name: "plant-board", type: "plant", portPath: "/dev/ttyP1",
+      baudRate: 1000000, enabled: true, maintenanceDisabled: false,
+    }] } as never);
+    const app = await createServer(pool, websiteSecret, pool, null, parserSecret);
+    try
+    {
+      const unauthorized = await app.inject({ method: "GET", url: "/internal/parser/boards" });
+      expect(unauthorized.statusCode).toBe(401);
+      expect(query).not.toHaveBeenCalled();
+
+      const response = await app.inject({ method: "GET", url: "/internal/parser/boards",
+        headers: { "x-ezgreen-parser-secret": parserSecret } });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ boards: [{
+        id: "12", name: "plant-board", type: "plant", portPath: "/dev/ttyP1",
+        baudRate: 1000000, enabled: true, maintenanceDisabled: false,
+      }] });
+      expect(query).toHaveBeenCalledWith(expect.stringContaining("FROM boards WHERE deleted_at IS NULL"));
+    }
+    finally { await app.close(); }
+  });
+
+  it("authenticates status events and rejects malformed or unsupported notifications", async () =>
   {
     const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
     const query = vi.spyOn(pool, "query");
     const app = await createServer(pool, websiteSecret, pool, null, parserSecret);
     const url = "/internal/parser/events";
-    const status = { eventId, type: "status", component: "database", state: "disconnected", at };
+    const status = { eventId, type: "status", component: "controller", state: "disconnected", at };
     const headers = { "x-ezgreen-parser-secret": parserSecret };
     try
     {
@@ -28,20 +55,23 @@ describe("parser notification boundary", () =>
         status,
         { eventId, type: "status", component: "board", board: "p1", state: "connected",
           path: "serial", wasConnected: true, at },
-        { eventId, type: "change", board: "p1", kind: "waterLevel", key: "waterLevel:1",
-          item: { kind: "waterLevel", sensor: 1, value: 42, timestamp: 1 }, at },
         { eventId, type: "alert", source: "database", board: "p1", kind: "plantMoisture",
           key: "plantMoisture:1", message: "Database write failed", at },
       ];
-      for(const payload of valid)
+      for(const payload of valid.slice(0, 2))
       {
         const response = await app.inject({ method: "POST", url, headers, payload });
-        expect(response.statusCode).toBe(503);
-        expect(response.json().error.message).toBe("Parser notification processing is not implemented");
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toEqual({ accepted: true });
       }
+      const unsupported = await app.inject({ method: "POST", url, headers, payload: valid[2] });
+      expect(unsupported.statusCode).toBe(503);
+      expect(unsupported.json().error.message).toBe("Parser notification processing is not implemented");
       for(const payload of [
         {}, { ...status, eventId: "bad" }, { ...status, at: "invalid" }, { ...status, extra: true },
-        { ...status, state: "unknown" }, { ...valid[2], item: { kind: "temperature" } },
+        { ...status, state: "unknown" },
+        { eventId, type: "change", board: "p1", kind: "waterLevel", key: "waterLevel:1",
+          item: { kind: "waterLevel", sensor: -1, value: 42, timestamp: 1 }, at },
       ])
       {
         expect((await app.inject({ method: "POST", url, headers, payload })).statusCode).toBe(400);
@@ -50,6 +80,45 @@ describe("parser notification boundary", () =>
         payload: { ...status, padding: "x".repeat(65536) } });
       expect(large.statusCode).toBe(413);
       expect(query).not.toHaveBeenCalled();
+    }
+    finally { await app.close(); }
+  });
+
+  it("accepts a water-level change only after verifying its committed row and refreshes plants", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const query = vi.spyOn(pool, "query").mockResolvedValueOnce({ rows: [{ stored: true }] } as never);
+    const publish = vi.spyOn(TopicHub.prototype, "publish").mockResolvedValue();
+    const app = await createServer(pool, websiteSecret, pool, null, parserSecret);
+    const event = { eventId, type: "change", board: "p1", kind: "waterLevel", key: "waterLevel:1",
+      item: { kind: "waterLevel", sensor: 1, value: 4.2, timestamp: 1700000000 }, at };
+    try
+    {
+      const response = await app.inject({ method: "POST", url: "/internal/parser/events",
+        headers: { "x-ezgreen-parser-secret": parserSecret }, payload: event });
+      expect(response.statusCode).toBe(200);
+      expect(query).toHaveBeenCalledWith(expect.stringContaining("water_level_readings"),
+        ["p1", 1, 4.2, 1700000000, at]);
+      expect(publish).toHaveBeenCalledWith(["plant"], undefined);
+    }
+    finally { await app.close(); }
+  });
+
+  it("does not publish an uncommitted water-level change", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    vi.spyOn(pool, "query").mockResolvedValueOnce({ rows: [{ stored: false }] } as never);
+    const publish = vi.spyOn(TopicHub.prototype, "publish").mockResolvedValue();
+    const app = await createServer(pool, websiteSecret, pool, null, parserSecret);
+    const event = { eventId, type: "change", board: "p1", kind: "waterLevel", key: "waterLevel:1",
+      item: { kind: "waterLevel", sensor: 1, value: 4.2, timestamp: 1700000000 }, at };
+    try
+    {
+      const response = await app.inject({ method: "POST", url: "/internal/parser/events",
+        headers: { "x-ezgreen-parser-secret": parserSecret }, payload: event });
+      expect(response.statusCode).toBe(409);
+      expect(response.json().error.code).toBe("conflict");
+      expect(publish).not.toHaveBeenCalled();
     }
     finally { await app.close(); }
   });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { databaseSettings, testDatabaseName } from "../../scripts/database.mjs";
+import { databaseSettings, testDatabaseName } from "../scripts/database.mjs";
 
 describe("database settings", () =>
 {
