@@ -1,9 +1,12 @@
+import { validDatabaseId } from "./authorization.ts";
+
 const MAX_SNAPSHOT_BYTES = 1024 * 1024;
 
 export interface ParserSnapshot
 {
   boards: {
     device: string;
+    boardId?: string | null;
     path: string;
     wasConnected: boolean;
     maintenanceDisabled: boolean;
@@ -34,11 +37,17 @@ function validSnapshot(value: unknown): value is ParserSnapshot
   if(!object(value) || !Array.isArray(value.boards) ||
     (value.controllerState !== null && value.controllerState !== "connected" && value.controllerState !== "disconnected")) return false;
   const devices = new Set<string>();
+  const boardIds = new Set<string>();
   return value.boards.every((board: unknown) => {
     if(!object(board) || typeof board.device !== "string" || !board.device || board.device.includes("\0") ||
       devices.has(board.device) || typeof board.path !== "string" ||
       typeof board.wasConnected !== "boolean" || typeof board.maintenanceDisabled !== "boolean" || typeof board.status !== "string" ||
       !["disconnected", "connecting", "connected", "error"].includes(board.status)) return false;
+    if(board.boardId !== undefined && board.boardId !== null)
+    {
+      if(!validDatabaseId(board.boardId) || boardIds.has(board.boardId)) return false;
+      boardIds.add(board.boardId);
+    }
     if(board.initialization !== undefined && board.initialization !== null &&
       board.initialization !== "waiting" && board.initialization !== "initializing" &&
       board.initialization !== "initialized" && board.initialization !== "failed") return false;

@@ -8,7 +8,7 @@ import { authorize, hasTrustedSecret, validDatabaseId } from "./authorization.ts
 import { databaseConnectionFailure, databaseFailure } from "./errors.ts";
 import { downloadHistory, historyWindowPositions, recentHistoryKinds,
   type RecentHistoryKind, type RecentHistorySelection } from "./history/download.ts";
-import { readParserDiagnostics } from "./parserDiagnostics.ts";
+import { readParserDiagnostics, type ParserSnapshot } from "./parserDiagnostics.ts";
 import { ParserRequestError, requestParserTest, sendParserCommand, setParserMaintenance, type ParserTestResult } from "./parserClient.ts";
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
@@ -744,7 +744,7 @@ export async function createServer(
     if(userId === null) return reply;
     try
     {
-      const { rows } = await pool.query<{ kind: "board" | "device"; item: object }>(`
+      const { rows } = await pool.query<{ kind: "board" | "device"; item: Record<string, unknown> }>(`
         SELECT 'board' AS kind, b.id AS sort_id,
           json_build_object('id', b.id::text, 'name', b.name, 'type', b.board_type, 'portPath', b.port_path,
             'baudRate', b.baud_rate, 'enabled', b.enabled, 'maintenanceDisabled', b.maintenance_disabled,
@@ -780,8 +780,33 @@ export async function createServer(
         WHERE d.deleted_at IS NULL
         ORDER BY kind, sort_id
       `);
+      let parserDiagnosticsState: "available" | "unavailable" | "not_configured" = "not_configured";
+      let liveBoards: ParserSnapshot["boards"] = [];
+      if(parserDiagnostics)
+      {
+        try
+        {
+          liveBoards = (await readParserDiagnostics(parserDiagnostics.url, parserDiagnostics.secret)).boards;
+          parserDiagnosticsState = "available";
+        }
+        catch(error)
+        {
+          parserDiagnosticsState = "unavailable";
+          request.log.warn({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Inventory parser diagnostics unavailable");
+        }
+      }
+      const liveById = new Map(liveBoards.filter((board) => board.boardId).map((board) => [board.boardId, board]));
       return {
-        boards: rows.filter((row) => row.kind === "board").map((row) => row.item),
+        parserDiagnosticsState,
+        boards: rows.filter((row) => row.kind === "board").map((row) => {
+          if(typeof row.item.id !== "string" || typeof row.item.name !== "string")
+            throw new Error("Invalid board inventory row");
+          const candidate = liveById.get(row.item.id);
+          const live = candidate?.device === row.item.name ? candidate : undefined;
+          return { ...row.item, connectionState: live?.status ?? null, initializationState: live?.initialization ?? null,
+            outputStatus: live?.outputStatus ?? null, wasConnected: live?.wasConnected ?? null,
+            parserMaintenanceDisabled: live?.maintenanceDisabled ?? null };
+        }),
         devices: rows.filter((row) => row.kind === "device").map((row) => row.item),
       };
     }

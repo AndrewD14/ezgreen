@@ -34,6 +34,7 @@ describe("simulator transport", () =>
     {
       await collector.start();
       [peer] = await connection;
+      expect(collector.snapshot()[0].boardId).toBe("1");
       const reader = createInterface({ input: peer });
       const commands: string[] = [];
       reader.on("line", (line) => commands.push(line));

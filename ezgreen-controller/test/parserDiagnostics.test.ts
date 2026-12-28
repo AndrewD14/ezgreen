@@ -29,7 +29,7 @@ describe("controller parser diagnostics", () =>
   it("allows only ADMIN to read the real parser API, with failures reported explicitly", async () =>
   {
     const snapshot = vi.fn(() => ({
-      boards: [{ device: "board", path: "serial-path", status: "connected" as const,
+      boards: [{ device: "board", boardId: "7", path: "serial-path", status: "connected" as const,
         wasConnected: true, maintenanceDisabled: false, initialization: "initialized" as const,
         outputStatus: "warning" as const, readings: [], errors: [{
           device: "board", key: "error:P007", kind: "error" as const, line: "P007;1",
@@ -108,6 +108,10 @@ describe("controller parser diagnostics", () =>
         : mode === "duplicate"
           ? JSON.stringify({ boards: [1, 2].map(() => ({ device: "board", path: "path", status: "connected",
             wasConnected: true, maintenanceDisabled: false, readings: [], errors: [] })), controllerState: "connected" })
+        : mode === "bad-board-id" || mode === "duplicate-board-id"
+          ? JSON.stringify({ boards: [1, 2].map((id) => ({ device: `board-${id}`, boardId: mode === "bad-board-id" ? "01" : "1",
+            path: "path", status: "connected", wasConnected: true, maintenanceDisabled: false, readings: [], errors: [] })),
+            controllerState: "connected" })
         : JSON.stringify({ boards: [], controllerState: "unknown" }));
     });
     const url = await listen(server);
@@ -121,6 +125,10 @@ describe("controller parser diagnostics", () =>
       mode = "bad-output";
       await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("Invalid parser diagnostics response");
       mode = "duplicate";
+      await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("Invalid parser diagnostics response");
+      mode = "bad-board-id";
+      await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("Invalid parser diagnostics response");
+      mode = "duplicate-board-id";
       await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("Invalid parser diagnostics response");
       mode = "oversized";
       await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("too large");

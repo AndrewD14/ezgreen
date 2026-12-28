@@ -406,13 +406,23 @@ unimplemented.
 database read, with hardware details, direct plant or zone assignments, and
 all active shared-pump assignments. A deleted or missing board sets `noBoard`
 and `disabled`; device, board, and maintenance disablement also set
-`disabled`. Board connection state is null until the parser supplies it.
+`disabled`. At request time, the Controller also fetches parser diagnostics;
+`parserDiagnosticsState` is `available`, `unavailable`, or `not_configured`.
+Live board connection, initialization, output, previous-connection, and
+parser-maintenance fields are populated only when the parser's stable board
+ID and name both match the stored board. Otherwise these fields are null
+(unknown), including with older parser snapshots lacking IDs. Failure to fetch
+diagnostics is logged and leaves the database inventory available without
+claiming boards are disconnected. The database and parser snapshots are
+separate and can reflect different instants.
 Each board has `lastConfigurationState` (`default`, `configured`, or null)
 and `lastConfigurationAt`; this is the last stored report, not a live
 connection or initialization guarantee. `lastInitializationState` and
 `lastInitializationAt` expose the last stored parser outcome, which may be
-stale or null when no outcome has been received. Last readings, error history, and
-live inventory updates remain to be implemented.
+stale or null when no outcome has been received. ADMIN diagnostics
+invalidations prompt clients to fetch another snapshot; delivery is
+best-effort. Last readings, error history, and client refresh remain to be
+implemented.
 
 ## Environment configuration
 

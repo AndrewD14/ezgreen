@@ -21,7 +21,7 @@ import { ParserControllerClient } from "../../ezgreen-parser/src/controller/clie
 import { ControllerEventSink } from "../../ezgreen-parser/src/controller/eventSink.ts";
 import { RecoveryJournal } from "../../ezgreen-parser/src/recovery/journal.ts";
 import { NotificationClient, type ParserNotification } from "../../ezgreen-parser/src/notifications/client.ts";
-import { Collector } from "../../ezgreen-parser/src/collector.ts";
+import { Collector, type DeviceSnapshot } from "../../ezgreen-parser/src/collector.ts";
 import { createDiagnosticsServer } from "../../ezgreen-parser/src/diagnostics/server.ts";
 import { Simulator } from "../../ezgreen-parser/src/simulator/simulator.ts";
 import { ParserEventStore } from "../src/parser/eventStore.ts";
@@ -1784,6 +1784,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const response = await app.inject({ method: "GET", url, headers });
       expect(response.statusCode).toBe(200);
       const inventory = response.json();
+      expect(inventory.parserDiagnosticsState).toBe("not_configured");
       expect(inventory.boards).toContainEqual(expect.objectContaining({
         id: boardId("inventory-board"), name: "inventory-board", portPath: "inventory-port", connectionState: null,
         lastInitializationState: "initialized",
@@ -1813,6 +1814,58 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       }));
       expect(find("inventory-board-removed")).toEqual(expect.objectContaining({ noBoard: true, disabled: true }));
       expect(find("inventory-device-removed")).toBeUndefined();
+      const liveBoards: DeviceSnapshot[] = [
+        { device: "inventory-board", boardId: boardId("inventory-board"), path: "resolved-port",
+          status: "connected", wasConnected: true, maintenanceDisabled: false,
+          initialization: "initialized", outputStatus: "warning", readings: [], errors: [] },
+        { device: "old-board-name", boardId: boardId("inventory-disabled-board"), path: "inventory-disabled-port",
+          status: "connected", wasConnected: true, maintenanceDisabled: false,
+          initialization: "initialized", outputStatus: "normal", readings: [], errors: [] },
+        { device: "inventory-maintenance-board", path: "inventory-maintenance-port",
+          status: "connected", wasConnected: true, maintenanceDisabled: false,
+          initialization: "initialized", outputStatus: "normal", readings: [], errors: [] },
+      ];
+      const parserSecret = "p".repeat(32);
+      const snapshot = vi.fn(() => ({ boards: liveBoards, controllerState: null }));
+      const parser = createDiagnosticsServer(parserSecret, snapshot);
+      parser.listen(0, "127.0.0.1");
+      await once(parser, "listening");
+      const address = parser.address();
+      if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+      const livePool = createPool({ ...settings, database });
+      const liveApp = await createServer(livePool, secret, livePool,
+        { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret });
+      try
+      {
+        expect((await liveApp.inject({ method: "GET", url,
+          headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } })).statusCode).toBe(403);
+        expect(snapshot).not.toHaveBeenCalled();
+        const getLive = async () => (await liveApp.inject({ method: "GET", url, headers })).json();
+        const live = await getLive();
+        expect(live.parserDiagnosticsState).toBe("available");
+        expect(live.boards.find((item) => item.name === "inventory-board")).toEqual(expect.objectContaining({
+          connectionState: "connected", initializationState: "initialized", outputStatus: "warning",
+          wasConnected: true, parserMaintenanceDisabled: false,
+        }));
+        for(const name of ["inventory-disabled-board", "inventory-maintenance-board"])
+          expect(live.boards.find((item) => item.name === name)).toEqual(expect.objectContaining({
+            connectionState: null, initializationState: null, outputStatus: null,
+          }));
+        parser.closeAllConnections();
+        await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+        const unavailable = await getLive();
+        expect(unavailable.parserDiagnosticsState).toBe("unavailable");
+        expect(unavailable.boards.find((item) => item.name === "inventory-board").connectionState).toBeNull();
+      }
+      finally
+      {
+        await liveApp.close();
+        if(parser.listening)
+        {
+          parser.closeAllConnections();
+          await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+        }
+      }
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [admin]);
       expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);
     }

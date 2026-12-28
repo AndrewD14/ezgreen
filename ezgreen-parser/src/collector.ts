@@ -74,6 +74,7 @@ export interface CollectorOptions
 export interface DeviceSnapshot
 {
   device: string;
+  boardId?: string | null;
   path: string;
   status: SerialDeviceStatus;
   wasConnected: boolean;
@@ -495,6 +496,7 @@ export class Collector extends EventEmitter<CollectorEvents>
 
       return {
         device: config.name,
+        boardId: config.boardId ?? null,
         path: device?.path ?? config.port,
         status: device?.status ?? "disconnected",
         wasConnected: this.everConnected.has(config.name),

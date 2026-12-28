@@ -208,12 +208,20 @@ plant or zone assignment, and active shared-pump assignments. Its `noBoard`
 flag includes a missing or deleted board; `disabled` also includes a
 disabled device or board and a board disabled for maintenance. A device's
 stored board ID and name remain visible even if that board was deleted.
-Board `connectionState` is currently null (unknown), not a live parser state.
+`parserDiagnosticsState` reports `available`, `unavailable`, or
+`not_configured`. When available, board `connectionState`,
+`initializationState`, `outputStatus`, `wasConnected`, and
+`parserMaintenanceDisabled` come from a request-time parser snapshot only
+when both board ID and name match. They are null (unknown) otherwise,
+including for older parser versions that omit IDs. Diagnostics failures are
+logged; the database inventory remains available. The parser and database
+snapshots can reflect different instants.
 `lastInitializationState` and `lastInitializationAt` report the most recently
 stored parser outcome, or null if none has been received; these fields can be
 stale and do not establish the current connection or initialization state.
-The inventory does not yet include live updates, last readings, or complete
-error history.
+ADMIN diagnostics topic invalidations can prompt a fresh fetch, but delivery
+is best-effort. Last readings, complete error history, and client refresh are
+not yet implemented.
 
 `GET /internal/environment/config` lets ADMIN and USER read stored active
 zones, window-board settings, and alarms in one database snapshot. Zone

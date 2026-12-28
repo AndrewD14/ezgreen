@@ -157,9 +157,10 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   Progress: live ADMIN diagnostics now include the parser's initialization
   phase. The Controller stores initialization outcomes and opens or closes
   alerts for failures and warnings. The inventory exposes the last persisted
-  outcome and time, clearly separate from live status. Configured recovery
-  journals retain status events during outages; refresh delivery is
-  best-effort and inventory updates are not yet live.
+  outcome and time, clearly separate from request-time live state matched by
+  board ID and name. Unavailable diagnostics or legacy snapshots leave live
+  state unknown. Configured recovery journals retain status events during
+  outages; refresh delivery is best-effort and client refresh remains.
 - [ ] **CT-025 Database outage recovery.** Send one emergency outage notice
   to previously authorized website and mobile clients; durably stage parser
   events and eligible user changes in Controller-owned files. Acknowledge
@@ -248,10 +249,11 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   reading and error history (WEB-084–088).
   Progress: ADMIN can read active boards and devices with hardware and
   assignments, including shared pumps and disabled/no-board flags. Diagnostic
-  error history is pageable by recorded board name, not stable board ID. Live
-  board state, last readings, device-specific history, and client grouping
-  remain. Board inventory exposes the last reported configuration and initialization
-  states and their times; the website and mobile indicators are not yet built.
+  error history is pageable by recorded board name, not stable board ID.
+  Board inventory includes request-time live state when diagnostics identify
+  the board and separately exposes the last reported configuration and
+  initialization states and their times. Last readings, device-specific
+  history, client grouping, and website/mobile indicators remain.
 - [ ] **CT-037 Full History download.** Stream all retained history in bounded
   chunks from one consistent PostgreSQL snapshot when the page opens, releasing
   database resources after transfer or disconnect. The client stores and
