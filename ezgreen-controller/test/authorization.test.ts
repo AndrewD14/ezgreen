@@ -136,13 +136,31 @@ describe("trusted identity and roles", () =>
   it("allows only ADMIN to forward validated parser tests and their result states", async () =>
   {
     const parserSecret = "p".repeat(32);
-    const forwarded: { secret: string | undefined; board: string; command: string }[] = [];
+    const forwarded: {
+      secret: string | undefined; board: string; command?: string; disabled?: boolean;
+    }[] = [];
     const parser = createHttpServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
-        const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { board: string; command: string };
+        const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { board: string; command?: string; disabled?: boolean };
         forwarded.push({ secret: request.headers["x-ezgreen-parser-api-secret"] as string | undefined, ...payload });
+        if(request.url === "/internal/command")
+        {
+          const result = payload.command === "bad"
+            ? { status: 400, body: { error: { code: "invalid-command" } } }
+            : { status: 200, body: { status: "written" } };
+          response.writeHead(result.status, { "content-type": "application/json" });
+          response.end(JSON.stringify(result.body));
+          return;
+        }
+        if(request.url === "/internal/maintenance")
+        {
+          const result = { status: 200, body: { status: payload.disabled ? "disabled" : "resumed" } };
+          response.writeHead(result.status, { "content-type": "application/json" });
+          response.end(JSON.stringify(result.body));
+          return;
+        }
         const results: Record<string, { status: number; body: object }> = {
           "sp;1": { status: 200, body: { status: "reply", message: { kind: "plantMoisture", plant: 1 } } },
           "sp;2": { status: 422, body: { status: "boardError", message: { kind: "error", code: "P007" } } },
@@ -168,6 +186,12 @@ describe("trusted identity and roles", () =>
     const send = (command: string) => app.inject({
       method: "POST", url: "/internal/admin/parser/test", headers, payload: { board: "plant-board", command },
     });
+    const sendCommand = (command: string) => app.inject({
+      method: "POST", url: "/internal/admin/parser/command", headers, payload: { board: "plant-board", command },
+    });
+    const sendMaintenance = (disabled: boolean) => app.inject({
+      method: "POST", url: "/internal/admin/parser/maintenance", headers, payload: { board: "plant-board", disabled },
+    });
     try
     {
       expect((await send("sp;1")).json()).toEqual({ status: "reply", message: { kind: "plantMoisture", plant: 1 } });
@@ -180,11 +204,15 @@ describe("trusted identity and roles", () =>
       expect((await app.inject({
         method: "POST", url: "/internal/admin/parser/test", headers, payload: { board: "plant-board", command: "sp;1", userId: 99 },
       })).statusCode).toBe(400);
+      expect((await sendCommand("ap;1;1;1;1;1.2;3.1;40;70")).json()).toEqual({ status: "written" });
+      expect((await sendCommand("bad")).statusCode).toBe(400);
+      expect((await sendMaintenance(true)).json()).toEqual({ status: "disabled" });
+      expect((await sendMaintenance(false)).json()).toEqual({ status: "resumed" });
       expect(forwarded.every((entry) => entry.secret === parserSecret && entry.board === "plant-board")).toBe(true);
 
       query.mockResolvedValueOnce({ rows: [{ allowed: false }] });
       expect((await send("sp;1")).statusCode).toBe(403);
-      expect(forwarded).toHaveLength(6);
+      expect(forwarded).toHaveLength(10);
     }
     finally
     {

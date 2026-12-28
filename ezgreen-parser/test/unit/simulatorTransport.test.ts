@@ -58,6 +58,12 @@ describe("simulator transport", () =>
       await expect(errorRequest).resolves.toMatchObject({
         status: "boardError", message: { kind: "error", code: "P007", plant: 2 },
       });
+
+      const writtenCommand = once(peer!, "data");
+      await collector.command("board", "ap;1;1;1;1;1.2;3.1;40;70");
+      const [commandData] = await writtenCommand;
+      expect(commandData.toString()).toBe("ap;1;1;1;1;1.2;3.1;40;70\n");
+      await expect(collector.command("board", "bad")).rejects.toMatchObject({ code: "invalid-command" });
     }
     finally
     {

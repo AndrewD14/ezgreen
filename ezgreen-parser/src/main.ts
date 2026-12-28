@@ -133,7 +133,11 @@ async function main(): Promise<void>
   const diagnostics = diagnosticsSettings
     ? createDiagnosticsServer(diagnosticsSettings.secret, () => ({
       boards: collector.snapshot(), databaseState: processor.databaseLinkState,
-    }), (board, command) => collector.test(board, command))
+    }), {
+      test: (board, command) => collector.test(board, command),
+      command: (board, command) => collector.command(board, command),
+      maintenance: (board, disabled) => collector.maintenance(board, disabled),
+    })
     : null;
   let stopping = false;
 

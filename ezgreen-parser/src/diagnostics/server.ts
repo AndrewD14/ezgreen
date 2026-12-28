@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { TestRequestError, type BoardTestResult, type DeviceSnapshot } from "../collector.js";
+import { ParserApiRequestError, type BoardTestResult, type DeviceSnapshot } from "../collector.js";
 
 export interface DiagnosticsSettings
 {
@@ -44,7 +44,16 @@ function authorized(request: IncomingMessage, secret: string): boolean
   return received.length === expected.length && timingSafeEqual(received, expected);
 }
 
-export function createDiagnosticsServer(secret: string, snapshot: () => DiagnosticsSnapshot, test?: TestHandler): Server
+export interface ParserApiHandlers
+{
+  test?: TestHandler;
+  command?: (board: string, command: string) => Promise<void>;
+  maintenance?: (board: string, disabled: boolean) => Promise<void>;
+}
+
+export function createDiagnosticsServer(
+  secret: string, snapshot: () => DiagnosticsSnapshot, handlers: ParserApiHandlers = {},
+): Server
 {
   const server = createServer((request, response) => {
     void handleRequest(request, response).catch((error: unknown) => {
@@ -87,7 +96,8 @@ export function createDiagnosticsServer(secret: string, snapshot: () => Diagnost
       }
       return;
     }
-    if(request.method !== "POST" || request.url !== "/internal/test")
+    if(request.method !== "POST" ||
+      !["/internal/test", "/internal/command", "/internal/maintenance"].includes(request.url ?? ""))
     {
       request.resume();
       response.writeHead(404);
@@ -121,13 +131,53 @@ export function createDiagnosticsServer(secret: string, snapshot: () => Diagnost
       response.end(JSON.stringify({ error: "Invalid JSON" }));
       return;
     }
-    if(!isTestRequest(value))
+    if(request.url === "/internal/maintenance")
     {
-      response.writeHead(400);
-      response.end(JSON.stringify({ error: "Invalid test request" }));
+      if(!isMaintenanceRequest(value))
+      {
+        response.writeHead(400);
+        response.end(JSON.stringify({ error: "Invalid maintenance request" }));
+        return;
+      }
+      if(!handlers.maintenance)
+      {
+        response.writeHead(503);
+        response.end(JSON.stringify({ error: "Command API unavailable" }));
+        return;
+      }
+      try
+      {
+        await handlers.maintenance(value.board, value.disabled);
+        response.writeHead(200);
+        response.end(JSON.stringify({ status: value.disabled ? "disabled" : "resumed" }));
+      }
+      catch(error) { sendCommandError(response, error); }
       return;
     }
-    if(!test)
+    if(!isBoardCommand(value))
+    {
+      response.writeHead(400);
+      response.end(JSON.stringify({ error: "Invalid parser command request" }));
+      return;
+    }
+    if(request.url === "/internal/command")
+    {
+      if(!handlers.command)
+      {
+        response.writeHead(503);
+        response.end(JSON.stringify({ error: "Command API unavailable" }));
+        return;
+      }
+      try
+      {
+        await handlers.command(value.board, value.command);
+        response.writeHead(200);
+        response.end(JSON.stringify({ status: "written" }));
+      }
+      catch(error) { sendCommandError(response, error); }
+      return;
+    }
+    if(!handlers.test)
     {
       response.writeHead(503);
       response.end(JSON.stringify({ error: "Command API unavailable" }));
@@ -135,7 +185,7 @@ export function createDiagnosticsServer(secret: string, snapshot: () => Diagnost
     }
     try
     {
-      const result = await test(value.board, value.command);
+      const result = await handlers.test(value.board, value.command);
       const status = result.status === "timeout" ? 504 : result.status === "disconnected" ? 409 :
         result.status === "boardError" ? 422 : 200;
       response.writeHead(status);
@@ -143,13 +193,7 @@ export function createDiagnosticsServer(secret: string, snapshot: () => Diagnost
     }
     catch(error)
     {
-      if(error instanceof TestRequestError)
-      {
-        const status = error.code === "invalid-command" ? 400 : 409;
-        response.writeHead(status);
-        response.end(JSON.stringify({ error: { code: error.code, message: error.message } }));
-        return;
-      }
+      if(error instanceof ParserApiRequestError) { sendCommandError(response, error); return; }
       console.error("[parser api] test command failed:", error instanceof Error ? error.message : error);
       response.writeHead(502);
       response.end(JSON.stringify({ error: "Test command could not be written" }));
@@ -157,11 +201,11 @@ export function createDiagnosticsServer(secret: string, snapshot: () => Diagnost
   }
 }
 
-type TestHandler = (board: string, command: string) => Promise<BoardTestResult>;
+export type TestHandler = (board: string, command: string) => Promise<BoardTestResult>;
 
 class RequestTooLargeError extends Error {}
 
-function isTestRequest(value: unknown): value is { board: string; command: string }
+function isBoardCommand(value: unknown): value is { board: string; command: string }
 {
   if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const request = value as { [key: string]: unknown };
@@ -170,6 +214,29 @@ function isTestRequest(value: unknown): value is { board: string; command: strin
     !/[\0\r\n]/.test(request.board) &&
     typeof request.command === "string" && request.command.length > 0 && request.command.length <= 128 &&
     !/[\0\r\n]/.test(request.command);
+}
+
+function isMaintenanceRequest(value: unknown): value is { board: string; disabled: boolean }
+{
+  if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const request = value as { [key: string]: unknown };
+  return Object.keys(request).length === 2 &&
+    typeof request.board === "string" && request.board.length > 0 && request.board.length <= 128 &&
+    !/[\0\r\n]/.test(request.board) && typeof request.disabled === "boolean";
+}
+
+function sendCommandError(response: import("node:http").ServerResponse, error: unknown): void
+{
+  if(error instanceof ParserApiRequestError)
+  {
+    const status = error.code === "invalid-command" ? 400 : 409;
+    response.writeHead(status);
+    response.end(JSON.stringify({ error: { code: error.code, message: error.message } }));
+    return;
+  }
+  console.error("[parser api] command operation failed:", error instanceof Error ? error.message : error);
+  response.writeHead(502);
+  response.end(JSON.stringify({ error: "Parser command operation failed" }));
 }
 
 async function readBody(request: IncomingMessage): Promise<string>

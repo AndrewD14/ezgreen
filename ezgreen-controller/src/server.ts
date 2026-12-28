@@ -8,7 +8,7 @@ import { authorize, hasTrustedSecret, validDatabaseId } from "./authorization.ts
 import { databaseFailure } from "./errors.ts";
 import { downloadHistory, recentHistoryKinds, type RecentHistoryKind } from "./history/download.ts";
 import { readParserDiagnostics } from "./parserDiagnostics.ts";
-import { ParserTestRequestError, requestParserTest } from "./parserTest.ts";
+import { ParserRequestError, requestParserTest, sendParserCommand, setParserMaintenance } from "./parserClient.ts";
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
 import { reconcileConfigurationAlerts } from "./configurationAlerts.ts";
@@ -123,6 +123,19 @@ async function publishStoredChange(
     await databaseFailure(request, reply, error);
     return reply;
   }
+}
+
+function parserRequestFailure(request: FastifyRequest, reply: FastifyReply, error: unknown, action: string)
+{
+  if(error instanceof ParserRequestError)
+  {
+    const status = error.code === "invalid-command" ? 400 :
+      error.code === "busy" || error.code === "board-unavailable" ? 409 : 503;
+    if(status === 503) request.log.warn({ code: error.code }, `Parser ${action} unavailable`);
+    return reply.code(status).send({ error: { code: error.code, message: error.message } });
+  }
+  request.log.warn({ code: error instanceof Error ? error.name : "UNKNOWN" }, `Parser ${action} unavailable`);
+  return reply.code(503).send({ error: { code: "parser", message: `Parser ${action} is unavailable` } });
 }
 
 export async function createServer(
@@ -296,19 +309,40 @@ export async function createServer(
         result.status === "boardError" ? 422 : 200;
       return reply.code(status).send(result);
     }
-    catch(error)
+    catch(error) { return parserRequestFailure(request, reply, error, "test request"); }
+  });
+  app.post("/internal/admin/parser/command", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
+    if(userId === null) return reply;
+    if(!parserDiagnostics)
+      return reply.code(503).send({ error: { code: "parser", message: "Parser command API is not configured" } });
+    const body = request.body;
+    if(!isRecord(body) || Object.keys(body).length !== 2 ||
+      typeof body.board !== "string" || !body.board.trim() || body.board.length > 128 || /[\0\r\n]/.test(body.board) ||
+      typeof body.command !== "string" || !body.command.trim() || body.command.length > 128 || /[\0\r\n]/.test(body.command))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid parser command request" } });
+    try
     {
-      if(error instanceof ParserTestRequestError)
-      {
-        const status = error.code === "invalid-command" ? 400 :
-          error.code === "busy" || error.code === "board-unavailable" ? 409 : 503;
-        if(status === 503)
-          request.log.warn({ code: error.code }, "Parser test request unavailable");
-        return reply.code(status).send({ error: { code: error.code, message: error.message } });
-      }
-      request.log.warn({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Parser test request unavailable");
-      return reply.code(503).send({ error: { code: "parser", message: "Parser test request is unavailable" } });
+      await sendParserCommand(parserDiagnostics.url, parserDiagnostics.secret, body.board, body.command);
+      return { status: "written" };
     }
+    catch(error) { return parserRequestFailure(request, reply, error, "command"); }
+  });
+  app.post("/internal/admin/parser/maintenance", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
+    if(userId === null) return reply;
+    if(!parserDiagnostics)
+      return reply.code(503).send({ error: { code: "parser", message: "Parser command API is not configured" } });
+    const body = request.body;
+    if(!isRecord(body) || Object.keys(body).length !== 2 ||
+      typeof body.board !== "string" || !body.board.trim() || body.board.length > 128 || /[\0\r\n]/.test(body.board) ||
+      typeof body.disabled !== "boolean")
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid parser maintenance request" } });
+    try
+    {
+      return await setParserMaintenance(parserDiagnostics.url, parserDiagnostics.secret, body.board, body.disabled);
+    }
+    catch(error) { return parserRequestFailure(request, reply, error, "maintenance operation"); }
   });
   const diagnostics = [
     { path: "connections", table: "connection_events", time: "at",

@@ -219,9 +219,14 @@ or null when unknown). Board status describes the serial connection, not
 initialization; `maintenanceDisabled` is a separate in-memory flag and retained
 errors may already be clear. `POST /internal/test` accepts exactly `board` and
 `command`, validates the command against the board protocol, and waits for its
-test result. Only the trusted controller should call this API, and it must
-authorize its own callers before forwarding diagnostics or test requests.
-General command and maintenance routes remain unimplemented.
+test result. `POST /internal/command` accepts the same shape, validates any
+canonical command for that board, and returns `{ status: "written" }` only
+after the serial write drains; this is not board confirmation.
+`POST /internal/maintenance` accepts exactly `board` and `disabled` and waits
+for the parser to close or reopen the board connection. All three POST routes
+require JSON and the same API secret. Only the trusted controller should call
+this API, and it must authorize its own callers before forwarding requests.
+Invalid commands return 400; unavailable boards return 409.
 
 The Controller/API requests a command by stable board name. The parser rejects
 unknown, disconnected, maintenance-disabled, or otherwise unavailable boards
@@ -235,8 +240,9 @@ Timeout does not create an alert or automatically reconnect the board.
 Because replies have no request ID, a late reply can be mistaken for a later
 test; the user accepts this limitation for the current single-operator use.
 Request IDs may be added to the firmware later. Inbound messages continue through
-normal storage and notification handling. The Controller/API client and user-facing
-test action are not yet implemented.
+normal storage and notification handling. The Controller/API forwards these
+operations through ADMIN-only routes; application action-to-command mapping
+remains separate.
 
 ## Persistence and availability
 

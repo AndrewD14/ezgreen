@@ -36,7 +36,7 @@ export type BoardTestResult =
   | { status: "timeout" }
   | { status: "disconnected" };
 
-export class TestRequestError extends Error
+export class ParserApiRequestError extends Error
 {
   constructor(readonly code: "unavailable" | "busy" | "invalid-command", message: string)
   {
@@ -173,17 +173,17 @@ export class Collector extends EventEmitter<CollectorEvents>
 
   async test(name: string, commandLine: string): Promise<BoardTestResult>
   {
-    if(this.maintenanceDisabled.has(name)) throw new TestRequestError("unavailable", "Device disabled for maintenance");
+    if(this.maintenanceDisabled.has(name)) throw new ParserApiRequestError("unavailable", "Device disabled for maintenance");
     const config = this.configs.find((item) => item.name === name);
     const device = this.devices.get(name);
     if(!config || !device || !device.isOpen || !this.running)
-      throw new TestRequestError("unavailable", "Unknown or disconnected device");
-    if(this.tests.has(name)) throw new TestRequestError("busy", "A test request is already in progress for this device");
-    if(!config.boardType) throw new TestRequestError("invalid-command", "Device board type is not configured");
-    if(/[\r\n\0]/.test(commandLine)) throw new TestRequestError("invalid-command", "Command must be one line");
+      throw new ParserApiRequestError("unavailable", "Unknown or disconnected device");
+    if(this.tests.has(name)) throw new ParserApiRequestError("busy", "A test request is already in progress for this device");
+    if(!config.boardType) throw new ParserApiRequestError("invalid-command", "Device board type is not configured");
+    if(/[\r\n\0]/.test(commandLine)) throw new ParserApiRequestError("invalid-command", "Command must be one line");
     const parsed = parseCommand(config.boardType, commandLine);
     const matches = parsed && testReplyMatcher(parsed);
-    if(!parsed || !matches) throw new TestRequestError("invalid-command", "Command is not a supported test request");
+    if(!parsed || !matches) throw new ParserApiRequestError("invalid-command", "Command is not a supported test request");
 
     let finish!: (result: BoardTestResult) => void;
     let outcome: BoardTestResult | null = null;
@@ -217,6 +217,38 @@ export class Collector extends EventEmitter<CollectorEvents>
       throw error;
     }
     return result;
+  }
+
+  async command(name: string, commandLine: string): Promise<void>
+  {
+    const config = this.configs.find((item) => item.name === name);
+    const device = this.devices.get(name);
+    if(!config || !device || !device.isOpen || !this.running || this.maintenanceDisabled.has(name))
+      throw new ParserApiRequestError("unavailable", "Unknown, disconnected, or maintenance-disabled device");
+    if(this.tests.has(name)) throw new ParserApiRequestError("busy", "A test request is in progress for this device");
+    if(!config.boardType) throw new ParserApiRequestError("invalid-command", "Device board type is not configured");
+    if(/[\r\n\0]/.test(commandLine) || !parseCommand(config.boardType, commandLine))
+      throw new ParserApiRequestError("invalid-command", "Command does not match the board protocol");
+    try { await this.send(name, commandLine); }
+    catch(error)
+    {
+      if(!device.isOpen || this.maintenanceDisabled.has(name))
+        throw new ParserApiRequestError("unavailable", "Device disconnected or disabled before command was sent");
+      throw error;
+    }
+  }
+
+  async maintenance(name: string, disabled: boolean): Promise<void>
+  {
+    if(!this.configs.some((config) => config.name === name) || !this.running)
+      throw new ParserApiRequestError("unavailable", "Unknown device or collector is stopped");
+    try { await this.setMaintenance(name, disabled); }
+    catch(error)
+    {
+      if(error instanceof Error && error.message.includes("superseded"))
+        throw new ParserApiRequestError("busy", "A newer maintenance request superseded this one");
+      throw error;
+    }
   }
 
   setMaintenance(name: string, disabled: boolean): Promise<void>

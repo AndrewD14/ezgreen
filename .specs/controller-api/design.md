@@ -259,12 +259,16 @@ route is a snapshot, not a subscription.
 
 `POST /internal/admin/parser/test` checks ADMIN on every request and forwards
 an exact `{ board, command }` sensor-test request to the authenticated parser
-loopback API. It never accepts a caller-supplied role or parser credential.
-Reply, board-error, timeout, and disconnect outcomes are forwarded with their
-corresponding HTTP status; unavailable parser calls return a sanitized error.
-Only commands recognized by the parser's test-request allowlist are accepted.
-The website's developer test UI and general command/maintenance operations
-remain unimplemented.
+loopback API. `POST /internal/admin/parser/command` forwards a canonical board
+command and returns `written` only after serial write/drain.
+`POST /internal/admin/parser/maintenance` accepts `{ board, disabled }` and
+waits for disable/resume to complete. These routes never accept a caller-supplied
+role or parser credential. Test reply, board-error, timeout, and disconnect
+outcomes are forwarded with their corresponding HTTP status; unavailable
+parser calls return sanitized errors. The parser validates commands by board
+type and allows only its supported test-request commands on the test route.
+Application action-to-command mapping and the developer UI remain
+unimplemented.
 
 `GET /internal/admin/inventory` returns active boards and devices from one
 database read, with hardware details, direct plant or zone assignments, and

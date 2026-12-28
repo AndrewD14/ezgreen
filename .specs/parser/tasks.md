@@ -260,15 +260,14 @@ then the [website tasks](../website/tasks.md) and
 
 - [x] **PT-070 Remove the WebSocket server.** Delete `wsSink.ts`,
   `ws/protocol.ts`, and the `ws` dependency (PAR-007).
-- [ ] **PT-071 Local command API.** A loopback-only HTTP API used only by
+- [x] **PT-071 Local command API.** A loopback-only HTTP API used only by
   the Controller/API: send a command to a named board, run a test request,
   disable and resume a board, and read board status and diagnostics.
   Commands to unknown, disconnected, or disabled boards are rejected with a
   reason (PAR-007, PAR-018, PAR-025). Record the routes and payloads in
-  [design.md](design.md).
-  Progress: an opt-in authenticated loopback API exposes board/database
-  diagnostics and sensor-test requests. General commands and maintenance
-  operations remain.
+  [design.md](design.md). The API is opt-in, authenticated, and binds only to
+  loopback. Canonical commands are serialized per board; write success means
+  only that the serial write drained, not that the board confirmed it.
 - [x] **PT-072 Test-request replies.** Return the matching reply, error,
   or timeout to the test request that asked for it (PAR-019). Wait for `ok`
   and then the requested reading, or return a matching board error instead;
