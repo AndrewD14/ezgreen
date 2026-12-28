@@ -312,6 +312,8 @@ the signed-in user. Categories are `plants`, `temperature`, `windows`,
 notify; the master switch is separate. These routes require trusted identity
 headers. Notification delivery and board-error clearing are not implemented.
 This service is not ready for production use.
+Board disconnection, output-inactivity, and sensor read errors P006–P009 and
+E024–E025 are categorized as `reading_errors`; other alert mappings remain.
 
 `GET /internal/plants/history` lists active and deleted plants for ADMIN and
 USER. Pass `status=all` (the default), `active`, or `deleted`; request the

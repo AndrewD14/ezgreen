@@ -578,8 +578,10 @@ above is the exception while persistence is unavailable. Warnings can signal a
 refresh but never generate notification popups, sounds, or vibrations. All
 alarms and alerts appear as in-app banners, independent of notification
 preferences. Initial categories are plants, temperature, windows, custom
-alarms, and reading errors such as unresponsive boards or out-of-spec sensors;
-individual alert mappings still need implementation.
+alarms, and reading errors such as unresponsive boards or out-of-spec sensors.
+Disconnection and output-inactivity alerts, plus sensor errors P006–P009 and
+E024–E025, use `reading_errors`. Existing matching alerts are backfilled only
+when their category is null. Other alert mappings still need implementation.
 
 Users choose notification categories and which may notify when the app is
 closed. Send only to an authorized app that is listening; an absent listener

@@ -560,9 +560,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       monitor.start();
       expect(JSON.parse((await refresh)[0].toString())).toEqual({ type: "refresh", topic: "alert" });
       await monitor.close();
-      const open = await pool.query(`SELECT parser_disconnection_board, closed_at FROM alerts
+      const open = await pool.query(`SELECT parser_disconnection_board, category, closed_at FROM alerts
         WHERE parser_disconnection_board LIKE 'monitor-%'`);
-      expect(open.rows).toEqual([{ parser_disconnection_board: "monitor-offline", closed_at: null }]);
+      expect(open.rows).toEqual([{ parser_disconnection_board: "monitor-offline", category: "reading_errors", closed_at: null }]);
       expect(await reconcileConnectionAlerts(pool, snapshot)).toBe(false);
       snapshot.boards[0].status = "error";
       expect(await reconcileConnectionAlerts(pool, snapshot)).toBe(false);
@@ -963,12 +963,19 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(await processor.reading({ device: "parser-alert-board", key: messageKey(message),
         kind: message.kind, line, message, receivedAt: new Date() }, eventId)).toBe(true);
       await vi.waitFor(async () => {
-        const alerts = await pool.query("SELECT message, parser_error_source FROM alerts WHERE parser_error_source->>'board' = 'parser-alert-board'");
+        const alerts = await pool.query("SELECT message, category, parser_error_source FROM alerts WHERE parser_error_source->>'board' = 'parser-alert-board'");
         expect(alerts.rows).toEqual([{ message: "parser-alert-board: Moisture sensor is disconnected or open",
-          parser_error_source: expect.objectContaining({ code: "P007", plant: 1 }) }]);
+          category: "reading_errors", parser_error_source: expect.objectContaining({ code: "P007", plant: 1 }) }]);
       });
       expect((await pool.query("SELECT count(*)::integer AS count FROM device_errors WHERE device = 'parser-alert-board'")).rows[0].count).toBe(1);
       expect((await pool.query("SELECT count(*)::integer AS count FROM parser_notification_receipts WHERE event_id = $1", [eventId])).rows[0].count).toBe(1);
+      const unrelatedLine = "P001;2";
+      const unrelated = parseMessage(unrelatedLine, "plant");
+      expect(await processor.reading({ device: "parser-alert-board", key: messageKey(unrelated),
+        kind: unrelated.kind, line: unrelatedLine, message: unrelated, receivedAt: new Date() }, randomUUID())).toBe(true);
+      await vi.waitFor(async () => expect((await pool.query(`SELECT category FROM alerts
+        WHERE parser_error_source->>'board' = 'parser-alert-board' AND parser_error_source->>'code' = 'P001'`)).rows)
+        .toEqual([{ category: null }]));
     }
     finally { await app.close(); }
   }, 30000);

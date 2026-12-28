@@ -122,7 +122,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }]);
       const defaultPlant = await client.query(`INSERT INTO plants (name, device, plant)
         VALUES ('default-watering', 'default-watering-board', 1) RETURNING watering_enabled`);
       expect(defaultPlant.rows).toEqual([{ watering_enabled: false }]);
@@ -210,6 +210,21 @@ describe.skipIf(!enabled)("database migrations", () =>
         await client.query(await readFile(join(controllerRoot, "sql", "migrations", "024_notification_closed_app.sql"), "utf8"));
         expect((await client.query("SELECT enabled, notify_while_closed FROM notification_preferences")).rows)
           .toEqual([{ enabled: true, notify_while_closed: null }]);
+        await client.query(`CREATE TEMP TABLE alerts (
+          label text, category text, parser_disconnection_board text, parser_inactive_board text, parser_error_source jsonb
+        ) ON COMMIT DROP`);
+        await client.query(`INSERT INTO alerts VALUES
+          ('disconnect', NULL, 'board', NULL, NULL),
+          ('inactive', NULL, NULL, 'board', NULL),
+          ('sensor', NULL, NULL, NULL, '{"code":"E024"}'),
+          ('other', NULL, NULL, NULL, '{"code":"E001"}'),
+          ('preserved', 'windows', 'board', NULL, NULL)`);
+        await client.query(await readFile(join(controllerRoot, "sql", "migrations", "025_reading_error_categories.sql"), "utf8"));
+        expect((await client.query("SELECT label, category FROM alerts ORDER BY label")).rows).toEqual([
+          { label: "disconnect", category: "reading_errors" }, { label: "inactive", category: "reading_errors" },
+          { label: "other", category: null }, { label: "preserved", category: "windows" },
+          { label: "sensor", category: "reading_errors" },
+        ]);
       }
       finally { await client.query("ROLLBACK"); }
       await expect(client.query("INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled) VALUES ('bad', true, 'K', false)")).rejects.toThrow();
@@ -774,8 +789,8 @@ describe.skipIf(!enabled)("database migrations", () =>
         outputSnapshot.boards[0].outputStatus = "alert";
         expect(await reconcileOutputAlerts(pool, outputSnapshot)).toBe(true);
         expect(await reconcileOutputAlerts(pool, outputSnapshot)).toBe(false);
-        expect((await pool.query(`SELECT kind FROM alerts WHERE parser_inactive_board = 'environment-plan'
-          AND closed_at IS NULL`)).rows).toEqual([{ kind: "inactivity" }]);
+        expect((await pool.query(`SELECT kind, category FROM alerts WHERE parser_inactive_board = 'environment-plan'
+          AND closed_at IS NULL`)).rows).toEqual([{ kind: "inactivity", category: "reading_errors" }]);
         outputSnapshot.boards[0].outputStatus = undefined;
         expect(await reconcileOutputAlerts(pool, outputSnapshot)).toBe(false);
         outputSnapshot.boards[0].outputStatus = "normal";

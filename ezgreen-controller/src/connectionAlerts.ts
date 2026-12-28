@@ -17,8 +17,8 @@ export async function reconcileConnectionAlerts(pool: pg.Pool, snapshot: ParserS
       ) event ON event.event = 'disconnected'
       WHERE b.name = ANY($1::text[]) AND b.deleted_at IS NULL AND b.enabled AND NOT b.maintenance_disabled
     ), opened AS (
-      INSERT INTO alerts (kind, message, board_id, opened_at, parser_disconnection_board)
-      SELECT 'disconnection', name || ': board disconnected', id, at, name FROM current_offline
+      INSERT INTO alerts (kind, category, message, board_id, opened_at, parser_disconnection_board)
+      SELECT 'disconnection', 'reading_errors', name || ': board disconnected', id, at, name FROM current_offline
       ON CONFLICT (parser_disconnection_board)
         WHERE parser_disconnection_board IS NOT NULL AND closed_at IS NULL DO NOTHING
       RETURNING id
@@ -42,8 +42,8 @@ export async function reconcileOutputAlerts(pool: pg.Pool, snapshot: ParserSnaps
     (board.status !== "connected" || board.maintenanceDisabled || board.outputStatus !== "alert")).map((board) => board.device);
   const { rows } = await pool.query<{ id: string }>(`
     WITH opened AS (
-      INSERT INTO alerts (kind, message, board_id, opened_at, parser_inactive_board)
-      SELECT 'inactivity', b.name || ': board stopped producing output', b.id, now(), b.name
+      INSERT INTO alerts (kind, category, message, board_id, opened_at, parser_inactive_board)
+      SELECT 'inactivity', 'reading_errors', b.name || ': board stopped producing output', b.id, now(), b.name
       FROM boards b
       WHERE b.name = ANY($1::text[]) AND b.deleted_at IS NULL AND b.enabled AND NOT b.maintenance_disabled
       ON CONFLICT (parser_inactive_board)

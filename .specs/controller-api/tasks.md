@@ -355,7 +355,9 @@ reports partial failures (API-015, API-019).
 - [ ] **CT-060 Alert categories.** Categorize alerts as plants, temperature,
   windows, custom alarms, or reading errors, with respective alert types and
   user notification preferences. Map individual alerts explicitly; currently
-  the temporary category is `uncategorized`.
+  unclassified alerts have no category. Board disconnections, output inactivity,
+  and documented moisture and environmental sensor read failures now use
+  `reading_errors`; other alert mappings remain.
 - [ ] **CT-061 Background delivery.** Deliver user-enabled alerts to an
   authorized listening app, including while closed if it is listening and the
   user allows that category. Do not retry or spam absent listeners, and respect

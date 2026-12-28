@@ -110,13 +110,15 @@ export async function insertBoardErrorAlert(client: pg.PoolClient, event: BoardA
     plant: error.plant, pump: error.pump, target: error.target, targetId: error.targetId,
   };
   const result = await client.query<{ id: string }>(`
-    INSERT INTO alerts (kind, message, board_id, opened_at, parser_error_source)
-    SELECT 'board', $1, (SELECT id FROM boards WHERE name = $2 AND deleted_at IS NULL), $3::timestamptz, $4::jsonb
+    INSERT INTO alerts (kind, category, message, board_id, opened_at, parser_error_source)
+    SELECT 'board', CASE WHEN $5::text IN ('P006', 'P007', 'P008', 'P009', 'E024', 'E025')
+      THEN 'reading_errors' END,
+      $1, (SELECT id FROM boards WHERE name = $2 AND deleted_at IS NULL), $3::timestamptz, $4::jsonb
     WHERE NOT EXISTS (SELECT 1 FROM alerts WHERE parser_error_source = $4::jsonb
       AND closed_at IS NOT NULL AND closed_at >= $3::timestamptz)
     ON CONFLICT (parser_error_source) WHERE parser_error_source IS NOT NULL AND closed_at IS NULL DO NOTHING
     RETURNING id
-  `, [`${event.board}: ${event.message}`, event.board, event.at, JSON.stringify(source)]);
+  `, [`${event.board}: ${event.message}`, event.board, event.at, JSON.stringify(source), error.code]);
   return result.rows[0]?.id ?? null;
 }
 
