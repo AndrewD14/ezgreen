@@ -181,6 +181,9 @@ flag includes a missing or deleted board; `disabled` also includes a
 disabled device or board and a board disabled for maintenance. A device's
 stored board ID and name remain visible even if that board was deleted.
 Board `connectionState` is currently null (unknown), not a live parser state.
+`lastInitializationState` and `lastInitializationAt` report the most recently
+stored parser outcome, or null if none has been received; these fields can be
+stale and do not establish the current connection or initialization state.
 The inventory does not yet include live updates, last readings, or complete
 error history.
 

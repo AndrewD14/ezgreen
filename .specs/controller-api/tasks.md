@@ -148,8 +148,9 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   initialization and connection state from the parser (API-017).
   Progress: live ADMIN diagnostics now include the parser's initialization
   phase. The Controller stores initialization outcomes and opens or closes
-  alerts for failures and warnings. Notifications remain best-effort, and the
-  board inventory does not yet expose the persisted status.
+  alerts for failures and warnings. The inventory exposes the last persisted
+  outcome and time, clearly separate from live status. Notifications remain
+  best-effort and inventory updates are not yet live.
 - [ ] **CT-025 Database outage recovery.** Send one emergency outage notice
   to previously authorized website and mobile clients; durably stage parser
   events and eligible user changes in Controller-owned files. Acknowledge

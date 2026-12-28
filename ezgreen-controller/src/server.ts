@@ -593,8 +593,10 @@ export async function createServer(
             'lastConfigurationState', (SELECT state FROM board_configuration_events
               WHERE device = b.name ORDER BY id DESC LIMIT 1),
             'lastConfigurationAt', (SELECT received_at FROM board_configuration_events
-              WHERE device = b.name ORDER BY id DESC LIMIT 1)) AS item
-        FROM boards b WHERE b.deleted_at IS NULL
+              WHERE device = b.name ORDER BY id DESC LIMIT 1),
+            'lastInitializationState', init.state, 'lastInitializationAt', init.observed_at) AS item
+        FROM boards b LEFT JOIN parser_initialization_status init ON init.board_id = b.id
+        WHERE b.deleted_at IS NULL
         UNION ALL
         SELECT 'device' AS kind, d.id AS sort_id,
           json_build_object(

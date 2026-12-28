@@ -1140,6 +1140,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         RETURNING id, name`);
       const boardId = (name: string) => boards.rows.find((row) => row.name === name).id;
       await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [boardId("inventory-maintenance-board")]);
+      await pool.query(`INSERT INTO parser_initialization_status (board_id, state, observed_at)
+        VALUES ($1, 'initialized', '2026-01-02T03:04:05Z'), ($2, 'failed', '2026-01-02T03:05:06Z')`,
+      [boardId("inventory-board"), boardId("inventory-disabled-board")]);
       const zone = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
         VALUES ('inventory-zone', $1, 1) RETURNING id`, [boardId("inventory-maintenance-board")])).rows[0].id;
       const plants = await pool.query(`INSERT INTO plants (name, device, plant, board_id)
@@ -1175,6 +1178,14 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const inventory = response.json();
       expect(inventory.boards).toContainEqual(expect.objectContaining({
         id: boardId("inventory-board"), name: "inventory-board", portPath: "inventory-port", connectionState: null,
+        lastInitializationState: "initialized",
+      }));
+      const initialization = (name: string) => inventory.boards.find((item) => item.name === name);
+      expect(new Date(initialization("inventory-board").lastInitializationAt).toISOString()).toBe("2026-01-02T03:04:05.000Z");
+      expect(initialization("inventory-disabled-board").lastInitializationState).toBe("failed");
+      expect(new Date(initialization("inventory-disabled-board").lastInitializationAt).toISOString()).toBe("2026-01-02T03:05:06.000Z");
+      expect(initialization("inventory-maintenance-board")).toEqual(expect.objectContaining({
+        lastInitializationState: null, lastInitializationAt: null,
       }));
       expect(inventory.boards.some((item) => item.name === "inventory-removed-board")).toBe(false);
       const find = (name: string) => inventory.devices.find((item) => item.name === name);

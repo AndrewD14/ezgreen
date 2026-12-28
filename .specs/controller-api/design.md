@@ -339,7 +339,9 @@ and `disabled`; device, board, and maintenance disablement also set
 `disabled`. Board connection state is null until the parser supplies it.
 Each board has `lastConfigurationState` (`default`, `configured`, or null)
 and `lastConfigurationAt`; this is the last stored report, not a live
-connection or initialization guarantee. Last readings, error history, and
+connection or initialization guarantee. `lastInitializationState` and
+`lastInitializationAt` expose the last stored parser outcome, which may be
+stale or null when no outcome has been received. Last readings, error history, and
 live inventory updates remain to be implemented.
 
 ## Environment configuration
