@@ -91,6 +91,50 @@ describe("parser Controller client", () =>
     }
   });
 
+  it("authenticates and validates daily automatic schedule plans", async () =>
+  {
+    let path: string | undefined;
+    let auth: string | undefined;
+    const plan = {
+      boardId: "12", plannedDay: "2026-05-10", commands: ["Tt;1;6;20;20;40\n"],
+      notices: [{ zone: 2, type: "light", message: "No usable sunrise and sunset" }],
+    };
+    let result: unknown = plan;
+    const server = createServer((request, response) => {
+      path = request.url;
+      auth = request.headers["x-ezgreen-parser-secret"] as string | undefined;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(result));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    try
+    {
+      const client = new ParserControllerClient(`http://127.0.0.1:${address.port}`, secret);
+      await expect(client.dailySchedules("12")).resolves.toEqual(plan);
+      expect(path).toBe("/internal/parser/boards/12/daily-schedules");
+      expect(auth).toBe(secret);
+      for(const invalid of [
+        { ...plan, boardId: "13" },
+        { ...plan, plannedDay: "2026-02-30" },
+        { ...plan, commands: ["ca;1;1;1;1\n"] },
+        { ...plan, commands: ["Tt;1;6;20;20;40\nsL;1;6;20;20;40\n"] },
+        { ...plan, notices: [{ zone: -1, type: "light", message: "missing" }] },
+      ])
+      {
+        result = invalid;
+        await expect(client.dailySchedules("12")).rejects.toThrow("invalid daily schedule");
+      }
+      await expect(client.dailySchedules("0")).rejects.toThrow("Invalid board ID");
+    }
+    finally
+    {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("rejects malformed registry responses and non-loopback controller URLs", async () =>
   {
     const server = createServer((_request, response) => {

@@ -197,8 +197,8 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   Controller/API. The parser sets `ts` after each
   serial open and has a local-time 02:00 clock-sync scheduler with simulator
   coverage. Initialization delivers the planned schedules. The Controller
-  exposes an authenticated daily schedule plan; parser delivery remains
-  unconnected.
+  exposes an authenticated daily schedule plan, and the parser client
+  validates the response. Parser delivery remains unconnected.
 - [ ] **PT-056 Sun times.** Move sun-time fetching and storage to the
   Controller/API; the parser requests needed sun-time data through its API.
   Keep a rolling 30 days from today, fetch only missing days, and retry failed

@@ -33,6 +33,14 @@ export interface BoardConfigurationSnapshot
   staleSchedule: boolean;
 }
 
+export interface DailySchedulePlan
+{
+  boardId: string;
+  plannedDay: string;
+  commands: string[];
+  notices: { zone: number; type: "temperature" | "humidity" | "light"; message: string }[];
+}
+
 const configurationCommands: ReadonlySet<CommandName> = new Set([
   "plant.addPlant", "plant.interval", "plant.relayExpanders",
   "environment.addFan", "environment.addDht22", "environment.addCht832x", "environment.addSht45",
@@ -64,6 +72,13 @@ function isBoard(value: unknown): value is ControllerBoard
 function validDatabaseId(value: unknown): value is string
 {
   return typeof value === "string" && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
+}
+
+function validDay(value: unknown): value is string
+{
+  if(typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 export class ParserControllerClient
@@ -115,6 +130,53 @@ export class ParserControllerClient
     if(!isRecord(body) || !Array.isArray(body.boards) || !body.boards.every(isBoard))
       throw new Error("Controller returned an invalid board registry");
     return body.boards;
+  }
+
+  async dailySchedules(boardId: string): Promise<DailySchedulePlan>
+  {
+    if(!validDatabaseId(boardId)) throw new Error("Invalid board ID");
+    const url = new URL(`/internal/parser/boards/${boardId}/daily-schedules`, this.url);
+    const response = await fetch(url, {
+      headers: { "x-ezgreen-parser-secret": this.secret },
+      redirect: "error",
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if(!response.ok)
+    {
+      if(response.body) await response.body.cancel();
+      throw new Error(`Controller daily schedules request failed with HTTP ${response.status}`);
+    }
+    let body: unknown;
+    try { body = await response.json(); }
+    catch(error)
+    {
+      if(error instanceof SyntaxError) throw new Error("Controller returned invalid daily schedule JSON");
+      throw error;
+    }
+    if(!isRecord(body) || body.boardId !== boardId || !validDay(body.plannedDay) ||
+      !Array.isArray(body.commands) || !Array.isArray(body.notices))
+      throw new Error("Controller returned an invalid daily schedule plan");
+    const commands: string[] = [];
+    const rawCommands: unknown[] = body.commands;
+    for(const line of rawCommands)
+    {
+      if(typeof line !== "string" || !line.endsWith("\n") || /[\r\0]/.test(line) ||
+        line.slice(0, -1).includes("\n")) throw new Error("Controller returned an invalid daily schedule command");
+      const command = parseCommand("environment", line);
+      if(!command || !["environment.temperatureSchedule", "environment.humiditySchedule", "environment.lightSchedule"]
+        .includes(command.name)) throw new Error("Controller returned an invalid daily schedule command");
+      commands.push(line);
+    }
+    const notices: DailySchedulePlan["notices"] = [];
+    const rawNotices: unknown[] = body.notices;
+    for(const notice of rawNotices)
+    {
+      if(!isRecord(notice) || typeof notice.zone !== "number" || !Number.isSafeInteger(notice.zone) || notice.zone < 0 ||
+        (notice.type !== "temperature" && notice.type !== "humidity" && notice.type !== "light") ||
+        typeof notice.message !== "string") throw new Error("Controller returned an invalid daily schedule notice");
+      notices.push({ zone: notice.zone, type: notice.type, message: notice.message });
+    }
+    return { boardId, plannedDay: body.plannedDay, commands, notices };
   }
 
   async configuration(boardId: string, boardType: BoardType): Promise<BoardConfigurationSnapshot>
