@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
-import pg from "pg";
+import type pg from "pg";
 import type { RecoveryEvent } from "ezgreen-parser/events";
 import { databaseConnectionFailure } from "../errors.ts";
+import { NotificationConflict } from "../parserBoardAlert.ts";
+import { DailyScheduleBoardNotFound } from "../parserDailySchedule.ts";
+import { InitializationBoardNotFound } from "../parserInitialization.ts";
 import type { TopicHub } from "../topics.ts";
+import { ParserEventRejected } from "./eventStore.ts";
 
 function fingerprint(event: RecoveryEvent): Buffer
 {
@@ -26,7 +30,8 @@ export class ParserPersistenceAlerts
 
   async failed(event: RecoveryEvent, error: unknown): Promise<void>
   {
-    if(!(error instanceof pg.DatabaseError) || databaseConnectionFailure(error)) return;
+    if(databaseConnectionFailure(error) || error instanceof ParserEventRejected || error instanceof NotificationConflict ||
+      error instanceof InitializationBoardNotFound || error instanceof DailyScheduleBoardNotFound) return;
     try
     {
       const result = await this.pool.query<{ id: string }>(`

@@ -161,13 +161,18 @@ outage for each failed write.
 For a non-connection parser-event persistence failure, notify clients as an
 error or alert rather than a successful data refresh. A persistence-failure
 alert closes automatically only after the same event is successfully
-committed. The current implementation creates a deduplicated alert for
-non-connection PostgreSQL errors, keyed by event ID and payload fingerprint.
+committed. The current implementation creates an alert for event or status
+storage failures other than recognized connection failures, rejected events,
+missing boards, or conflicting notification IDs. The alert says the event
+could not be confirmed as saved; it does not assert that a write was attempted
+or that a transaction definitely rolled back. Alerts are deduplicated by event
+ID and payload fingerprint.
 After a matching commit, it closes the alert and signals the alert topic. If
 the alert cannot be stored, it logs the failure and sends an ephemeral
 `parser_persistence_failed` message to currently authorized alert subscribers.
-Other unclassified processing errors are rejected and logged but do not yet
-create a persistence alert. Alert and fallback message delivery are best-effort.
+Errors during subsequent alert resolution or refresh publication are not
+classified as persistence failures.
+Alert and fallback message delivery are best-effort.
 
 Parser events that cannot be committed are durably staged in Controller-owned
 recovery files and are acknowledged to the parser only after durable staging.

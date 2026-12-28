@@ -6,6 +6,8 @@ import { dailyScheduleNotification, storeDailyScheduleStatus } from "../parserDa
 
 type Queryable = Pick<pg.Pool, "query">;
 
+export class ParserEventRejected extends Error {}
+
 /** Writes collector events to Postgres after migrations have been applied. */
 export class ParserEventStore implements ReadingSink
 {
@@ -29,7 +31,7 @@ export class ParserEventStore implements ReadingSink
         this.uncertainReading.delete(record.device);
       const m = record.message;
       if(record.plantId !== undefined && (m.kind !== "plantMoisture" || !validPlantId(record.plantId)))
-        throw new Error("Invalid plant identity on reading");
+        throw new ParserEventRejected("Invalid plant identity on reading");
       if(m.kind === "plantMoisture")
       {
         const source = JSON.stringify([record.device, record.key]);
@@ -158,7 +160,7 @@ export class ParserEventStore implements ReadingSink
         );
 
       default:
-        return Promise.reject(new Error(`Cannot store reading of kind ${m.kind}`));
+        return Promise.reject(new ParserEventRejected(`Cannot store reading of kind ${m.kind}`));
     }
   }
 
@@ -207,11 +209,11 @@ export class ParserEventStore implements ReadingSink
     if(record.component === "initialization")
     {
       const event = initializationNotification(notification);
-      if(!event) return Promise.reject(new Error("Invalid initialization status"));
+      if(!event) return Promise.reject(new ParserEventRejected("Invalid initialization status"));
       return storeInitializationStatus(this.pool, event);
     }
     const event = dailyScheduleNotification(notification);
-    if(!event) return Promise.reject(new Error("Invalid daily schedule status"));
+    if(!event) return Promise.reject(new ParserEventRejected("Invalid daily schedule status"));
     return storeDailyScheduleStatus(this.pool, event);
   }
 
@@ -307,9 +309,10 @@ export class ParserEventStore implements ReadingSink
           "SELECT kind, fingerprint, stored FROM ingestion_receipts WHERE event_id = $1", [eventId],
         );
         const receipt = existing.rows[0];
-        if(!receipt || receipt.kind !== kind || !receipt.fingerprint.equals(fingerprint))
+        if(!receipt) throw new Error("Recovery event receipt is missing");
+        if(receipt.kind !== kind || !receipt.fingerprint.equals(fingerprint))
         {
-          throw new Error("Recovery event ID conflicts with a different record");
+          throw new ParserEventRejected("Recovery event ID conflicts with a different record");
         }
         stored = receipt.stored;
       }

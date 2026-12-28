@@ -942,6 +942,83 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally { await app.close(); }
   }, 30000);
 
+  it("alerts on unclassified persistence failures but not rejected event identities or missing boards", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const app = await createServer(pool, secret, pool, null, parserSecret);
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('unconfirmed-event-admin', true, 'F', false) RETURNING id`)).rows[0].id;
+      const roles = await pool.query("SELECT id FROM roles WHERE code = 'ADMIN' AND deleted_at IS NULL");
+      const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('ADMIN') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('unconfirmed-event-board', 'plant', 'unconfirmed-event-port', 1000000)`);
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`,
+        { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["alert", "diagnostics"] }));
+      await subscribed;
+      const messages: object[] = [];
+      socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      const event = { eventId: randomUUID(), type: "connection", record: {
+        device: "unconfirmed-event-board", path: "port", event: "connected", at: "2026-01-02T03:04:05.000Z",
+      } };
+      const send = (payload: object) => app.inject({
+        method: "POST", url: "/internal/parser/events", headers: { "x-ezgreen-parser-secret": parserSecret }, payload,
+      });
+      const connect = vi.spyOn(pool, "connect").mockRejectedValueOnce(new Error("pool acquisition failed"));
+      expect((await send(event)).statusCode).toBe(503);
+      connect.mockRestore();
+      const alerts = await pool.query(`SELECT id, closed_at FROM alerts WHERE parser_persistence_event_id = $1`, [event.eventId]);
+      expect(alerts.rows).toHaveLength(1);
+      const alertId = alerts.rows[0].id;
+      expect(alerts.rows[0].closed_at).toBeNull();
+      await vi.waitFor(() => expect(messages).toEqual([{ type: "refresh", topic: "alert", resourceId: alertId }]));
+      expect((await pool.query("SELECT count(*)::int AS count FROM connection_events WHERE device = $1", [event.record.device]))
+        .rows[0].count).toBe(0);
+
+      expect((await send(event)).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages.slice(1)).toEqual([
+        { type: "refresh", topic: "alert", resourceId: alertId }, { type: "refresh", topic: "diagnostics" },
+      ]));
+      expect((await pool.query("SELECT closing_reason FROM alerts WHERE id = $1", [alertId])).rows[0].closing_reason)
+        .toBe("parser_event_committed");
+
+      const conflict = { ...event, record: { ...event.record, event: "disconnected" } };
+      expect((await send(conflict)).statusCode).toBe(503);
+      const missingBoard = { eventId: randomUUID(), type: "status",
+        board: "unconfirmed-missing-board", component: "initialization", state: "failed",
+        message: "Failed", notices: [], at: "2026-01-02T03:04:05.000Z",
+      };
+      expect((await send(missingBoard)).statusCode).toBe(409);
+      const missingScheduleBoard = { ...missingBoard, eventId: randomUUID(), component: "dailySchedule" };
+      expect((await send(missingScheduleBoard)).statusCode).toBe(409);
+      const status = { ...missingBoard, eventId: randomUUID(), board: event.record.device, state: "initialized", message: null };
+      expect((await send(status)).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toHaveLength(4));
+      expect(messages[3]).toEqual({ type: "refresh", topic: "diagnostics" });
+      expect((await send({ ...status, state: "failed", message: "Different status" })).statusCode).toBe(409);
+      expect((await send({ ...event, eventId: "invalid" })).statusCode).toBe(400);
+      expect((await pool.query(`SELECT count(*)::int AS count FROM alerts WHERE kind = 'parser_persistence'
+        AND parser_persistence_event_id = ANY($1::uuid[])`,
+      [[event.eventId, missingBoard.eventId, missingScheduleBoard.eventId, status.eventId]])).rows[0].count).toBe(1);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(messages).toHaveLength(4);
+      socket.terminate();
+    }
+    finally
+    {
+      vi.restoreAllMocks();
+      await app.close();
+    }
+  }, 30000);
+
   it("reports parser write errors and closes only the matching committed event's alert", async () =>
   {
     const pool = createPool({ ...settings, database });
