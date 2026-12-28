@@ -423,7 +423,13 @@ export class SimulatedBoard
         break;
       case "plant.readPlant": this.plantReading(numberArg(command, 0), time); break;
       case "plant.readWaterLevel": this.waterReading(numberArg(command, 0), time); break;
-      case "environment.addZone": this.zones.add(numberArg(command, 0)); break;
+      case "environment.addZone":
+      {
+        const zone = numberArg(command, 0);
+        if(this.zones.has(zone)) this.output(`E003;${zone}`);
+        else this.zones.add(zone);
+        break;
+      }
       case "environment.removeZone":
       {
         const zone = numberArg(command, 0);

@@ -126,7 +126,8 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   retained and reset the same way.
   Zone cooling and heating thresholds, humidity targets, light thresholds,
   and reading intervals are retained; invalid heating or cooling ranges
-  receive E022 or E023 without overwriting the saved settings.
+  receive E022 or E023 without overwriting the saved settings. Duplicate zone
+  additions receive E003 without changing the existing zone.
   On each simulated connection, an unconfigured board sends `ready`; successful
   commands receive `ok` before any data response, while failed commands return
   errors. The simulator answers plant/environment `dn` with `cfgok`.

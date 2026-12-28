@@ -37,9 +37,13 @@ describe("board simulator", () =>
       socket.write("sM;2;65;70\n");
       await vi.waitFor(() => expect(lines).toHaveLength(12));
       expect(simulator.boards[0].environmentZoneSettings()[2].values).toEqual([65, 70]);
+      socket.write("az;2\n");
+      await vi.waitFor(() => expect(lines).toHaveLength(13));
+      expect(lines[12]).toBe("E003;2");
+      expect(simulator.boards[0].environmentZoneSettings()[2].values).toEqual([65, 70]);
       socket.write("az;3\nsD;3;200\nrd;z;2\n");
-      await vi.waitFor(() => expect(lines).toHaveLength(15));
-      expect(lines.slice(-4)).toEqual(["ok", "ok", "ok", "ok"]);
+      await vi.waitFor(() => expect(lines).toHaveLength(16));
+      expect(lines.slice(-3)).toEqual(["ok", "ok", "ok"]);
       expect(simulator.boards[0].environmentZoneSettings()).toEqual([
         { zone: 3, type: "lightThreshold", values: [200] },
       ]);
