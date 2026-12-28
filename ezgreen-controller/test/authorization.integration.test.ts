@@ -2576,6 +2576,103 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally { await app.close(); }
   }, 30000);
 
+  it("summarizes stored attention and conservatively reports board connection states", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const boards: DeviceSnapshot[] = [];
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards, controllerState: null }));
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const app = await createServer(pool, secret, pool, { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret }, parserSecret);
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('dashboard-attention-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const url = "/internal/dashboard/attention";
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+      expect((await app.inject({ method: "GET", url: `${url}?unexpected=1`, headers })).statusCode).toBe(400);
+      const get = async () => {
+        const response = await app.inject({ method: "GET", url, headers });
+        expect(response.statusCode).toBe(200);
+        return response.json();
+      };
+      const baseline = await get();
+      const registered = await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate, enabled, maintenance_disabled)
+        VALUES ('attention-connected', 'plant', 'attention-port-1', 1000000, true, false),
+          ('attention-disconnected', 'plant', 'attention-port-2', 1000000, true, false),
+          ('attention-connecting', 'plant', 'attention-port-3', 1000000, true, false),
+          ('attention-missing', 'plant', 'attention-port-4', 1000000, true, false),
+          ('attention-disabled', 'plant', 'attention-port-5', 1000000, false, false),
+          ('attention-maintenance', 'plant', 'attention-port-6', 1000000, true, true) RETURNING id, name`);
+      for(const [name, status] of [["attention-connected", "connected"], ["attention-disconnected", "disconnected"],
+        ["attention-connecting", "connecting"]] as const)
+      {
+        boards.push({ device: name, boardId: registered.rows.find((row) => row.name === name).id, path: name,
+          status, wasConnected: true, connectedAt: null, maintenanceDisabled: false, initialization: null,
+          outputStatus: null, readings: [], errors: [] });
+      }
+      const plants = await pool.query(`INSERT INTO plants (name, device, plant, moisture_low, moisture_high, deleted_at)
+        VALUES ('attention-dry', 'attention-plants', 1, 20, 70, NULL),
+          ('attention-normal', 'attention-plants', 2, 20, 70, NULL),
+          ('attention-unknown', 'attention-plants', 3, 20, 70, NULL),
+          ('attention-deleted', 'attention-plants', 4, 20, 70, now()) RETURNING id, name`);
+      const id = (name: string) => plants.rows.find((row) => row.name === name).id;
+      await pool.query(`INSERT INTO plant_moisture
+        (device, plant, value, watering_attempt, device_time, plant_id, calibration_dry, calibration_wet, moisture_percent)
+        VALUES ('attention-plants', 1, 2.8, 0, 1, $1, 3, 1, 10),
+          ('attention-plants', 2, 2, 0, 1, $2, 3, 1, 50),
+          ('attention-plants', 4, 2.8, 0, 1, $3, 3, 1, 10)`,
+      [id("attention-dry"), id("attention-normal"), id("attention-deleted")]);
+      await pool.query(`INSERT INTO alerts (kind, message, parser_error_source, closed_at)
+        VALUES ('board', 'attention error', '{"board":"attention-test","code":"E024"}', NULL),
+          ('other', 'attention generic', NULL, NULL),
+          ('other', 'attention closed', NULL, now())`);
+      let result = await get();
+      expect(result.openAlerts).toBe(baseline.openAlerts + 2);
+      expect(result.boardErrors).toBe(baseline.boardErrors + 1);
+      expect(result.plants).toEqual({ outOfRangeLastStored: baseline.plants.outOfRangeLastStored + 1,
+        unknown: baseline.plants.unknown + 1 });
+      expect(result.boards).toEqual({ diagnosticsState: "available", connected: baseline.boards.connected + 1,
+        disconnected: baseline.boards.disconnected + 1, unknown: baseline.boards.unknown + 2 });
+      expect(Number.isFinite(Date.parse(result.asOf))).toBe(true);
+      const wsAddress = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${wsAddress}/internal/subscriptions`, { headers });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["dashboard"] }));
+      await subscribed;
+      const refresh = once(socket, "message");
+      const connection = await app.inject({ method: "POST", url: "/internal/parser/events",
+        headers: { "x-ezgreen-parser-secret": parserSecret }, payload: { eventId: randomUUID(), type: "connection",
+          record: { device: "attention-disconnected", path: "attention-port-2", event: "disconnected", at: new Date() } } });
+      expect(connection.statusCode).toBe(200);
+      expect(JSON.parse((await refresh)[0].toString())).toEqual({ type: "refresh", topic: "dashboard" });
+      socket.terminate();
+      parser.closeAllConnections();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      result = await get();
+      expect(result.boards).toEqual({ diagnosticsState: "unavailable", connected: 0, disconnected: 0,
+        unknown: baseline.boards.unknown + 4 });
+    }
+    finally
+    {
+      await app.close();
+      if(parser.listening)
+      {
+        parser.closeAllConnections();
+        await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      }
+    }
+  }, 30000);
+
   it("returns today's configured sun times with explicit unavailable and polar states", async () =>
   {
     const pool = createPool({ ...settings, database });

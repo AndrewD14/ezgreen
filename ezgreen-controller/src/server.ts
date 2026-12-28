@@ -992,6 +992,71 @@ export async function createServer(
       return reply;
     }
   });
+  app.get<{ Querystring: Record<string, unknown> }>("/internal/dashboard/attention", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    if(!isRecord(request.query) || Object.keys(request.query).length)
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid dashboard attention request" } });
+    try
+    {
+      const { rows } = await pool.query<{
+        asOf: Date; openAlerts: number; boardErrors: number; outOfRange: number; unknownPlants: number;
+        boards: { id: string; name: string }[];
+      }>(`
+        WITH plant_status AS (
+          SELECT CASE WHEN p.moisture_low >= 0 AND p.moisture_high <= 100 AND p.moisture_low < p.moisture_high
+            AND latest.moisture_percent IS NOT NULL
+            THEN latest.moisture_percent < p.moisture_low OR latest.moisture_percent > p.moisture_high
+            ELSE NULL END AS outside
+          FROM plants p LEFT JOIN LATERAL (
+            SELECT moisture_percent FROM plant_moisture WHERE plant_id = p.id
+            ORDER BY received_at DESC, id DESC LIMIT 1
+          ) latest ON true WHERE p.deleted_at IS NULL
+        )
+        SELECT transaction_timestamp() AS "asOf",
+          (SELECT count(*)::int FROM alerts WHERE closed_at IS NULL) AS "openAlerts",
+          (SELECT count(*)::int FROM alerts WHERE closed_at IS NULL AND parser_error_source IS NOT NULL) AS "boardErrors",
+          (SELECT count(*)::int FROM plant_status WHERE outside) AS "outOfRange",
+          (SELECT count(*)::int FROM plant_status WHERE outside IS NULL) AS "unknownPlants",
+          COALESCE((SELECT json_agg(json_build_object('id', id::text, 'name', name) ORDER BY id)
+            FROM boards WHERE deleted_at IS NULL AND enabled AND NOT maintenance_disabled), '[]'::json) AS boards
+      `);
+      const result = rows[0];
+      if(!result) throw new Error("Missing dashboard attention result");
+      let diagnosticsState: "available" | "unavailable" | "not_configured" = "not_configured";
+      let liveBoards: ParserSnapshot["boards"] | null = null;
+      if(parserDiagnostics)
+      {
+        try
+        {
+          liveBoards = (await readParserDiagnostics(parserDiagnostics.url, parserDiagnostics.secret)).boards;
+          diagnosticsState = "available";
+        }
+        catch(error)
+        {
+          diagnosticsState = "unavailable";
+          request.log.warn({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Dashboard parser diagnostics unavailable");
+        }
+      }
+      const boards = { connected: 0, disconnected: 0, unknown: 0 };
+      const byId = new Map(liveBoards?.filter((board) => board.boardId).map((board) => [board.boardId, board]) ?? []);
+      for(const board of result.boards)
+      {
+        const live = byId.get(board.id);
+        if(!live || live.device !== board.name || live.maintenanceDisabled ||
+          (live.status !== "connected" && live.status !== "disconnected")) boards.unknown++;
+        else boards[live.status]++;
+      }
+      return { asOf: result.asOf, openAlerts: result.openAlerts, boardErrors: result.boardErrors,
+        plants: { outOfRangeLastStored: result.outOfRange, unknown: result.unknownPlants },
+        boards: { diagnosticsState, ...boards } };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
   app.get<{ Querystring: Record<string, unknown> }>("/internal/dashboard/sun", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;

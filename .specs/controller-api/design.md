@@ -456,6 +456,16 @@ unconfigured data. Invalid normal times are not returned as actual sun times;
 the climate-history fallback is not presented as sunrise or sunset. Clients
 refetch when the server-local date changes.
 
+`GET /internal/dashboard/attention` returns counts of open alerts, their
+board-error subset, and active plants whose last stored calibrated reading is
+out of range or whose range/reading is unknown. Plant counts do not imply
+liveness. Enabled non-maintenance boards are counted as connected, disconnected,
+or unknown from parser diagnostics. Missing or mismatched board identities,
+transitional states, and unavailable diagnostics are unknown. Database counts
+and parser diagnostics are sampled separately. Alert details use the existing
+paginated alert routes; clients refetch attention on both alert and dashboard
+refreshes.
+
 ## Environment configuration
 
 `GET /internal/environment/config` returns stored active zone settings and

@@ -352,6 +352,14 @@ is `normal`, `midnight_sun`, `polar_night`, `missing`, `invalid`, or
 `not_configured`; missing or invalid values are not invented. Refetch at local
 midnight. Sun data attribution: https://sunrise-sunset.org/.
 
+`GET /internal/dashboard/attention` summarizes open alerts, including the
+subset of board errors, and active plants whose last stored calibrated moisture
+is out of range or unknown. Those plant counts do not claim current readings.
+It also counts enabled, non-maintenance boards as connected, disconnected, or
+unknown using parser diagnostics; unavailable or mismatched diagnostics
+produce unknown counts. The alert and dashboard topics invalidate this read.
+Alert details remain available through the paginated alerts endpoints.
+
 `POST /internal/alerts/{id}/acknowledge` records the first acknowledgement
 without closing the alert or clearing a board error. `GET` and `PUT` on
 `/internal/me/notifications-enabled` read and change the signed-in user's

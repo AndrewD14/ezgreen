@@ -216,7 +216,9 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   boundaries for 30 local calendar days. Latest stored readings and conservative
   live status are returned separately per active zone. Today's stored sun
   times and server-local date/time are available with explicit missing, invalid,
-  and polar statuses. The attention summary and client presentation remain.
+  and polar statuses. An attention snapshot counts open alerts, board errors,
+  last-stored plant range status, and conservatively classified board
+  connections. Combined dashboard and client presentation remain.
 - [ ] **CT-031 Plants.** Active plant list, plant history list with
   filters, plant detail with 30-day moisture and daily summary, and the
   plant flags in WEB-031 (WEB-030–036).

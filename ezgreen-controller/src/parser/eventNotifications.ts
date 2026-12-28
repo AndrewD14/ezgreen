@@ -14,7 +14,7 @@ export async function publishParserEvent(
 {
   if(event.type === "connection" || event.type === "unparsed")
   {
-    if(changed) await topics.publish(["diagnostics"]);
+    if(changed) await topics.publish(event.type === "connection" ? ["diagnostics", "dashboard"] : ["diagnostics"]);
     return;
   }
   if(event.type === "status")
@@ -46,7 +46,8 @@ async function publishReadingEvent(
     {
       await topics.publish(["alert"], alertId);
       const affected = boardAlertTopics(alert.detail.scope);
-      if(affected.length) await topics.publish(affected);
+      if(!affected.includes("dashboard")) affected.push("dashboard");
+      await topics.publish(affected);
     }
     return;
   }

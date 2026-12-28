@@ -82,7 +82,7 @@ export class ConnectionAlertMonitor
   private async check(): Promise<void>
   {
     const snapshot = await readParserDiagnostics(this.parser.url, this.parser.secret);
-    if(await reconcileConnectionAlerts(this.pool, snapshot)) await this.topics.publish(["alert"]);
-    if(await reconcileOutputAlerts(this.pool, snapshot)) await this.topics.publish(["alert"]);
+    if(await reconcileConnectionAlerts(this.pool, snapshot)) await this.topics.publish(["alert", "dashboard"]);
+    if(await reconcileOutputAlerts(this.pool, snapshot)) await this.topics.publish(["alert", "dashboard"]);
   }
 }
