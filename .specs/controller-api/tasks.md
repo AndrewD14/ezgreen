@@ -227,9 +227,10 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   between changes and marking disconnections as gaps (WEB-050–051).
   Progress: a rolling-week NDJSON snapshot includes all specified history
   types, preceding source values and connection events for chart reconstruction,
-  and overlapping alerts. It can select a history type, or select moisture by
-  captured plant ID without attributing unknown rows. Other resource-specific
-  reads, live refresh, and client chart behavior remain.
+  and overlapping alerts. It can select a history type, select moisture by
+  captured plant ID without attributing unknown rows, or select window states
+  by board ID and position. Other resource-specific reads, live refresh, and
+  client chart behavior remain.
 - [ ] **CT-034 Alerts.** Open alerts and alert history (WEB-060–063).
   Progress: ADMIN and USER can page through open alerts and all alert history,
   including closure and acknowledgement details, with time-range and resource

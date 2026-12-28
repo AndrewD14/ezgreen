@@ -474,8 +474,11 @@ captured plant identity matches, including the latest reading before the
 interval across that plant's former sources. Rows with unknown identity are
 not attributed to a plant. Connection events and metadata remain unfiltered;
 clients must match each reading's recorded board to its connection events.
-An unknown plant ID returns an empty reading set. This is a snapshot read,
-not the live relay; other resource-specific server-side filters remain open.
+With `kind=window`, `boardId` selects a board's window positions and optional
+`position` selects `front`, `side`, or `top`; each selected position retains
+its own predecessor. An unknown resource ID returns an empty reading set.
+These are snapshot reads, not the live relay; other resource-specific
+server-side filters remain open.
 
 `POST /internal/alerts/{id}/acknowledge` records the trusted user's
 acknowledgement without closing the alert or sending a board command. Either

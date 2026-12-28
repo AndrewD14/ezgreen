@@ -24,14 +24,17 @@ const sources = [
 const fetchSize = 256;
 export const recentHistoryKinds = ["temperature", "humidity", "luminosity", "moisture", "equipment", "window", "alert"] as const;
 export type RecentHistoryKind = typeof recentHistoryKinds[number];
+export const historyWindowPositions = ["front", "side", "top"] as const;
+export type RecentHistorySelection = { plantId: string } |
+  { boardId: string; position?: typeof historyWindowPositions[number] };
 
-function recentRows(table: string, columns: string, keys: string, timestamp: string): string
+function recentRows(table: string, columns: string, keys: string, timestamp: string, filter = "true"): string
 {
   return `SELECT * FROM (
-    SELECT ${columns} FROM ${table} WHERE ${timestamp} >= $1::timestamptz AND ${timestamp} < $2::timestamptz
+    SELECT ${columns} FROM ${table} WHERE ${filter} AND ${timestamp} >= $1::timestamptz AND ${timestamp} < $2::timestamptz
     UNION ALL
     (SELECT DISTINCT ON (${keys}) ${columns} FROM ${table}
-      WHERE ${timestamp} < $1::timestamptz ORDER BY ${keys}, ${timestamp} DESC, id DESC)
+      WHERE ${filter} AND ${timestamp} < $1::timestamptz ORDER BY ${keys}, ${timestamp} DESC, id DESC)
   ) recent_rows ORDER BY id`;
 }
 
@@ -60,14 +63,21 @@ const recentPlantMoisture = `SELECT * FROM (
     FROM plant_moisture WHERE plant_id = $3::bigint AND received_at < $1::timestamptz
     ORDER BY received_at DESC, id DESC LIMIT 1)
 ) recent_rows ORDER BY id`;
+const windowColumns = "id, board_id, position, state, device_time, received_at";
+const recentBoardWindows = recentRows("window_position_readings", windowColumns, "board_id, position", "received_at", "board_id = $3::bigint");
+const recentOneWindow = recentRows("window_position_readings", windowColumns, "board_id, position", "received_at",
+  "board_id = $3::bigint AND position = $4::text");
 
 /** Streams one consistent snapshot; the caller must consume or close the iterator. */
 export async function* downloadHistory(
-  pool: pg.Pool, mode: "full" | "recent" = "full", kind?: RecentHistoryKind, plantId?: string,
+  pool: pg.Pool, mode: "full" | "recent" = "full", kind?: RecentHistoryKind, selection?: RecentHistorySelection,
 ): AsyncGenerator<string>
 {
-  if(plantId !== undefined && (mode !== "recent" || kind !== "moisture" || !validDatabaseId(plantId)))
-    throw new Error("Invalid plant history filter");
+  if(selection && (mode !== "recent" || ("plantId" in selection
+    ? kind !== "moisture" || !validDatabaseId(selection.plantId)
+    : kind !== "window" || !validDatabaseId(selection.boardId) ||
+      (selection.position !== undefined && !historyWindowPositions.some((position) => position === selection.position)))))
+    throw new Error("Invalid resource history filter");
   const client = await pool.connect();
   let transaction = false;
   let discard = false;
@@ -87,11 +97,19 @@ export async function* downloadHistory(
     for(const source of sources)
     {
       if(mode === "recent" && kind && recentSources[source.kind] && source.kind !== kind && source.kind !== "connection") continue;
-      const recentSql = mode === "recent"
-        ? source.kind === "moisture" && plantId !== undefined ? recentPlantMoisture : recentSources[source.kind]
-        : undefined;
+      let recentSql = mode === "recent" ? recentSources[source.kind] : undefined;
       const parameters = recentSql ? [from.toISOString(), asOf.toISOString()] : [];
-      if(recentSql === recentPlantMoisture && plantId !== undefined) parameters.push(plantId);
+      if(selection && source.kind === "moisture" && "plantId" in selection)
+      {
+        recentSql = recentPlantMoisture;
+        parameters.push(selection.plantId);
+      }
+      if(selection && source.kind === "window" && "boardId" in selection)
+      {
+        recentSql = selection.position ? recentOneWindow : recentBoardWindows;
+        parameters.push(selection.boardId);
+        if(selection.position) parameters.push(selection.position);
+      }
       await client.query(`DECLARE history_rows NO SCROLL CURSOR FOR ${recentSql ?? source.sql}`,
         parameters);
       for(;;)

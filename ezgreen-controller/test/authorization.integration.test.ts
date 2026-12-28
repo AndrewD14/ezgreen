@@ -2180,6 +2180,39 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(noMatches.statusCode).toBe(200);
       expect(noMatches.body.trim().split("\n").map((line) => JSON.parse(line))
         .some((item) => item.kind === "moisture")).toBe(false);
+      const otherBoard = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('recent-other-window-board', 'window', 'recent-other-window-port', 1000000) RETURNING id`)).rows[0].id;
+      await pool.query(`INSERT INTO window_position_readings (board_id, position, state, device_time, received_at)
+        VALUES ($1, 'side', 'open', 1, now() - interval '8 days'),
+          ($1, 'side', 'closed', 2, now() - interval '1 day'),
+          ($2, 'front', 'closed', 3, now() - interval '1 day'),
+          ($1, 'front', 'open', 4, now() + interval '1 day')`, [board, otherBoard]);
+      for(const query of [
+        `boardId=${board}`, `kind=moisture&boardId=${board}`, "kind=window&boardId=0",
+        "kind=window&position=front", `kind=window&boardId=${board}&position=other`,
+        `kind=window&boardId=${board}&boardId=${otherBoard}`, `kind=window&boardId=${board}&position=front&position=side`,
+      ])
+        expect((await app.inject({ method: "GET", url: `/internal/history/recent?${query}`, headers })).statusCode).toBe(400);
+      const boardWindows = await app.inject({ method: "GET", url: `/internal/history/recent?kind=window&boardId=${board}`, headers });
+      expect(boardWindows.statusCode).toBe(200);
+      const boardWindowRows = boardWindows.body.trim().split("\n").map((line) => JSON.parse(line))
+        .filter((item) => item.kind === "window");
+      expect(boardWindowRows.map((item) => [item.data.board_id, item.data.position, item.data.state])).toEqual([
+        [board, "front", "open"], [board, "front", "closed"], [board, "side", "open"], [board, "side", "closed"],
+      ]);
+      const frontWindow = await app.inject({
+        method: "GET", url: `/internal/history/recent?kind=window&boardId=${board}&position=front`, headers,
+      });
+      expect(frontWindow.statusCode).toBe(200);
+      expect(frontWindow.body.trim().split("\n").map((line) => JSON.parse(line))
+        .filter((item) => item.kind === "window").map((item) => [item.data.position, item.data.state]))
+        .toEqual([["front", "open"], ["front", "closed"]]);
+      const noBoardWindows = await app.inject({
+        method: "GET", url: "/internal/history/recent?kind=window&boardId=9223372036854775807&position=front", headers,
+      });
+      expect(noBoardWindows.statusCode).toBe(200);
+      expect(noBoardWindows.body.trim().split("\n").map((line) => JSON.parse(line))
+        .some((item) => item.kind === "window")).toBe(false);
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
       expect((await app.inject({ method: "GET", url: "/internal/history/recent", headers })).statusCode).toBe(403);
     }
