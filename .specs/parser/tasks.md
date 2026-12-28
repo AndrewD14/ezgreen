@@ -301,8 +301,10 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   durably stages parser events in its own recovery files, acknowledges durable
   acceptance, and replays events after recovery (PAR-033; CT-025).
   Progress: event replay now retries Controller/API submissions, but the
-  parser still owns `RecoveryJournal` files. Remove it after the Controller
-  durably accepts or stages each event and owns replay.
+  parser still owns `RecoveryJournal` files. Its journal now reuses an existing
+  staged event ID across retries and restart, rejecting conflicting records
+  and damaged files. Remove it after the Controller durably accepts or stages
+  each event and owns replay.
 
 ## 8. Deployment
 

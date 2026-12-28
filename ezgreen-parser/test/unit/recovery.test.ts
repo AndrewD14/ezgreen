@@ -142,6 +142,39 @@ describe("recovery records", () =>
       expect(sync).toHaveBeenCalledWith(path);
     });
 
+    it("reuses a staged event ID across retries and restart, and rejects conflicting content", async () =>
+    {
+      const path = await directory();
+      const sync = vi.fn(async () => {});
+      const journal = await RecoveryJournal.open(path, sync);
+      const event = connection();
+      sync.mockRejectedValueOnce(new Error("uncertain directory flush"));
+      await expect(journal.stage(event)).rejects.toThrow("uncertain directory flush");
+      const [name, concurrent] = await Promise.all([journal.stage(event), journal.stage(event)]);
+      expect(concurrent).toBe(name);
+      expect(await readdir(path)).toEqual([name]);
+      const reopened = await RecoveryJournal.open(path, sync);
+      expect(await reopened.stage(event)).toBe(name);
+      const conflicting = connection();
+      conflicting.id = event.id;
+      conflicting.record.device = "another-board";
+      await expect(reopened.stage(conflicting)).rejects.toThrow("conflicts");
+      expect(await reopened.entries()).toEqual([{ name, event }]);
+      await reopened.remove(name);
+      expect(await reopened.stage(event)).not.toBe(name);
+    });
+
+    it("does not acknowledge a retry if its existing journal file was damaged", async () =>
+    {
+      const path = await directory();
+      const journal = await RecoveryJournal.open(path, async () => {});
+      const event = connection();
+      const name = await journal.stage(event);
+      await writeFile(join(path, name), "damaged");
+      await expect(journal.stage(event)).rejects.toThrow();
+      expect(await readdir(path)).toEqual([name]);
+    });
+
     describe("recovery queue", () =>
     {
       it("preserves order per board while allowing other boards to progress", async () =>

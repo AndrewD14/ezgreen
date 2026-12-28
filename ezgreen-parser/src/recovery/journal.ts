@@ -44,6 +44,7 @@ export class RecoveryJournal
 {
   private next = 1n;
   private pendingWrite: Promise<void> = Promise.resolve();
+  private readonly eventFiles = new Map<string, { payload: string; names: Set<string> }>();
 
   private constructor(
     private readonly directory: string,
@@ -80,12 +81,14 @@ export class RecoveryJournal
           {
             await rename(path, target);
             await sync(directory);
+            journal.remember(entry.name.slice(0, -3) + "json", decodeFile(await readFile(target, "utf8"), match[2]));
             continue;
           }
           throw error;
         }
         throw new Error(`Both temporary and completed recovery files exist: ${entry.name}`);
       }
+      journal.remember(entry.name, decodeFile(await readFile(join(directory, entry.name), "utf8"), match[2]));
     }
     return journal;
   }
@@ -97,6 +100,17 @@ export class RecoveryJournal
       const decoded = decodeRecoveryEvent(payload);
       if(JSON.stringify(decoded.record) !== JSON.stringify(event.record))
         throw new Error("Recovery record cannot be replayed without changing it");
+      const existing = this.eventFiles.get(event.id);
+      if(existing)
+      {
+        if(existing.payload !== JSON.stringify(decoded)) throw new Error("Recovery event ID conflicts with a different record");
+        const name = existing.names.values().next().value;
+        if(!name) throw new Error("Recovery event has no file");
+        const stored = decodeFile(await readFile(join(this.directory, name), "utf8"), event.id);
+        if(JSON.stringify(stored) !== existing.payload) throw new Error("Recovery event file changed");
+        await this.sync(this.directory);
+        return name;
+      }
       const sequence = this.next++;
       if(sequence > 99999999999999999999n) throw new Error("Recovery journal sequence exhausted");
       const base = `${sequence.toString().padStart(20, "0")}-${event.id}`;
@@ -113,6 +127,7 @@ export class RecoveryJournal
         await file.close();
       }
       await rename(temporary, join(this.directory, name));
+      this.remember(name, decoded);
       await this.sync(this.directory);
       return name;
     });
@@ -140,6 +155,12 @@ export class RecoveryJournal
       const match = namePattern.exec(name);
       if(!match || match[3] !== "json") throw new Error("Invalid recovery filename");
       await unlink(join(this.directory, name));
+      const existing = this.eventFiles.get(match[2]);
+      if(existing)
+      {
+        existing.names.delete(name);
+        if(existing.names.size === 0) this.eventFiles.delete(match[2]);
+      }
       await this.sync(this.directory);
     });
   }
@@ -147,6 +168,18 @@ export class RecoveryJournal
   async flush(): Promise<void>
   {
     await this.pendingWrite;
+  }
+
+  private remember(name: string, event: RecoveryEvent): void
+  {
+    const payload = JSON.stringify(event);
+    const existing = this.eventFiles.get(event.id);
+    if(existing)
+    {
+      if(existing.payload !== payload) throw new Error("Recovery event ID conflicts with a different record");
+      existing.names.add(name);
+    }
+    else this.eventFiles.set(event.id, { payload, names: new Set([name]) });
   }
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T>
