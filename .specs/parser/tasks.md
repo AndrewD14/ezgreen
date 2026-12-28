@@ -140,8 +140,9 @@ then the [website tasks](../website/tasks.md) and
   replies, including the clarified `dZ` fields. A typed command formatter
   covers the documented commands and is exported as `ezgreen-parser/protocol`.
   `ok` is recognized as receipt acknowledgement, and `ready` as a
-  configuration request, both distinct from `cfgok`. The new `dfcfg`
-  reply and controller integration remain.
+  configuration request, both distinct from `cfgok`. `dfcfg` and `cfgok`
+  transitions are stored and sent to the controller. Full command integration
+  and initialization remain.
 - [x] **PT-031 Error codes.** Parse every `P###`, `E###`, `W###`, and
   `U###` code with parameters read per the code's parameter column and the
   description from the command reference (PAR-014). Keep the existing
@@ -283,8 +284,8 @@ then the [website tasks](../website/tasks.md) and
   disconnects. It does not yet know when an error clears, and error details
   without parsed source fields cannot identify distinct sources. An opt-in
   local API exposes the snapshot and last known database-link status; clear
-  handling and initialized board state remain to be implemented. Detect
-  `dfcfg` and expose the default-configuration state until `cfgok`.
+  handling and initialized board state remain to be implemented. `dfcfg` and
+  `cfgok` are retained as the latest reported configuration status.
 - [ ] **PT-075 Database outage recovery.** Durably retain pending reading and
   diagnostic inserts in local recovery files, replay after PostgreSQL returns,
   preserve original timestamps, and prevent duplicates across uncertain

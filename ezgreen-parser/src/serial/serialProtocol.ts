@@ -40,6 +40,7 @@ export type ParsedMessage =
   | { kind: "deviceInfo"; device: DeviceInfoType; id: number; fields: (string | number | boolean)[] }
   | { kind: "acknowledged" }
   | { kind: "configurationRequested" }
+  | { kind: "defaultConfiguration" }
   | { kind: "ready" }
   | ErrorMessage
   | { kind: "unknown"; reason: string };
@@ -347,6 +348,12 @@ function parseFields(prefix: string, f: string[], boardType?: BoardType): Parsed
       if(f.length !== 1) throw new FieldError("unexpected ready fields");
       return { kind: "configurationRequested" };
 
+    case "dfcfg":
+      if(f.length !== 1) throw new FieldError("unexpected default configuration fields");
+      if(boardType !== undefined && boardType !== "environment")
+        throw new FieldError("default configuration is only documented for environmental boards");
+      return { kind: "defaultConfiguration" };
+
     case "cfgok":
       if(f.length !== 1) throw new FieldError("unexpected acknowledgement fields");
       return { kind: "ready" };
@@ -465,6 +472,7 @@ export function messageKey(message: ParsedMessage): string
     case "error": return `${message.kind}:${message.code}`;
     case "acknowledged":
     case "configurationRequested":
+    case "defaultConfiguration":
     case "ready":
     case "unknown": return message.kind;
   }

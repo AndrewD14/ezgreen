@@ -21,6 +21,7 @@ import { PgSink } from "../../ezgreen-parser/src/sinks/pgSink.ts";
 import { messageKey, parseMessage } from "../../ezgreen-parser/src/serial/serialProtocol.ts";
 import { ConnectionAlertMonitor, reconcileConnectionAlerts } from "../src/connectionAlerts.ts";
 import { BoardErrorMonitor, InvalidBoardErrorReport, reconcileBoardErrors } from "../src/boardErrorReconciliation.ts";
+import { ConfigurationAlertMonitor, reconcileConfigurationAlerts } from "../src/configurationAlerts.ts";
 import type { ParserSnapshot } from "../src/parserDiagnostics.ts";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
@@ -79,6 +80,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const userId = await authorize(request, reply, pool, secret, "ADMIN");
       return userId === null ? reply : { userId };
     });
+
     try
     {
       const users = await pool.query(`
@@ -378,6 +380,90 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     {
       await app.close();
     }
+  }, 30000);
+
+  it("opens and clears default-configuration alerts and reconciles missed notifications", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const app = await createServer(pool, secret, pool, null, parserSecret);
+    let monitor: ConfigurationAlertMonitor | null = null;
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('configuration-admin', true, 'F', false) RETURNING id`)).rows[0].id;
+      const roles = await pool.query("SELECT id FROM roles WHERE code = 'ADMIN' AND deleted_at IS NULL");
+      const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('ADMIN') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('configuration-board', 'environment', 'configuration-port', 1000000),
+               ('configuration-missed', 'environment', 'configuration-missed-port', 1000000)`);
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`,
+        { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["alert"] }));
+      await subscribed;
+      const messages: object[] = [];
+      socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      const events: ParserNotification[] = [];
+      const processor = new EventProcessor(new PgSink(pool), { send: (event) => events.push(event) });
+      const write = async (device: string, line: string, at: string) => {
+        const message = parseMessage(line, "environment");
+        expect(await processor.reading({ device, key: messageKey(message), kind: message.kind,
+          line, message, receivedAt: new Date(at) }, randomUUID())).toBe(true);
+        const event = events.findLast((item) => item.type === "change" && item.board === device);
+        if(!event) throw new Error("Missing configuration notification");
+        return event;
+      };
+      const send = (payload: object) => app.inject({ method: "POST", url: "/internal/parser/events",
+        headers: { "x-ezgreen-parser-secret": parserSecret }, payload });
+      const fallback = await write("configuration-board", "dfcfg", "2026-01-02T03:04:05.000Z");
+      expect((await send({ ...fallback, at: "2026-01-02T03:04:06.000Z" })).statusCode).toBe(409);
+      expect((await send(fallback)).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toEqual([{ type: "refresh", topic: "alert" }]));
+      expect((await send(fallback)).statusCode).toBe(200);
+      const repeated = await write("configuration-board", "dfcfg", "2026-01-02T03:04:07.000Z");
+      expect((await send(repeated)).statusCode).toBe(200);
+      let alerts = await pool.query(`SELECT opened_at, closed_at, closing_reason FROM alerts
+        WHERE parser_default_configuration_board = 'configuration-board' ORDER BY id`);
+      expect(alerts.rows).toEqual([{ opened_at: new Date("2026-01-02T03:04:05.000Z"), closed_at: null, closing_reason: null }]);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const inventory = async () => (await app.inject({ method: "GET", url: "/internal/admin/inventory", headers })).json();
+      expect((await inventory()).boards).toContainEqual(expect.objectContaining({
+        name: "configuration-board", lastConfigurationState: "default", lastConfigurationAt: expect.any(String),
+      }));
+      const configured = await write("configuration-board", "cfgok", "2026-01-02T03:04:10.000Z");
+      expect((await send(configured)).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect((await send(fallback)).statusCode).toBe(200);
+      alerts = await pool.query(`SELECT opened_at, closed_at, closing_reason FROM alerts
+        WHERE parser_default_configuration_board = 'configuration-board' ORDER BY id`);
+      expect(alerts.rows).toEqual([{
+        opened_at: new Date("2026-01-02T03:04:05.000Z"), closed_at: new Date("2026-01-02T03:04:10.000Z"),
+        closing_reason: "configuration_applied",
+      }]);
+      expect((await inventory()).boards).toContainEqual(expect.objectContaining({
+        name: "configuration-board", lastConfigurationState: "configured",
+      }));
+      await write("configuration-missed", "dfcfg", "2026-01-02T03:05:00.000Z");
+      await write("configuration-missed", "cfgok", "2026-01-02T03:05:01.000Z");
+      expect((await Promise.all([reconcileConfigurationAlerts(pool), reconcileConfigurationAlerts(pool)]))
+        .filter(Boolean)).toHaveLength(1);
+      const missed = await pool.query(`SELECT closed_at, closing_reason FROM alerts
+        WHERE parser_default_configuration_board = 'configuration-missed'`);
+      expect(missed.rows).toEqual([{ closed_at: new Date("2026-01-02T03:05:01.000Z"), closing_reason: "configuration_applied" }]);
+      await write("configuration-missed", "dfcfg", "2026-01-02T03:06:00.000Z");
+      const failures: unknown[] = [];
+      monitor = new ConfigurationAlertMonitor(pool, app.topicHub, (error) => failures.push(error));
+      monitor.start();
+      await vi.waitFor(async () => expect((await pool.query(`SELECT count(*)::int AS count FROM alerts
+        WHERE parser_default_configuration_board = 'configuration-missed' AND closed_at IS NULL`)).rows[0].count).toBe(1));
+      expect(failures).toEqual([]);
+    }
+    finally { await monitor?.close(); await app.close(); }
   }, 30000);
 
   it("reconciles only current disconnections and closes alerts when serial connections return", async () =>

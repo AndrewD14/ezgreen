@@ -204,6 +204,11 @@ Otherwise it signals the broad `plant` topic only; detail subscribers must
 also subscribe to that topic. The live parser does not yet capture plant IDs.
 Refresh-only notifications can repeat.
 
+Stored `dfcfg` and `cfgok` transitions open and close a default-configuration
+alert. The notification handler verifies the committed event, while a
+serialized database monitor reconciles missed notifications and retains each
+transition's processing receipt. Refreshes are best-effort.
+
 The remaining event-to-topic mapping, WebSocket ownership details, and
 coalescing are still open.
 
@@ -257,7 +262,10 @@ database read, with hardware details, direct plant or zone assignments, and
 all active shared-pump assignments. A deleted or missing board sets `noBoard`
 and `disabled`; device, board, and maintenance disablement also set
 `disabled`. Board connection state is null until the parser supplies it.
-Last readings, error history, and live updates remain to be implemented.
+Each board has `lastConfigurationState` (`default`, `configured`, or null)
+and `lastConfigurationAt`; this is the last stored report, not a live
+connection or initialization guarantee. Last readings, error history, and
+live inventory updates remain to be implemented.
 
 ## Environment configuration
 

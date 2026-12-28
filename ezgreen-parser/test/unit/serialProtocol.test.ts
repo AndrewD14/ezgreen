@@ -34,6 +34,9 @@ describe("parseMessage", () =>
     expect(parseMessage("ok\n")).toEqual({ kind: "acknowledged" });
     expect(parseMessage("ready\n")).toEqual({ kind: "configurationRequested" });
     expect(parseMessage("cfgok\n")).toEqual({ kind: "ready" });
+    expect(parseMessage("dfcfg\n", "environment")).toEqual({ kind: "defaultConfiguration" });
+    expect(parseMessage("dfcfg\n", "plant").kind).toBe("unknown");
+    expect(parseMessage("dfcfg;extra\n", "environment").kind).toBe("unknown");
     expect(parseMessage("dn\n").kind).toBe("unknown");
     expect(parseMessage("ok;extra\n").kind).toBe("unknown");
     expect(parseMessage("ready;extra\n").kind).toBe("unknown");

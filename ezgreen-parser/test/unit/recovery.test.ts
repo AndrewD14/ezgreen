@@ -45,6 +45,12 @@ describe("recovery records", () =>
         device: "board", key: messageKey(moisture), kind: moisture.kind, line: moistureLine,
         message: moisture, receivedAt: at, plantId: "8",
       } },
+      ...["dfcfg", "cfgok"].map((line): RecoveryEvent => {
+        const status = parseMessage(line, "environment");
+        return { id: randomUUID(), type: "reading", record: {
+          device: "board", key: messageKey(status), kind: status.kind, line, message: status, receivedAt: at,
+        } };
+      }),
       { id: randomUUID(), type: "unparsed", record: {
         device: "board", path: "port", line: "\0broken", reason: "invalid", receivedAt: at, gapMs: 3, chunkBytes: 7,
       } },

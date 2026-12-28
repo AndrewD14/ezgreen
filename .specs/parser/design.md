@@ -176,7 +176,10 @@ not implemented yet.
 An environmental board may send `dfcfg` after starting without configuration
 and falling back to defaults. This must open an alert and display an indicator
 on the ADMIN board view; `cfgok` indicates the configured state and clears
-them. This handling is not implemented yet.
+them. The parser stores both transitions before notifying the controller.
+They use per-board transactional locks so committed event IDs preserve the
+parser's transition order. Recovery records retain both events; a controller
+monitor reconciles stored transitions when notifications are missed.
 
 ### Controller notifications
 

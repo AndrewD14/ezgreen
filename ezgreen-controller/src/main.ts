@@ -3,6 +3,7 @@ import { createPool } from "./db.ts";
 import { createServer } from "./server.ts";
 import { ConnectionAlertMonitor } from "./connectionAlerts.ts";
 import { BoardErrorMonitor, InvalidBoardErrorReport } from "./boardErrorReconciliation.ts";
+import { ConfigurationAlertMonitor } from "./configurationAlerts.ts";
 
 async function main(): Promise<void>
 {
@@ -26,11 +27,15 @@ async function main(): Promise<void>
       ...(error instanceof InvalidBoardErrorReport ? { errorId: error.errorId } : {}),
     }, "Board-error reconciliation failed"));
   app.addHook("onClose", async () => { await boardErrors.close(); });
+  const configurationAlerts = new ConfigurationAlertMonitor(pool, app.topicHub,
+    (error) => app.log.error({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Configuration alert reconciliation failed"));
+  app.addHook("onClose", async () => { await configurationAlerts.close(); });
   try
   {
     await app.listen({ host: config.host, port: config.port });
     connectionAlerts?.start();
     boardErrors.start();
+    configurationAlerts.start();
   }
   catch(error)
   {

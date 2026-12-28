@@ -102,7 +102,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }]);
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP2MCU', 1000000)")).rejects.toThrow();
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-2', 'plant', '/dev/ttyP1MCU', 1000000)")).rejects.toThrow();
@@ -846,6 +846,130 @@ describe.skipIf(!enabled)("database migrations", () =>
     }
     finally
     {
+      await sink.close();
+    }
+  }, 30000);
+
+  it("persists configuration transitions once and serializes writes for each board", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    const client = await pool.connect();
+    try
+    {
+      const makeRecord = (line: string) => {
+        const message = parseMessage(line, "environment");
+        return { device: "configuration-test", key: messageKey(message), kind: message.kind,
+          line, message, receivedAt: new Date("2026-01-01T00:00:00Z") };
+      };
+      const eventId = randomUUID();
+      const fallback = makeRecord("dfcfg");
+      expect(await sink.reading(fallback, eventId)).toBe(true);
+      expect(await sink.reading(fallback, eventId)).toBe(true);
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 20261227))", ["configuration-test"]);
+      let completed = false;
+      const configured = sink.reading(makeRecord("cfgok"), randomUUID()).then(() => { completed = true; });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(completed).toBe(false);
+      expect(await sink.reading({ ...fallback, device: "configuration-other" }, randomUUID())).toBe(true);
+      await client.query("COMMIT");
+      await configured;
+      const result = await pool.query(`SELECT device, state FROM board_configuration_events
+        WHERE device IN ('configuration-test', 'configuration-other') ORDER BY id`);
+      expect(result.rows).toEqual([
+        { device: "configuration-test", state: "default" },
+        { device: "configuration-other", state: "default" },
+        { device: "configuration-test", state: "configured" },
+      ]);
+    }
+    finally
+    {
+      await client.query("ROLLBACK");
+      client.release();
+      await sink.close();
+    }
+  }, 30000);
+
+  it("replays configuration transitions in order after recovery journal reopening", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
+    const path = await mkdtemp(join(tmpdir(), "ezgreen-config-replay-test-"));
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    let queue: RecoveryQueue | undefined;
+    try
+    {
+      let journal = await RecoveryJournal.open(path, async () => {});
+      for(const [line, at] of [["dfcfg", "2026-01-01T00:00:00Z"], ["cfgok", "2026-01-01T00:00:01Z"]])
+      {
+        const message = parseMessage(line, "environment");
+        await journal.stage({ id: randomUUID(), type: "reading", record: {
+          device: "configuration-replay", key: messageKey(message), kind: message.kind,
+          line, message, receivedAt: new Date(at),
+        } });
+      }
+      journal = await RecoveryJournal.open(path, async () => {});
+      const send = vi.fn();
+      const failures: unknown[] = [];
+      const processor = new EventProcessor(sink, { send });
+      queue = new RecoveryQueue(journal, async (event) => {
+        if(event.type !== "reading") throw new Error("Unexpected recovery event");
+        return processor.reading(event.record, event.id);
+      }, (error) => failures.push(error));
+      queue.retry();
+      await vi.waitFor(async () => expect(await journal.entries()).toHaveLength(0));
+      expect((await pool.query(`SELECT state FROM board_configuration_events
+        WHERE device = 'configuration-replay' ORDER BY id`)).rows).toEqual([
+        { state: "default" }, { state: "configured" },
+      ]);
+      expect(send.mock.calls.filter(([event]) => event.type === "change").map(([event]) => event.kind))
+        .toEqual(["defaultConfiguration", "ready"]);
+      expect(failures).toEqual([]);
+    }
+    finally
+    {
+      await queue?.close();
+      await sink.close();
+      await rm(path, { recursive: true, force: true });
+    }
+  }, 30000);
+
+  it("stores configuration status received from a simulated environmental board", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });
+    const pool = new pg.Pool({ ...settings, database: databases[0] });
+    const sink = new PgSink(pool);
+    const simulator = new Simulator([{ name: "configuration-simulator", type: "environment", port: 0 }], 0);
+    const events: ParserNotification[] = [];
+    const failures: unknown[] = [];
+    const processor = new EventProcessor(sink, { send: (event) => events.push(event) });
+    let collector: Collector | undefined;
+    try
+    {
+      await simulator.start();
+      collector = new Collector({ simulatorEnabled: true, configs: [{
+        name: "configuration-simulator", boardType: "environment",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000,
+      }] });
+      collector.on("reading", (record) => { void processor.reading(record, randomUUID()).catch((error: unknown) => failures.push(error)); });
+      collector.on("deviceError", ({ error }) => failures.push(error));
+      await collector.start();
+      simulator.boards[0].send("dfcfg");
+      simulator.boards[0].send("cfgok");
+      await vi.waitFor(async () => expect((await pool.query(`SELECT state FROM board_configuration_events
+        WHERE device = 'configuration-simulator' ORDER BY id`)).rows).toEqual([
+        { state: "default" }, { state: "configured" },
+      ]));
+      expect(events.filter((event) => event.type === "change").map((event) => event.kind))
+        .toEqual(["defaultConfiguration", "ready"]);
+      expect(failures).toEqual([]);
+    }
+    finally
+    {
+      await collector?.stop();
+      await simulator.stop();
       await sink.close();
     }
   }, 30000);

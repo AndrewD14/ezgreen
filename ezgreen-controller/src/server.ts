@@ -10,6 +10,7 @@ import { downloadHistory, recentHistoryKinds, type RecentHistoryKind } from "./h
 import { readParserDiagnostics } from "./parserDiagnostics.ts";
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
+import { reconcileConfigurationAlerts } from "./configurationAlerts.ts";
 import { environmentReadingChange, environmentReadingTopics, isEnvironmentReadingKind, isStateKind,
   plantMoistureChange, stateChange, storedEnvironmentReading, storedPlantMoisture, storedStateChange } from "./parserReadingChange.ts";
 import type { BoardErrorSource } from "./parserBoardAlert.ts";
@@ -200,6 +201,31 @@ export async function createServer(
         stored: await storedStateChange(pool, event), pageTopics: ["environment"],
       }));
     }
+    if(isRecord(request.body) && request.body.type === "change" &&
+      (request.body.kind === "defaultConfiguration" || request.body.kind === "ready"))
+    {
+      const event = request.body;
+      if(typeof event.board !== "string" || event.board.includes("\0") || event.key !== event.kind ||
+        typeof event.at !== "string" || !isRecord(event.item) || event.item.kind !== event.kind ||
+        Object.keys(event.item).length !== 1)
+        return reply.code(400).send({ error: { code: "validation", message: "Invalid configuration notification" } });
+      try
+      {
+        const state = event.kind === "ready" ? "configured" : "default";
+        const stored = await pool.query(`SELECT 1 FROM board_configuration_events
+          WHERE device = $1 AND state = $2 AND received_at = $3::timestamptz LIMIT 1`, [event.board, state, event.at]);
+        if(!stored.rowCount)
+          return reply.code(409).send({ error: { code: "conflict", message: "Configuration event is not stored" } });
+        if(await reconcileConfigurationAlerts(pool))
+          void topicHub.publish(["alert"]).catch((error: unknown) => request.log.error({ err: error }, "Failed to publish configuration alert refresh"));
+        return { accepted: true };
+      }
+      catch(error)
+      {
+        await databaseFailure(request, reply, error);
+        return reply;
+      }
+    }
     if(isRecord(request.body) && request.body.type === "alert" && request.body.source === "board")
     {
       const event = boardAlert(request.body);
@@ -313,7 +339,11 @@ export async function createServer(
         SELECT 'board' AS kind, b.id AS sort_id,
           json_build_object('id', b.id::text, 'name', b.name, 'type', b.board_type, 'portPath', b.port_path,
             'baudRate', b.baud_rate, 'enabled', b.enabled, 'maintenanceDisabled', b.maintenance_disabled,
-            'connectionState', NULL) AS item
+            'connectionState', NULL,
+            'lastConfigurationState', (SELECT state FROM board_configuration_events
+              WHERE device = b.name ORDER BY id DESC LIMIT 1),
+            'lastConfigurationAt', (SELECT received_at FROM board_configuration_events
+              WHERE device = b.name ORDER BY id DESC LIMIT 1)) AS item
         FROM boards b WHERE b.deleted_at IS NULL
         UNION ALL
         SELECT 'device' AS kind, d.id AS sort_id,
