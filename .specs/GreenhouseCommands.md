@@ -150,6 +150,9 @@
 | `zl;z#;#\n` | Zone: int; interval: int milliseconds (`0`–`4294967296`) | Set the zone light-reading interval |
 | `zt;z#;#\n` | Zone: int; interval: int milliseconds (`0`–`4294967296`) | Set the zone humidity and temperature-reading interval |
 
+For `sh`, `st`, and `sl`, the sensor number reported in a reading or sensor
+error is the first argument (`s#`), not the second (`id#`).
+
 ### Replies from the Arduino
 
 | Reply | Fields | Description |

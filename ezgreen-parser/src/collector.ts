@@ -1166,16 +1166,16 @@ function testReplyMatcher(command: ParsedCommand): ((message: ParsedMessage) => 
       errorMatches = (error) => error.target === "waterLevelSensor" && error.targetId === first;
       break;
     case "environment.readHumidity":
-      responseKey = `humidity:${second}`;
-      errorMatches = (error) => error.target === "humidityTempSensor" && error.targetId === second;
+      responseKey = `humidity:${first}`;
+      errorMatches = (error) => error.target === "humidityTempSensor" && error.targetId === first;
       break;
     case "environment.readTemperature":
-      responseKey = `temperature:${second}`;
-      errorMatches = (error) => error.target === "humidityTempSensor" && error.targetId === second;
+      responseKey = `temperature:${first}`;
+      errorMatches = (error) => error.target === "humidityTempSensor" && error.targetId === first;
       break;
     case "environment.readLuminosity":
-      responseKey = `light:${second}`;
-      errorMatches = (error) => error.target === "luminositySensor" && error.targetId === second;
+      responseKey = `light:${first}`;
+      errorMatches = (error) => error.target === "luminositySensor" && error.targetId === first;
       break;
     case "window.readAutomatic":
       responseKey = "windowAutomatic";

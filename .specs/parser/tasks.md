@@ -269,7 +269,9 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   risk of confusing a late reply with a subsequent test for now; request IDs
   may be added later. The authenticated loopback endpoint returns `reply`,
   `boardError`, `timeout` (HTTP 504), or disconnect results. The Controller/API
-  client and user-facing test action remain. The parser rejects a test while
+  has an ADMIN parser-test client and route; device-specific test actions
+  remain. Environmental sensor replies and sensor errors match the first
+  command argument (`s#`). The parser rejects a test while
   prior command replies are pending and waits to send daily clock updates
   until an active test finishes. Unattributable or timed-out earlier replies
   prevent further tests until reconnect.
@@ -285,8 +287,8 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   to the authenticated Controller endpoint and awaits acceptance. When the
   Controller handles post-commit notifications, the parser does not duplicate
   them; older Controllers still receive separate notifications. Non-connection
-  PostgreSQL write errors can produce Controller alerts that close when the
-  same event commits; other unclassified failures still need alert handling.
+  storage failures can produce Controller alerts that close when the same
+  event commits, excluding recognized rejections and connection outages.
   Command outcome submission and complete Controller-owned outage staging remain.
 - [ ] **PT-074 Diagnostics state.** Keep per board: state, port path,
   whether it has connected since start-up, and the latest message per

@@ -742,6 +742,59 @@ describe("simulator transport", () =>
     }
   });
 
+  it("matches environmental sensor readings and errors to the first command argument", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "board", boardType: "environment", port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    const connected = once(server, "connection");
+    let peer: Socket | undefined;
+    try
+    {
+      await collector.start();
+      [peer] = await connected;
+      for(const [command, response, status, kind] of [
+        ["sh;7;9", "ok\ngh;7;5500;42\n", "reply", "humidity"],
+        ["st;7;9", "ok\ngt;7;7200;42\n", "reply", "temperature"],
+        ["sl;7;9", "ok\ngl;7;50000;42\n", "reply", "light"],
+        ["sh;7;9", "E013;7\n", "boardError", "error"],
+        ["st;7;9", "E024;7\n", "boardError", "error"],
+        ["sl;7;9", "E025;7\n", "boardError", "error"],
+      ] as const)
+      {
+        const written = once(peer, "data");
+        const result = collector.test("board", command);
+        expect((await written)[0].toString()).toBe(`${command}\n`);
+        peer.write(response);
+        await expect(result).resolves.toMatchObject({ status, message: { kind } });
+      }
+      let received = false;
+      collector.on("reading", (record) => { if(record.message.kind === "temperature") received = true; });
+      const written = once(peer, "data");
+      await collector.command("board", "st;7;9");
+      await written;
+      peer.write("ok\ngt;7;7200;42\n");
+      await vi.waitFor(() => expect(received).toBe(true));
+      const nextWritten = once(peer, "data");
+      const nextTest = collector.test("board", "st;7;9");
+      await nextWritten;
+      peer.write("ok\ngt;7;7200;42\n");
+      await expect(nextTest).resolves.toMatchObject({ status: "reply", message: { kind: "temperature", sensor: 7 } });
+    }
+    finally
+    {
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("defers daily clock writes until an active sensor test finishes", async () =>
   {
     const server = createServer();
