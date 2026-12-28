@@ -5,6 +5,7 @@ import { ConnectionAlertMonitor } from "./connectionAlerts.ts";
 import { BoardErrorMonitor, InvalidBoardErrorReport } from "./boardErrorReconciliation.ts";
 import { ConfigurationAlertMonitor } from "./configurationAlerts.ts";
 import { SunTimesUpdater, sunTimesSettingsFromEnv } from "./sun/sunTimes.ts";
+import { BoardConfigurationCache } from "./parser/configurationCache.ts";
 
 async function main(): Promise<void>
 {
@@ -14,9 +15,17 @@ async function main(): Promise<void>
   const pool = createPool(config.database);
   const historyPool = createPool(config.database, 7);
   const subscriptionPool = createPool(config.database, 4, 2000);
+  const configurationCache = new BoardConfigurationCache(pool, sunTimesSettings, (board, error) => {
+    console.error(`[configuration] ${board}:`, error instanceof Error ? error.message : error);
+  });
+  try { await configurationCache.warm(); }
+  catch(error)
+  {
+    console.error("[configuration] cache warm failed:", error instanceof Error ? error.message : error);
+  }
   const app = await createServer(pool, config.websiteSecret, historyPool,
     config.parserApiSecret ? { url: config.parserUrl, secret: config.parserApiSecret } : null,
-    config.parserNotificationSecret, subscriptionPool);
+    config.parserNotificationSecret, subscriptionPool, configurationCache);
   const sunTimes = sunTimesSettings ? new SunTimesUpdater(pool, sunTimesSettings) : null;
   if(sunTimes) app.addHook("onClose", async () => { await sunTimes.stop(); });
   else app.log.warn("Sun-time fetching is disabled because LATITUDE and LONGITUDE are not configured");

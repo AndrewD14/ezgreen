@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createPool } from "../src/db.ts";
+import { BoardConfigurationCache } from "../src/parser/configurationCache.ts";
 import { createServer } from "../src/server.ts";
 
 describe("controller service", () =>
@@ -50,5 +51,32 @@ describe("controller service", () =>
     {
       await app.close();
     }
+  });
+
+  it("only serves board configuration snapshots to the authenticated parser", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const parserSecret = "parser-secret-for-controller-tests-012345";
+    const cache = new BoardConfigurationCache(pool, null, () => {});
+    const snapshot = {
+      boardId: "7", boardType: "window" as const, commands: ["sz;1\n"], notices: [],
+      moistureIdentities: [], plannedDay: "2026-05-10", staleSchedule: false,
+    };
+    const get = vi.spyOn(cache, "get").mockResolvedValue(snapshot);
+    const app = await createServer(pool, "x".repeat(32), pool, null, parserSecret, pool, cache);
+    try
+    {
+      const url = "/internal/parser/boards/7/configuration";
+      const headers = { "x-ezgreen-parser-secret": parserSecret };
+      expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+      expect((await app.inject({ method: "GET", url: "/internal/parser/boards/0/configuration", headers })).statusCode).toBe(400);
+      expect(get).not.toHaveBeenCalled();
+      const result = await app.inject({ method: "GET", url, headers });
+      expect(result.statusCode).toBe(200);
+      expect(result.json()).toEqual(snapshot);
+      get.mockRejectedValueOnce(new Error("not available"));
+      expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(503);
+    }
+    finally { await app.close(); }
   });
 });

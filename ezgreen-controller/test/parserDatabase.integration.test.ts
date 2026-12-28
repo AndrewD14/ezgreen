@@ -24,6 +24,7 @@ import { loadSchedulePlan } from "../src/sun/schedules.ts";
 import { loadBoardRegistry } from "../src/parser/boardRegistry.ts";
 import { loadPlantConfiguration } from "../src/parser/plantConfiguration.ts";
 import { loadEnvironmentConfiguration, loadEnvironmentHardware } from "../src/parser/environmentHardware.ts";
+import { BoardConfigurationCache } from "../src/parser/configurationCache.ts";
 import { loadWindowConfiguration } from "../src/parser/windowConfiguration.ts";
 import { RecoveryJournal } from "../../ezgreen-parser/src/recovery/journal.js";
 import { RecoveryQueue } from "../../ezgreen-parser/src/recovery/queue.js";
@@ -589,6 +590,70 @@ describe.skipIf(!enabled)("database migrations", () =>
       expect((await loadEnvironmentConfiguration(pool, board, { lat: 1, lng: 2 }, new Date(2026, 4, 10, 12))).commands)
         .toContain("sC;3;82;75;78;73\n");
       expect(full.commands).toContain("sC;3;80;75;78;73\n");
+      const failures: { board: string; error: unknown }[] = [];
+      const cache = new BoardConfigurationCache(pool, { lat: 1, lng: 2 }, (name, error) => failures.push({ board: name, error }));
+      const today = new Date(2026, 4, 10, 12);
+      const tomorrow = new Date(2026, 4, 11, 12);
+      await cache.warm(today);
+      await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
+        VALUES ('2026-05-10', 1, 2, 'UTC', '+00:00', 'normal', $1, $2, '{}')`, [
+        new Date(2026, 4, 10, 6, 35), new Date(2026, 4, 10, 20, 45),
+      ]);
+      const cached = await cache.get(board, today);
+      expect(cached.commands).toContain("sC;3;82;75;78;73\n");
+      expect(cached.commands).toContain("Tt;3;6;35;20;45\n");
+      expect(cached.notices.some((notice) => notice.includes("2026-05-09"))).toBe(false);
+      cached.commands.length = 0;
+      await pool.query("UPDATE zones SET day_cool_on = 83 WHERE id = $1", [zone]);
+      expect((await cache.get(board, today)).commands).toContain("sC;3;82;75;78;73\n");
+      const unavailable = vi.spyOn(pool, "connect").mockRejectedValueOnce(
+        Object.assign(new Error("database unavailable"), { code: "ECONNREFUSED" }),
+      );
+      const stale = await cache.get(board, tomorrow);
+      unavailable.mockRestore();
+      expect(stale.staleSchedule).toBe(true);
+      expect(stale.commands).toContain("sC;3;82;75;78;73\n");
+      expect(failures).toContainEqual({ board: "environment-plan", error: expect.any(Error) });
+      const invalid = vi.spyOn(pool, "connect").mockRejectedValueOnce(new Error("invalid configuration"));
+      await expect(cache.get(board, tomorrow)).rejects.toThrow("invalid configuration");
+      invalid.mockRestore();
+      const refreshed = await cache.get(board, tomorrow);
+      expect(refreshed.staleSchedule).toBe(false);
+      expect(refreshed.commands).toContain("sC;3;83;75;78;73\n");
+      await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [board]);
+      cache.maintenance(board, true);
+      await expect(cache.get(board, tomorrow)).rejects.toThrow("unavailable");
+      await pool.query("UPDATE boards SET maintenance_disabled = false WHERE id = $1", [board]);
+      cache.maintenance(board, false);
+      expect((await cache.get(board, tomorrow)).commands).toContain("sC;3;83;75;78;73\n");
+      const afterTomorrow = new Date(2026, 4, 12, 12);
+      const reloadConnect = vi.spyOn(pool, "connect");
+      const concurrent = await Promise.all([cache.get(board, afterTomorrow), cache.get(board, afterTomorrow)]);
+      expect(concurrent[0]).toEqual(concurrent[1]);
+      expect(reloadConnect).toHaveBeenCalledTimes(1);
+      reloadConnect.mockRestore();
+      const racingClient = await pool.connect();
+      const racingQuery = racingClient.query.bind(racingClient);
+      const racingSpy = vi.spyOn(racingClient, "query");
+      racingSpy.mockImplementationOnce((...args) => racingQuery(...args));
+      racingSpy.mockImplementationOnce(async (...args) => {
+        const result = await racingQuery(...args);
+        await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [board]);
+        cache.maintenance(board, true);
+        return result;
+      });
+      const racingConnect = vi.spyOn(pool, "connect").mockResolvedValueOnce(racingClient);
+      try
+      {
+        await expect(cache.get(board, new Date(2026, 4, 13, 12))).rejects.toThrow("changed during reload");
+        await expect(cache.get(board, afterTomorrow)).rejects.toThrow("unavailable");
+      }
+      finally
+      {
+        racingConnect.mockRestore();
+        racingSpy.mockRestore();
+      }
+      await pool.query("UPDATE boards SET maintenance_disabled = false WHERE id = $1", [board]);
       const simulator = new Simulator([{ name: "environment-plan", type: "environment", port: 0 }], 0);
       await simulator.start();
       const socket = createConnection(simulator.boards[0].port, "127.0.0.1");

@@ -116,9 +116,17 @@ and schedules from one repeatable-read database snapshot. It rejects missing
 set points, flags, schedules, or usable automatic sun times rather than
 sending a partial plan. Hardware omissions and prior-day sun-time fallback
 are returned as notices. Automatic controls are ordered after settings and
-schedules. This planner is not yet connected to the cache or parser; its
-date-dependent schedule commands cannot be served indefinitely without
-refreshing their effective times.
+schedules. At startup the Controller warms active board plans independently;
+one invalid board does not stop the others. Authenticated
+`GET /internal/parser/boards/{id}/configuration` serves a copied cached plan
+with board ID/type, commands, notices, moisture identities, planned local day,
+and `staleSchedule`. On a new day, or while using prior-day sun times, the
+Controller reloads environmental plans so newly fetched times take effect.
+If a database connection failure prevents that reload, the previous plan is
+returned with `staleSchedule: true`; other reload errors are reported as
+unavailable instead of masked. Committed maintenance changes invalidate the
+affected entry and prevent an in-flight load from restoring it. Configuration
+mutation refresh, parser consumption, and board synchronization remain.
 
 When PostgreSQL is unavailable, the Controller sends one database-outage
 notice to already-authorized website and mobile clients. This emergency notice

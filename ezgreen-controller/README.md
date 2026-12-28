@@ -32,6 +32,12 @@ Controller-owned durable outage recovery is still tracked by CT-025/CT-026.
 Database failures return an error so the parser retries; the Controller does
 not yet durably stage those events or send the outage emergency notice.
 
+The Controller warms an in-memory board configuration cache at startup.
+The authenticated parser route `GET /internal/parser/boards/{id}/configuration`
+returns cached commands and notices; a stale environmental schedule is marked
+explicitly if a new-day reload fails because the database is unreachable.
+The parser does not yet consume these snapshots or initialize boards with them.
+
 When parser diagnostics are configured and enabled, the controller checks
 connection state about every five seconds. It opens an alert only when the
 live parser reports a board disconnected and its latest stored connection

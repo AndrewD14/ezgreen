@@ -175,8 +175,9 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   configuration planner combines zones, expanders, sensors, equipment, settings,
   and schedules in one database snapshot. Missing settings or unusable automatic
   schedule times fail explicitly; fallback sun times and omitted hardware are
-  reported. These plans are not sent to boards yet. Configuration caching,
-  snapshot delivery, and the handshake remain.
+  reported. The Controller now caches and exposes these plans, but the
+  parser does not request or send them yet. Snapshot consumption and the
+  handshake remain.
 - [ ] **PT-054 Window board initialization.** When the window board requests
   configuration with `ready`, resend its saved settings and handle each `ok`
   or error. Its protocol does not specify a `dn`/`cfgok` completion exchange.

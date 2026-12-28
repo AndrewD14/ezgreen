@@ -15,6 +15,7 @@ import { reconcileConfigurationAlerts } from "./configurationAlerts.ts";
 import { decodeRecoveryEvent } from "ezgreen-parser/events";
 import { ParserEventStore } from "./parser/eventStore.ts";
 import { loadBoardRegistry } from "./parser/boardRegistry.ts";
+import type { BoardConfigurationCache } from "./parser/configurationCache.ts";
 import { environmentReadingChange, environmentReadingTopics, isEnvironmentReadingKind, isStateKind,
   plantMoistureChange, stateChange, storedEnvironmentReading, storedPlantMoisture, storedStateChange,
   storedWaterLevel, waterLevelChange } from "./parserReadingChange.ts";
@@ -147,6 +148,7 @@ export async function createServer(
   parserDiagnostics: { url: URL; secret: string } | null = null,
   parserNotificationSecret: string | null = null,
   subscriptionPool: pg.Pool = pool,
+  configurationCache: BoardConfigurationCache | null = null,
 )
 {
   const app = fastify({
@@ -200,6 +202,26 @@ export async function createServer(
     {
       await databaseFailure(request, reply, error);
       return reply;
+    }
+  });
+  app.get<{ Params: { id: string } }>("/internal/parser/boards/:id/configuration", {
+    onRequest: async (request, reply) => {
+      if(!parserNotificationSecret)
+        return reply.code(503).send({ error: { code: "unavailable", message: "Parser access is not configured" } });
+      if(!hasTrustedSecret(request, "x-ezgreen-parser-secret", parserNotificationSecret))
+        return reply.code(401).send({ error: { code: "unauthorized", message: "Parser identity is required" } });
+    },
+  }, async (request, reply) => {
+    if(!validDatabaseId(request.params.id))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid board ID" } });
+    if(!configurationCache)
+      return reply.code(503).send({ error: { code: "unavailable", message: "Board configuration cache is not configured" } });
+    try { return await configurationCache.get(request.params.id); }
+    catch(error)
+    {
+      request.log.error({ boardId: request.params.id, code: error instanceof Error ? error.name : "UNKNOWN" },
+        "Board configuration is unavailable");
+      return reply.code(503).send({ error: { code: "unavailable", message: "Board configuration is unavailable" } });
     }
   });
   app.post("/internal/parser/events", {
@@ -456,10 +478,11 @@ export async function createServer(
       await databaseFailure(request, reply, error);
       return reply;
     }
-    const boardType = updated.rows[0]?.board_type;
-    if(!boardType)
+    const board = updated.rows[0];
+    if(!board)
       return reply.code(404).send({ error: { code: "not_found", message: "Board is not configured" } });
-    const affectedTopics = boardType === "plant" ? ["plant", "dashboard"] : ["environment", "dashboard"];
+    configurationCache?.maintenance(board.id, body.disabled);
+    const affectedTopics = board.board_type === "plant" ? ["plant", "dashboard"] : ["environment", "dashboard"];
     void topicHub.publish(affectedTopics).catch((error: unknown) => {
       request.log.error({ err: error }, "Failed to publish maintenance refresh");
     });
