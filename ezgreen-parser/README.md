@@ -57,6 +57,10 @@ configured recovery path as parser records.
 The configuration snapshot binds plant and environmental zone numbers to
 database identities. Readings retain those identities through delayed recovery;
 readings without an identity are not attributed using current assignments.
+Plant readings also carry the dry and wet calibration sent during initialization,
+when usable. Configuration-changing plant commands invalidate the affected
+identity and calibration until reconnect; calibration commands invalidate known
+calibrations. Older recovery records remain uncalibrated.
 Deploy the Controller and parser updates together after applying the Controller
 schema migrations.
 The parser accepts `sim://127.0.0.1:PORT` (or loopback IPv6) only with

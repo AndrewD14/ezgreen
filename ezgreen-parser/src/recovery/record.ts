@@ -1,7 +1,7 @@
 import { messageKey, parseLegacyZoneInfo, parseMessage } from "../serial/serialProtocol.js";
 import type { BoardType } from "../serial/boardType.js";
 import type { ConnectionRecord, ReadingRecord, UnparsedRecord } from "../sinks/sink.js";
-import { validPlantId } from "../sinks/sink.js";
+import { validMoistureCalibration, validPlantId } from "../sinks/sink.js";
 
 export type StatusRecord =
   | { device: string; component: "initialization"; state: "initialized" | "failed";
@@ -92,6 +92,9 @@ export function decodeRecoveryEvent(serialized: string): RecoveryEvent
       throw new Error("Recovery reading no longer matches the protocol");
     if(record.plantId !== undefined && (message.kind !== "plantMoisture" || !validPlantId(record.plantId)))
       throw new Error("Invalid recovery plant identity");
+    if(record.moistureCalibration !== undefined && (message.kind !== "plantMoisture" ||
+      !validPlantId(record.plantId) || !validMoistureCalibration(record.moistureCalibration)))
+      throw new Error("Invalid recovery moisture calibration");
     if(record.zoneId !== undefined && ((message.kind !== "zoneTemperature" && message.kind !== "zoneHumidity" &&
       message.kind !== "zoneLight") || !validPlantId(record.zoneId)))
       throw new Error("Invalid recovery zone identity");

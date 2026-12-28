@@ -11,8 +11,21 @@ export interface ReadingRecord
   receivedAt: Date;
   /** Plant identity captured when a moisture reading is received, if known. */
   plantId?: string;
+  /** Calibration sent to the board for this plant, if still known. */
+  moistureCalibration?: { dry: number; wet: number };
   /** Zone identity captured when a zone measurement is received, if known. */
   zoneId?: string;
+}
+
+export function validMoistureCalibration(value: unknown): value is { dry: number; wet: number }
+{
+  if(!value || typeof value !== "object" || Array.isArray(value) ||
+    !("dry" in value) || !("wet" in value) ||
+    typeof value.dry !== "number" || typeof value.wet !== "number" ||
+    !Number.isFinite(Math.fround(value.dry)) || !Number.isFinite(Math.fround(value.wet)) ||
+    Math.fround(value.dry) === Math.fround(value.wet) ||
+    Object.keys(value).some((key) => key !== "dry" && key !== "wet")) return false;
+  return true;
 }
 
 export function validPlantId(value: unknown): value is string

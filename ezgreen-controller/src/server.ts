@@ -116,7 +116,7 @@ function zoneReadingLive(
 const alertColumns = `a.id, a.kind, a.category, a.message, a.alarm_id AS "alarmId",
   a.board_id AS "boardId", a.device_id AS "deviceId", a.plant_id AS "plantId",
   a.zone_id AS "zoneId", alarms.measurement, a.reading_value AS "readingValue",
-  CASE WHEN a.kind = 'alarm' AND a.plant_id IS NOT NULL
+  CASE WHEN a.kind = 'alarm' AND a.plant_id IS NOT NULL AND NOT a.moisture_verified
     THEN 'moisture_calibration_unavailable' END AS "evaluationIssue",
   a.range_low AS "rangeLow", a.range_high AS "rangeHigh",
   a.opened_at AS "openedAt", a.acknowledged_at AS "acknowledgedAt", a.parser_error_source AS "boardError"`;
@@ -916,7 +916,10 @@ export async function createServer(
         SELECT 'alarm' AS kind, a.id AS sort_id, json_build_object(
           'id', a.id::text, 'name', a.name, 'measurement', a.measurement, 'zoneId', a.zone_id::text,
           'plantId', a.plant_id::text, 'lowValue', a.low_value, 'highValue', a.high_value, 'enabled', a.enabled,
-          'evaluationIssue', CASE WHEN a.measurement = 'moisture' THEN 'moisture_calibration_unavailable' END,
+          'evaluationIssue', CASE WHEN a.measurement = 'moisture' AND COALESCE((
+            SELECT pm.moisture_percent IS NULL FROM plant_moisture pm WHERE pm.plant_id = a.plant_id
+            ORDER BY pm.received_at DESC, pm.id DESC LIMIT 1
+          ), true) THEN 'moisture_calibration_unavailable' END,
           'hasOpenAlert', EXISTS (SELECT 1 FROM alerts al WHERE al.alarm_id = a.id AND al.closed_at IS NULL)
         ) AS item FROM alarms a WHERE a.deleted_at IS NULL
         ORDER BY kind, sort_id
@@ -1080,14 +1083,9 @@ export async function createServer(
           transaction = false;
           return reply.code(404).send({ error: { code: "not_found", message: "Active alarm not found" } });
         }
-        if(alarm.measurement === "moisture")
-        {
-          await client.query("ROLLBACK");
-          transaction = false;
-          return reply.code(409).send({ error: { code: "moisture_calibration_unavailable",
-            message: "Moisture alarm evaluation is unavailable because reading calibration is not captured" } });
-        }
-        if(validDatabaseId(alarm.zone_id))
+        if(alarm.measurement === "moisture" && validDatabaseId(alarm.plant_id))
+          target = { measurement: alarm.measurement, resource: "plant", id: alarm.plant_id };
+        else if(alarm.measurement !== "moisture" && validDatabaseId(alarm.zone_id))
           target = { measurement: alarm.measurement, resource: "zone", id: alarm.zone_id };
         else throw new Error("Invalid alarm resource");
         await lockAlarmReading(client, target);

@@ -2139,7 +2139,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
-  it("reports unavailable moisture alarm evaluation and refuses to enable it", async () =>
+  it("rechecks calibrated moisture alarms and flags unavailable or unverified readings", async () =>
   {
     const pool = createPool({ ...settings, database });
     const secret = "x".repeat(32);
@@ -2161,9 +2161,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         enabled: false, evaluationIssue: "moisture_calibration_unavailable",
       });
       const result = await app.inject({ method: "POST", url: `/internal/alarms/${alarm}/enable`, headers });
-      expect(result.statusCode).toBe(409);
-      expect(result.json().error.code).toBe("moisture_calibration_unavailable");
-      expect((await pool.query("SELECT enabled FROM alarms WHERE id = $1", [alarm])).rows).toEqual([{ enabled: false }]);
+      expect(result.statusCode).toBe(200);
+      expect((await pool.query("SELECT enabled FROM alarms WHERE id = $1", [alarm])).rows).toEqual([{ enabled: true }]);
       expect((await pool.query("SELECT id FROM alerts WHERE alarm_id = $1", [alarm])).rows).toEqual([]);
       const alert = (await pool.query(`INSERT INTO alerts (kind, message, alarm_id, plant_id)
         VALUES ('alarm', 'unverified moisture alert', $1, $2) RETURNING id`, [alarm, plant])).rows[0].id;
@@ -2171,6 +2170,19 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(open.json().alerts.find((item) => item.id === alert)).toMatchObject({
         evaluationIssue: "moisture_calibration_unavailable",
       });
+      await pool.query(`INSERT INTO plant_moisture
+        (device, plant, value, watering_attempt, device_time, plant_id, calibration_dry, calibration_wet, moisture_percent)
+        VALUES ('moisture-alarm-board', 1, 2.8, 0, 1, $1, 3, 1, 10)`, [plant]);
+      expect((await app.inject({ method: "POST", url: `/internal/alarms/${alarm}/enable`, headers })).statusCode).toBe(200);
+      expect((await pool.query(`SELECT reading_value, closing_reason, moisture_verified FROM alerts
+        WHERE alarm_id = $1 ORDER BY id`, [alarm])).rows).toEqual([
+        { reading_value: null, closing_reason: "superseded_unverified", moisture_verified: false },
+        { reading_value: 10, closing_reason: null, moisture_verified: true },
+      ]);
+      const checked = await app.inject({ method: "GET", url: "/internal/environment/config", headers });
+      expect(checked.json().alarms.find((item) => item.id === alarm)).toMatchObject({ evaluationIssue: null });
+      const updatedOpen = await app.inject({ method: "GET", url: "/internal/alerts/open", headers });
+      expect(updatedOpen.json().alerts.find((item) => item.alarmId === alarm)).toMatchObject({ evaluationIssue: null, readingValue: 10 });
     }
     finally { await app.close(); }
   });

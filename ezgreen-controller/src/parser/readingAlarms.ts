@@ -47,7 +47,13 @@ export async function checkReadingAlarms(database: Queryable, reading: AlarmRead
     if(onlyAlarm !== undefined) throw new Error("Enabled alarm disappeared during recheck");
     return false;
   }
-  if(reading.measurement === "moisture")
+  const latest = await database.query<{ value: number | null }>(`
+    SELECT ${reading.measurement === "moisture" ? "moisture_percent" : "value"} AS value
+    FROM ${table} WHERE ${column} = $1::bigint ORDER BY received_at DESC, id DESC LIMIT 1
+  `, [reading.id]);
+  const value = latest.rows[0]?.value;
+  if(value === undefined && onlyAlarm !== undefined) return false;
+  if(value === null && reading.measurement === "moisture")
   {
     if(!unavailableMoistureWarnings.has(reading.id))
     {
@@ -56,19 +62,25 @@ export async function checkReadingAlarms(database: Queryable, reading: AlarmRead
     }
     return false;
   }
-  const latest = await database.query<{ value: number }>(`
-    SELECT value FROM ${table} WHERE ${column} = $1::bigint ORDER BY received_at DESC, id DESC LIMIT 1
-  `, [reading.id]);
-  const value = latest.rows[0]?.value;
-  if(value === undefined && onlyAlarm !== undefined) return false;
-  if(value === undefined || !Number.isFinite(value)) throw new Error("Missing or invalid alarm reading");
+  if(value === undefined || value === null || !Number.isFinite(value)) throw new Error("Missing or invalid alarm reading");
+  if(reading.measurement === "moisture") unavailableMoistureWarnings.delete(reading.id);
   let changed = false;
   for(const alarm of alarms.rows)
   {
+    if(reading.measurement === "moisture")
+    {
+      const superseded = await database.query(`
+        UPDATE alerts SET closed_at = now(), closing_reason = 'superseded_unverified'
+        WHERE alarm_id = $1::bigint AND closed_at IS NULL AND NOT moisture_verified
+      `, [alarm.id]);
+      changed = changed || Boolean(superseded.rowCount);
+    }
     const opened = await database.query(`
-      INSERT INTO alerts (kind, category, message, alarm_id, plant_id, zone_id, reading_value, range_low, range_high)
+      INSERT INTO alerts (kind, category, message, alarm_id, plant_id, zone_id, reading_value, range_low, range_high,
+        moisture_verified)
       SELECT 'alarm', 'custom_alarms', format('Alarm %s: reading %s is outside the range %s to %s',
-        a.name, $2::real, a.low_value, a.high_value), a.id, a.plant_id, a.zone_id, $2::real, a.low_value, a.high_value
+        a.name, $2::real, a.low_value, a.high_value), a.id, a.plant_id, a.zone_id, $2::real, a.low_value, a.high_value,
+        a.measurement = 'moisture'
       FROM alarms a WHERE a.id = $1::bigint AND a.enabled AND a.deleted_at IS NULL
         AND ($2::real < a.low_value OR $2::real > a.high_value)
       ON CONFLICT (alarm_id) WHERE alarm_id IS NOT NULL AND closed_at IS NULL DO NOTHING

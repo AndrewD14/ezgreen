@@ -43,7 +43,7 @@ describe("recovery records", () =>
       } },
       { id: randomUUID(), type: "reading", record: {
         device: "board", key: messageKey(moisture), kind: moisture.kind, line: moistureLine,
-        message: moisture, receivedAt: at, plantId: "8",
+        message: moisture, receivedAt: at, plantId: "8", moistureCalibration: { dry: 3, wet: 1 },
       } },
       ...["dfcfg", "cfgok"].map((line): RecoveryEvent => {
         const status = parseMessage(line, "environment");
@@ -127,6 +127,23 @@ describe("recovery records", () =>
     expect(() => decodeRecoveryEvent(JSON.stringify({ ...event, record: {
       ...event.record, plantId: "8", line: "gt;1;225;1", kind: other.kind, key: messageKey(other), message: other,
     } }))).toThrow("plant identity");
+  });
+
+  it("rejects invalid or unassociated moisture calibrations", () =>
+  {
+    const line = "pm;1;225;0;1";
+    const message = parseMessage(line);
+    const event = { id: randomUUID(), type: "reading", record: {
+      device: "board", key: messageKey(message), kind: message.kind, line, message, plantId: "8",
+      receivedAt: new Date("2026-01-02T03:04:05.000Z"),
+    } };
+    for(const moistureCalibration of [{ dry: 1, wet: 1 }, { dry: 1, wet: 1e50 },
+      { dry: 1, wet: 2, unexpected: true }, { dry: 1 }])
+      expect(() => decodeRecoveryEvent(JSON.stringify({ ...event, record: { ...event.record, moistureCalibration } })))
+        .toThrow("moisture calibration");
+    expect(() => decodeRecoveryEvent(JSON.stringify({ ...event,
+      record: { ...event.record, plantId: undefined, moistureCalibration: { dry: 1, wet: 2 } } })))
+      .toThrow("moisture calibration");
   });
 
   it("preserves captured zone IDs and rejects invalid identities", () =>

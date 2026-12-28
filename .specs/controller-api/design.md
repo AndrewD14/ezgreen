@@ -662,14 +662,14 @@ new one.
 alarm and close its open alert in the same database transaction, with closing
 reason `alarm_deleted`. `POST /internal/alarms/{id}/disable` similarly disables
 an active alarm and closes its open alert with reason `alarm_disabled`.
-`POST /internal/alarms/{id}/enable` enables an active zone alarm and atomically
+`POST /internal/alarms/{id}/enable` enables an active alarm and atomically
 checks its latest captured reading, opening or closing its alert as needed;
 no reading means no new alert. Each signals the environment topic and, if an
 alert changed, the alert topic. A
 missing or deleted alarm returns 404; no board command is sent. Reading checks
 serialize with alarm mutations and recheck that the alarm is enabled and not
-deleted before opening an alert. Captured zone temperature, humidity, and
-luminosity readings now update custom-alarm alerts in the same
+deleted before opening an alert. Captured zone temperature, humidity,
+luminosity, and calibrated plant-moisture readings update custom-alarm alerts in the same
 transaction as the reading and ingestion receipt. A per-resource measurement
 lock and the alarm row lock serialize concurrent readings and disable/delete.
 Delayed readings are checked against the latest stored value, so they cannot
@@ -679,13 +679,16 @@ alert refreshes after commit. Creating and editing alarms and mobile
 notification delivery remain.
 
 Moisture readings are volts, whereas moisture-alarm ranges are percentages.
-Their calibration is not yet captured with each reading, so moisture alarms
-are not evaluated and enabling one returns 409. Environment configuration
-exposes `evaluationIssue: "moisture_calibration_unavailable"` for these
-alarms and alert responses expose the same issue for existing moisture alerts.
-Those alerts are preserved but unverified; inspect them before relying on them.
-Capturing calibration with readings, including recovery
-and configuration changes, is required before evaluation can resume.
+The parser captures the initialized dry/wet calibration with identified
+readings; the Controller stores both and the clamped 0–100 percent. Older or
+uncalibrated readings are retained without a percentage. If the latest
+identified reading lacks calibration, evaluation leaves alert state unchanged
+and environment configuration reports `moisture_calibration_unavailable`.
+This status describes the latest stored reading, not live sensor availability.
+Earlier moisture alerts remain unverified in alert responses; a calibrated
+recheck closes any open one as `superseded_unverified` before evaluating the
+latest reading. Plant-configuration changes invalidate captured provenance
+until reconnection rather than guessing new assignments.
 
 ## Board and device management (API-033)
 

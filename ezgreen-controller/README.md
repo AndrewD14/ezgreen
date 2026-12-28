@@ -314,20 +314,21 @@ null averages. These are averages of stored changes, not time-weighted
 averages; rows without a captured zone ID are excluded. The response is a
 snapshot and does not indicate whether a board or reading is live.
 
-Stored zone temperature, humidity, and luminosity readings with captured
-resource IDs are checked against enabled custom alarms in the
+Stored zone temperature, humidity, luminosity, and calibrated plant-moisture
+readings with captured resource IDs are checked against enabled custom alarms in the
 same transaction as the reading. Out-of-range values open one alert per alarm;
 an in-range value closes it. Delayed readings cannot override a newer stored
 value, and unknown identities are not inferred. Alarm creation, editing,
 and mobile notification delivery remain unimplemented. ADMIN and USER can
-enable a zone alarm with `POST /internal/alarms/{id}/enable`, which
+enable an alarm with `POST /internal/alarms/{id}/enable`, which
 immediately checks its latest captured reading in the same transaction.
-Moisture readings are volts while alarm ranges are percentages. Until readings
-capture their calibration, moisture alarms are not evaluated, enabling them
-returns 409, and environment configuration reports `evaluationIssue` as
-`moisture_calibration_unavailable`. Existing moisture alerts are preserved but
-their results are unverified and require review; alert responses flag them
-with the same `evaluationIssue`.
+Moisture readings are volts; captured dry/wet calibration converts them to a
+clamped 0–100 percent. When the latest identified reading lacks calibration,
+moisture evaluation does not change alert state and environment configuration
+reports `evaluationIssue: "moisture_calibration_unavailable"`. This describes
+the latest stored reading, not live sensor availability. Older moisture alerts
+are flagged unverified; the next calibrated recheck closes any such open alert
+as `superseded_unverified` and evaluates the current value.
 
 `GET /internal/dashboard/zones` returns each active zone's latest stored
 temperature and humidity separately, with board and sensor disabled flags.

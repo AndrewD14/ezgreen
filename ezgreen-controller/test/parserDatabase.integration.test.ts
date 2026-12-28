@@ -122,7 +122,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }, { version: "027" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }, { version: "027" }, { version: "028" }]);
       const defaultPlant = await client.query(`INSERT INTO plants (name, device, plant)
         VALUES ('default-watering', 'default-watering-board', 1) RETURNING watering_enabled`);
       expect(defaultPlant.rows).toEqual([{ watering_enabled: false }]);
@@ -951,6 +951,56 @@ describe.skipIf(!enabled)("database migrations", () =>
     finally { await sink.close(); }
   }, 30000);
 
+  it("passes calibrated plant readings from a simulated board through the Controller API", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[6] });
+    const pool = new pg.Pool({ ...settings, database: databases[6] });
+    const apiPool = new pg.Pool({ ...settings, database: databases[6] });
+    const parserSecret = "parser-secret-for-controller-tests-012345";
+    const app = await createControllerServer(apiPool, "website-secret-for-controller-tests-012345", apiPool, null, parserSecret);
+    const simulator = new Simulator([{ name: "calibrated-e2e", type: "plant", port: 0 }], 0, 100000);
+    let collector: Collector | undefined;
+    try
+    {
+      const plant = (await pool.query(`INSERT INTO plants (name, device, plant)
+        VALUES ('calibrated-e2e-plant', 'calibrated-e2e', 1) RETURNING id`)).rows[0].id;
+      const alarm = (await pool.query(`INSERT INTO alarms (name, measurement, plant_id, low_value, high_value, enabled)
+        VALUES ('calibrated-e2e-alarm', 'moisture', $1, 20, 70, true) RETURNING id`, [plant])).rows[0].id;
+      await simulator.start();
+      const address = await app.listen({ host: "127.0.0.1", port: 0 });
+      const controller = new ParserControllerClient(address, parserSecret);
+      collector = new Collector({
+        simulatorEnabled: true, discoveryIntervalMs: 100000,
+        loadConfiguration: async () => ({ boardId: "1", boardType: "plant", commands: ["ap;1;1;2;3;3;1;20;70\n"],
+          notices: [], moistureIdentities: [{ plant: 1, plantId: plant }], zoneIdentities: [],
+          plannedDay: "2026-01-01", staleSchedule: false }),
+        configs: [{ name: "calibrated-e2e", boardId: "1", boardType: "plant",
+          port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      });
+      await collector.start();
+      await vi.waitFor(() => expect(collector?.snapshot()[0].initialization).toBe("initialized"));
+      simulator.boards[0].send("pm;1;280;0;123");
+      await vi.waitFor(() => expect(collector?.snapshot()[0].readings)
+        .toContainEqual(expect.objectContaining({ kind: "plantMoisture", plantId: plant,
+          moistureCalibration: { dry: 3, wet: 1 } })));
+      const record = collector.snapshot()[0].readings.find((item) => item.kind === "plantMoisture");
+      if(!record) throw new Error("Missing simulated moisture reading");
+      expect(await controller.submitEvent({ id: randomUUID(), type: "reading", record }))
+        .toMatchObject({ changed: true, persistence: "committed" });
+      expect((await pool.query(`SELECT value, moisture_percent FROM plant_moisture WHERE plant_id = $1`, [plant])).rows)
+        .toEqual([{ value: expect.closeTo(2.8), moisture_percent: 10 }]);
+      expect((await pool.query("SELECT reading_value, moisture_verified FROM alerts WHERE alarm_id = $1", [alarm])).rows)
+        .toEqual([{ reading_value: 10, moisture_verified: true }]);
+    }
+    finally
+    {
+      if(collector) await collector.stop();
+      await simulator.stop();
+      await app.close();
+      await pool.end();
+    }
+  }, 30000);
+
   it("atomically checks captured readings against enabled alarms, including delayed recovery", async () =>
   {
     runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[6] });
@@ -973,7 +1023,8 @@ describe.skipIf(!enabled)("database migrations", () =>
           ('light alarm', 'luminosity', $1, NULL, 100, 500, true)
         RETURNING id, name`, [zone, other, plant]);
       const alarm = (name: string): string => alarms.rows.find((row) => row.name === name).id;
-      const reading = (line: string, seconds: number, identity: { zoneId?: string; plantId?: string }) => {
+      const reading = (line: string, seconds: number, identity: { zoneId?: string; plantId?: string;
+        moistureCalibration?: { dry: number; wet: number } }) => {
         const message = parseMessage(line);
         return { device: "alarm-reading-board", key: messageKey(message), kind: message.kind, line, message,
           receivedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)), ...identity };
@@ -1012,6 +1063,29 @@ describe.skipIf(!enabled)("database migrations", () =>
       ]);
       expect((await pool.query("SELECT closed_at FROM alerts WHERE alarm_id = $1", [alarm("plant alarm")])).rows)
         .toEqual([{ closed_at: null }]);
+      const calibration = { dry: 3, wet: 1 };
+      expect(await sink.reading(reading("pm;1;280;0;5", 5, { plantId: plant, moistureCalibration: calibration }), randomUUID())).toBe(true);
+      let plantAlerts = await pool.query(`SELECT reading_value, closing_reason, moisture_verified
+        FROM alerts WHERE alarm_id = $1 ORDER BY id`, [alarm("plant alarm")]);
+      expect(plantAlerts.rows).toEqual([
+        { reading_value: null, closing_reason: "superseded_unverified", moisture_verified: false },
+        { reading_value: 10, closing_reason: null, moisture_verified: true },
+      ]);
+      expect(await sink.reading(reading("pm;1;200;0;6", 6, { plantId: plant }), randomUUID())).toBe(true);
+      expect((await pool.query("SELECT closing_reason FROM alerts WHERE alarm_id = $1 AND moisture_verified",
+        [alarm("plant alarm")])).rows).toEqual([{ closing_reason: null }]);
+      expect(await sink.reading(reading("pm;1;200;0;7", 7, { plantId: plant, moistureCalibration: calibration }), randomUUID())).toBe(true);
+      expect(await sink.reading(reading("pm;1;290;0;4", 4, { plantId: plant }), randomUUID())).toBe(true);
+      plantAlerts = await pool.query(`SELECT reading_value, closing_reason, moisture_verified
+        FROM alerts WHERE alarm_id = $1 ORDER BY id`, [alarm("plant alarm")]);
+      expect(plantAlerts.rows[1]).toEqual({ reading_value: 10, closing_reason: "in_range", moisture_verified: true });
+      expect(plantAlerts.rows).toHaveLength(2);
+      expect((await pool.query(`SELECT moisture_percent, calibration_dry, calibration_wet FROM plant_moisture
+        WHERE plant_id = $1 AND device_time IN (5, 6, 7) ORDER BY device_time`, [plant])).rows).toEqual([
+        { moisture_percent: 10, calibration_dry: 3, calibration_wet: 1 },
+        { moisture_percent: null, calibration_dry: null, calibration_wet: null },
+        { moisture_percent: 50, calibration_dry: 3, calibration_wet: 1 },
+      ]);
       expect(await sink.reading(reading("gZ;1;9900;4", 4, {}), randomUUID())).toBe(true);
       expect((await pool.query("SELECT count(*)::int AS count FROM alerts WHERE alarm_id = $1", [alarm("zone alarm")])).rows[0].count).toBe(1);
       await pool.query(`ALTER TABLE alerts ADD CONSTRAINT alarm_reading_test_reject CHECK (kind <> 'alarm') NOT VALID`);

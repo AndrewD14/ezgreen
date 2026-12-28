@@ -12,6 +12,7 @@ import {
   type BoardType,
 } from "./serial/serialUsb.js";
 import type { ConnectionEventKind, ConnectionRecord, ReadingRecord, UnparsedRecord } from "./sinks/sink.js";
+import { validMoistureCalibration } from "./sinks/sink.js";
 import type { BoardConfigurationSnapshot, DailySchedulePlan } from "./controller/client.js";
 
 export interface DeviceStatusEvent
@@ -96,6 +97,7 @@ interface InitializationState
   waiter: { expected: "acknowledged" | "configurationComplete"; final: boolean; acknowledged: boolean;
     resolve: () => void; reject: (error: Error) => void } | null;
   identities: Map<number, string>;
+  moistureCalibrations: Map<number, { dry: number; wet: number }>;
   zoneIdentities: Map<number, string>;
   confirmed: boolean;
   pendingReadings: { line: string; receivedAt: Date }[];
@@ -249,6 +251,25 @@ export class Collector extends EventEmitter<CollectorEvents>
       return Promise.reject(new ParserApiRequestError("invalid-command", "Command does not match the board protocol"));
     if(parsed && deferredWateringCommand(parsed))
       return Promise.reject(new ParserApiRequestError("unavailable", "Watering and tank-level controls are not available"));
+    const initialization = this.initialization.get(name);
+    if(initialization?.device === device)
+    {
+      if(parsed.name === "plant.initialize")
+      {
+        initialization.identities.clear();
+        initialization.moistureCalibrations.clear();
+      }
+      else if(parsed.name === "plant.calibrateMoisture") initialization.moistureCalibrations.clear();
+      else if(parsed.name === "plant.addPlant" || parsed.name === "plant.updatePlant" || parsed.name === "plant.removePlant")
+      {
+        const plant = parsed.args[0];
+        if(typeof plant === "number")
+        {
+          initialization.identities.delete(plant);
+          initialization.moistureCalibrations.delete(plant);
+        }
+      }
+    }
     const receipt = this.trackCommand(name, device, parsed);
     return device.writeLine(command, () => {
       const allowed = this.running && !this.maintenanceDisabled.has(name);
@@ -723,7 +744,8 @@ export class Collector extends EventEmitter<CollectorEvents>
       return;
     }
     const state: InitializationState = {
-      device, status: "waiting", readyTimer: null, waiter: null, identities: new Map(), zoneIdentities: new Map(),
+      device, status: "waiting", readyTimer: null, waiter: null, identities: new Map(), moistureCalibrations: new Map(),
+      zoneIdentities: new Map(),
       confirmed: false, pendingReadings: [],
     };
     this.initialization.set(config.name, state);
@@ -761,6 +783,15 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(!this.running || this.initialization.get(config.name) !== state || state.status !== "initializing")
       throw new Error("Board disconnected or initialization failed");
     state.identities = new Map(snapshot.moistureIdentities.map((identity) => [identity.plant, identity.plantId]));
+    for(const command of snapshot.commands)
+    {
+      const parsed = parseCommand(config.boardType, command);
+      if(parsed?.name !== "plant.addPlant") continue;
+      const [plant, , , , dry, wet] = parsed.args;
+      const calibration = { dry, wet };
+      if(typeof plant === "number" && state.identities.has(plant) && validMoistureCalibration(calibration))
+        state.moistureCalibrations.set(plant, calibration);
+    }
     state.zoneIdentities = new Map(snapshot.zoneIdentities.map((identity) => [identity.zone, identity.zoneId]));
     state.status = "initialized";
     if(hasOutputSensor)
@@ -1019,6 +1050,11 @@ export class Collector extends EventEmitter<CollectorEvents>
     }
     if(state?.device === device)
     {
+      if(message.kind === "defaultConfiguration" && state.status === "initialized")
+      {
+        state.identities.clear();
+        state.moistureCalibrations.clear();
+      }
       if(message.kind === "error" && state.waiter)
         state.waiter.reject(new Error(`Board reported ${message.code}: ${message.description}`));
       else if(state.waiter?.expected === "configurationComplete" && message.kind === "acknowledged")
@@ -1058,10 +1094,13 @@ export class Collector extends EventEmitter<CollectorEvents>
 
     const key = messageKey(message);
     const plantId = message.kind === "plantMoisture" ? state?.identities.get(message.plant) : undefined;
+    const moistureCalibration = message.kind === "plantMoisture" && plantId
+      ? state?.moistureCalibrations.get(message.plant) : undefined;
     const zoneId = message.kind === "zoneTemperature" || message.kind === "zoneHumidity" || message.kind === "zoneLight"
       ? state?.zoneIdentities.get(message.zone) : undefined;
     const record: ReadingRecord = {
       device: name, key, kind: message.kind, line, message, receivedAt, ...(plantId ? { plantId } : {}),
+      ...(moistureCalibration ? { moistureCalibration } : {}),
       ...(zoneId ? { zoneId } : {}),
     };
 

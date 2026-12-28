@@ -326,14 +326,14 @@ reports partial failures (API-015, API-019).
   alarms; check each new reading against enabled alarms; one open alert per
   alarm; re-check on create, edit, and enable; close on disable or delete
   (WEB-047, API-031).
-  Progress: stored readings with captured zone IDs are checked transactionally
-  against enabled alarms, including delayed-recovery ordering. Moisture readings
-  are volts, while alarm thresholds are percentages; moisture evaluation is
-  unavailable until calibration is captured with each reading. Existing
-  moisture alerts are unverified.
+  Progress: stored readings with captured zone IDs or plant IDs and calibration
+  are checked transactionally against enabled alarms, including delayed-recovery
+  ordering. Moisture readings are converted from volts to percentage using
+  captured calibration. Older moisture alerts remain flagged unverified.
   ADMIN and USER can disable or soft-delete an alarm and atomically close its
-  open alert, or enable a zone alarm and recheck its latest captured reading.
-  Moisture enable returns 409 and configuration exposes the evaluation issue.
+  open alert, or enable an alarm and recheck its latest captured reading.
+  Missing moisture calibration is exposed in configuration and does not change
+  alert state.
   Creation and editing remain.
 - [ ] **CT-046 Return windows to automatic.** The on/off setting and the
   timer at each day/night change of the window board's zone temperature

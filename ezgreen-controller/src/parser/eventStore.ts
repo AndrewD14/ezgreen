@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type pg from "pg";
-import { validPlantId, type ConnectionRecord, type ReadingRecord, type ReadingSink, type StatusRecord, type UnparsedRecord } from "ezgreen-parser/events";
+import { validMoistureCalibration, validPlantId, type ConnectionRecord, type ReadingRecord, type ReadingSink, type StatusRecord, type UnparsedRecord } from "ezgreen-parser/events";
 import { initializationNotification, storeInitializationStatus } from "../parserInitialization.ts";
 import { dailyScheduleNotification, storeDailyScheduleStatus } from "../parserDailySchedule.ts";
 import { alarmReading, checkReadingAlarms, lockAlarmReading } from "./readingAlarms.ts";
@@ -34,6 +34,9 @@ export class ParserEventStore implements ReadingSink
       const m = record.message;
       if(record.plantId !== undefined && (m.kind !== "plantMoisture" || !validPlantId(record.plantId)))
         throw new ParserEventRejected("Invalid plant identity on reading");
+      if(record.moistureCalibration !== undefined && (m.kind !== "plantMoisture" ||
+        !validPlantId(record.plantId) || !validMoistureCalibration(record.moistureCalibration)))
+        throw new ParserEventRejected("Invalid moisture calibration on reading");
       if(record.zoneId !== undefined && ((m.kind !== "zoneTemperature" && m.kind !== "zoneHumidity" &&
         m.kind !== "zoneLight") || !validPlantId(record.zoneId)))
         throw new ParserEventRejected("Invalid zone identity on reading");
@@ -69,7 +72,8 @@ export class ParserEventStore implements ReadingSink
 
       const { timestamp: _timestamp, ...value } = m;
       const alarmTarget = alarmReading(record);
-      const signature = JSON.stringify(m.kind === "plantMoisture" ? { value, plantId: record.plantId ?? null } :
+      const signature = JSON.stringify(m.kind === "plantMoisture"
+        ? { value, plantId: record.plantId ?? null, moistureCalibration: record.moistureCalibration ?? null } :
         m.kind === "zoneTemperature" || m.kind === "zoneHumidity" || m.kind === "zoneLight"
           ? { value, zoneId: record.zoneId ?? null } : value);
       const previous = this.lastStored.get(record.device);
@@ -110,11 +114,20 @@ export class ParserEventStore implements ReadingSink
         );
 
       case "plantMoisture":
+      {
+        const calibration = record.moistureCalibration;
+        const percent = calibration
+          ? Math.max(0, Math.min(100, 100 * ((m.value - calibration.dry) / (calibration.wet - calibration.dry))))
+          : null;
+        if(percent !== null && !Number.isFinite(percent)) return Promise.reject(new ParserEventRejected("Invalid calibrated moisture reading"));
         return this.run(database,
-          `INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at, plant_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-          [device, m.plant, m.value, m.wateringAttempt, m.timestamp, receivedAt, record.plantId ?? null],
+          `INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at, plant_id,
+             calibration_dry, calibration_wet, moisture_percent)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+          [device, m.plant, m.value, m.wateringAttempt, m.timestamp, receivedAt, record.plantId ?? null,
+            calibration?.dry ?? null, calibration?.wet ?? null, percent],
         );
+      }
 
       case "temperature":
         return this.measurement(database, "temperature", device, m.sensor, null, m.value, m.timestamp, receivedAt);

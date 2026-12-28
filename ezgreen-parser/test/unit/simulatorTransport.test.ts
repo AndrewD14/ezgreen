@@ -234,7 +234,16 @@ describe("simulator transport", () =>
       ]);
       simulator.boards[0].send("pm;1;225;0;42");
       await vi.waitFor(() => expect(collector.snapshot()[0].readings)
-        .toContainEqual(expect.objectContaining({ kind: "plantMoisture", plantId: "42" })));
+        .toContainEqual(expect.objectContaining({ kind: "plantMoisture", plantId: "42",
+          moistureCalibration: { dry: 1, wet: 2 } })));
+      await collector.command("plant", "up;1;p;1;2;3;1;3;40;70");
+      simulator.boards[0].send("pm;1;250;0;43");
+      await vi.waitFor(() => {
+        const latest = collector.snapshot()[0].readings.find((reading) => reading.kind === "plantMoisture");
+        expect(latest?.message).toMatchObject({ value: 2.5 });
+        expect(latest?.plantId).toBeUndefined();
+        expect(latest?.moistureCalibration).toBeUndefined();
+      });
       simulator.boards[0].disconnect();
       await vi.waitFor(() => expect(collector.snapshot()[0].status).toBe("disconnected"));
       expect(collector.snapshot()[0].connectedAt).toBeNull();
