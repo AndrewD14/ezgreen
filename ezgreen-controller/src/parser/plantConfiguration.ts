@@ -82,6 +82,13 @@ export async function loadPlantConfiguration(pool: pg.Pool, boardId: string): Pr
       )
       ORDER BY id
     `, [boardId]);
+    const waterSensors = await client.query<{
+      name: string; device_number: number | null; serial_bus: number | null; expander_board: number | null; port: number | null;
+    }>(`
+      SELECT name, device_number, serial_bus, expander_board, port FROM devices
+      WHERE board_id = $1 AND device_type = 'water_level_sensor' AND enabled AND deleted_at IS NULL
+      ORDER BY id
+    `, [boardId]);
     const plan: PlantConfiguration = { commands: [], notices: [], moistureIdentities: [] };
 
     for(const expander of expanders.rows)
@@ -91,6 +98,16 @@ export async function loadPlantConfiguration(pool: pg.Pool, boardId: string): Pr
     if(board.plant_read_interval_seconds !== null)
     {
       plan.commands.push(formatCommand("plant.interval", board.plant_read_interval_seconds));
+    }
+    const sensorNumbers = new Set<number>();
+    for(const sensor of waterSensors.rows)
+    {
+      const number = required(sensor.device_number, `${sensor.name} sensor number`);
+      if(sensorNumbers.has(number)) throw new Error(`Duplicate water-level sensor number ${number} on board ${board.name}`);
+      sensorNumbers.add(number);
+      plan.commands.push(formatCommand("plant.addWaterLevelSensor", number,
+        required(sensor.serial_bus, `${sensor.name} serial bus`), required(sensor.expander_board, `${sensor.name} expander`),
+        required(sensor.port, `${sensor.name} port`)));
     }
     for(const plant of plants.rows)
     {

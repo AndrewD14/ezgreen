@@ -171,7 +171,7 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   Progress: plant-board settings and active assignments can be loaded as a
   consistent, validated command plan with the corresponding planned moisture
   identities; missing moisture sensors are omitted and reported. Automated
-  watering and tank-level hardware are not yet included. A separate environmental
+  enabled tank-level sensors are included; watering hardware remains. A separate environmental
   configuration planner combines zones, expanders, sensors, equipment, settings,
   and schedules in one database snapshot. Missing settings or unusable automatic
   schedule times fail explicitly; fallback sun times and omitted hardware are
@@ -228,14 +228,15 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   do not monitor boards without enabled in-scope sensors (PAR-034).
   Progress: raw output resets the watchdog; live diagnostics exposes its
   status, and the Controller reconciles alerts while diagnostics is available.
-  Refreshing eligibility after configuration changes, including configured
-  tank sensors, and durable outage handling remain.
+  Enabled tank sensors now qualify at initialization. Refreshing eligibility
+  after configuration changes and durable outage handling remain.
 - [ ] **PT-059 Watering and tank configuration.** Support the documented
   commands and readings for explicitly configured watering and tank hardware,
   without inventing configuration or commands when no setting exists. The
   Controller supplies committed configuration; the website and mobile app do
-  not expose controls to populate it yet. The current plant plan excludes this
-  hardware and needs implementation and simulator tests before deployment.
+  not expose controls to populate it yet. Enabled tank sensors now initialize
+  and their readings reach the Controller; pump and valve configuration,
+  watering settings, test actions, and physical-board validation remain.
 
 ## 6. Event submission
 

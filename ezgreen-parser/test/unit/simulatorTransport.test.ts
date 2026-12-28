@@ -88,6 +88,55 @@ describe("simulator transport", () =>
     }
   });
 
+  it("monitors output for a board with only a configured water-level sensor", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      loadConfiguration: async () => ({
+        boardId: "1", boardType: "plant", commands: ["aw;8;1;2;4\n"], notices: [], moistureIdentities: [],
+        plannedDay: "2026-05-10", staleSchedule: false,
+      }),
+      configs: [{ name: "plant", boardId: "1", boardType: "plant",
+        port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    const connection = once(server, "connection");
+    let peer: Socket | undefined;
+    try
+    {
+      await collector.start();
+      [peer] = await connection;
+      const reader = createInterface({ input: peer });
+      const commands: string[] = [];
+      reader.on("line", (line) => commands.push(line));
+      peer.write("ready\n");
+      await vi.waitFor(() => expect(commands).toHaveLength(1));
+      peer.write("ok\n");
+      await vi.waitFor(() => expect(commands[1]).toBe("aw;8;1;2;4"));
+      peer.write("ok\n");
+      await vi.waitFor(() => expect(commands[2]).toBe("dn"));
+      const initialized = once(collector, "initializationStatus");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldClearNativeTimers: true });
+      peer.write("cfgok\n");
+      await initialized;
+      expect(collector.snapshot()[0].outputStatus).toBe("normal");
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(collector.snapshot()[0].outputStatus).toBe("warning");
+      reader.close();
+    }
+    finally
+    {
+      vi.useRealTimers();
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("waits for prior replies and acknowledges each daily schedule before sending the next", async () =>
   {
     const server = createServer();

@@ -111,12 +111,15 @@ initialization and reconnect requests may use the cached last-committed
 snapshot. The parser serializes board commands and reports the result; it does
 not read PostgreSQL or decide that a database mutation succeeded.
 
-The current plant configuration includes soil-moisture sensing but excludes
-watering enablement, pumps, valves, and tank-level sensors. The target planner
+The current plant configuration includes soil-moisture sensing and enabled
+tank-level sensors, but excludes watering enablement, pumps, and valves. The
+target planner
 must include their documented settings and commands when explicitly configured
 and enabled in committed database records; no settings or hardware are
-invented or enabled when absent. Website and mobile controls for populating them remain out of scope.
-This planner change has not yet been implemented or verified on hardware.
+invented or enabled when absent. Website and mobile controls for populating
+them remain out of scope. Tank sensors require a number, bus, expander, and
+port; missing fields or duplicate sensor numbers fail the plan explicitly.
+Physical-board validation and the remaining watering planner are outstanding.
 
 The environmental configuration planner combines hardware, zone settings,
 and schedules from one repeatable-read database snapshot. It rejects missing
