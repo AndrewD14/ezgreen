@@ -251,6 +251,7 @@ Example reply:
 | --- | --- | --- |
 | `wc;c;c;timestamp\n` | Window position: `f`, `s`, or `t`; state: `o` = open, `c` = closed; Unix timestamp: int | Window-position update |
 | `wc;foa;fca;soa;sca;toa;tca;timestamp\n` | Front open/close automatic flags: bool; side open/close automatic flags: bool; top open/close automatic flags: bool; Unix timestamp: int | Current window automatic-control configuration |
+| `ok\n` | None | Message from controller to acknowledge valid message received |
 
 ### Window-controller error codes
 
@@ -262,4 +263,3 @@ Example reply:
 | `U102` | None | Invalid parsed data; the original message is returned |
 | `U103` | None | Invalid date while setting time; the original message is returned |
 | `U104` | None | Invalid time while setting time; the original message is returned |
-| `ok\n` | None | Message from controller to acknowledge valid message received |
