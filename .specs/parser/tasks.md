@@ -268,11 +268,12 @@ then the [website tasks](../website/tasks.md) and
   [design.md](design.md).
   Progress: an opt-in authenticated loopback API exposes read-only board and
   database diagnostics. Command, test, and maintenance operations remain.
-- [B] **PT-072 Test-request replies.** Return the matching reply, error,
-  or timeout to the test request that asked for it (PAR-019). The request
-  path can be built now; the reply-matching rules and timeout are blocked on
-  the "Reply correlation" decision. Data requests receive `ok` followed by
-  data, but the reply does not contain a request ID.
+- [ ] **PT-072 Test-request replies.** Return the matching reply, error,
+  or timeout to the test request that asked for it (PAR-019). Wait for `ok`
+  and then the requested reading; use a 30-second timeout, without an alert
+  or automatic reconnect. Serialize tests per board. The user accepts the
+  risk of confusing a late reply with a subsequent test for now; request IDs
+  may be added later. The request path and matching remain unimplemented.
 - [x] **PT-073 Notification client.** After each committed write, send a
   change notification naming the board, data kind, and item. After a failed
   write, send an alert notification instead. Also send connection-state and
@@ -370,5 +371,4 @@ End-to-end tests that cover the whole system are in the
 
 | Decision | Blocks |
 | --- | --- |
-| Test-request reply matching and timeout (parser open decision "Reply correlation") | PT-072 |
 | Database retention policy | PT-021 |

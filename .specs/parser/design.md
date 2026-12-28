@@ -111,9 +111,9 @@ The simulator control API listens on loopback. `GET /boards` lists simulated
 boards and their ports; `POST /boards/{name}/action` accepts `send` with
 `line`, `disconnect`, or `silent` / `skipCfgok` with a boolean `enabled`.
 Its default boards match the E2E seed. Unsupported commands explicitly return
-`U101` and are logged. The simulator does not yet emit the newly documented
-`ok` receipt acknowledgements; their ordering relative to other replies and
-errors must be established before modeling command confirmation.
+`U101` and are logged. An unconfigured board sends `ready` on connection.
+Successful commands return `ok` before any data reply, while failures return
+an error. Plant and environmental `dn` returns only `cfgok`.
 On reconnect, simulated configuration is cleared; window position is retained
 as physical state rather than treating reconnection as a window movement.
 `GET /boards/{name}/commands` returns the last 1,024 received commands with
@@ -224,9 +224,15 @@ forwarding diagnostics. No command, test, or maintenance route exists yet.
 The Controller/API requests a command by stable board name. The parser rejects
 unknown, disconnected, maintenance-disabled, or otherwise unavailable boards
 before writing. Accepted commands enter only that board's ordered sequencer.
-For explicitly correlated test requests, only the matching reply or error is
-returned to the request; other inbound messages continue through normal
-storage and notification handling.
+For test requests, wait for `ok` and then the next requested reading; a failed
+command can return an error instead. Without the preceding `ok`, a reading is
+ordinary unsolicited data. Allow one
+outstanding test per board. Report a timeout to the requesting page after 30
+seconds without creating an alert or automatically reconnecting the board.
+Because replies have no request ID, a late reply can be mistaken for a later
+test; the user accepts this limitation for the current single-operator use.
+Request IDs may be added to the firmware later. Inbound messages continue through
+normal storage and notification handling. This test-request path is not yet implemented.
 
 ## Persistence and availability
 
@@ -352,7 +358,6 @@ API or registry integration, so this state does not survive parser restart.
 - Remaining command endpoint shapes, authentication integration, and timeouts
   (PAR-007, PAR-017, PAR-032).
 - Window initialization completion protocol (PAR-030).
-- Test-request reply correlation rules and timeout (PAR-019).
 - Database retention and cleanup policy.
 - Retry delay/backoff and operational limits for repeated initialization
   failures; command retries remain prohibited unless explicitly safe.
