@@ -267,6 +267,9 @@ the selected database columns in `src/history/download.ts`; PostgreSQL bigint
 IDs are strings, timestamps are UTC strings, and nullable columns can be null.
 Connection rows omit serial paths. Metadata describes the configuration as
 it exists at the snapshot, not historical assignment changes.
+Moisture rows contain raw voltage `value` and nullable captured
+`moisture_percent`. Alert rows include `moisture_verified`; a false value on
+a moisture alarm indicates its evaluation was not verified as a percentage.
 
 The website server must forward the stream without buffering the complete
 response. Clients must treat a missing `end` record or malformed stream as a

@@ -533,6 +533,10 @@ serial paths; resource metadata reflects the snapshot's current configuration,
 not historical assignment changes. Moisture rows expose their captured
 `plant_id` and zone measurements their captured `zone_id`, or null when
 unknown; a current assignment must not be used to invent an association.
+Moisture rows include raw `value` in volts and nullable `moisture_percent`
+captured with the reading. Alert rows include `moisture_verified`; for a
+moisture alarm, false identifies an older unverified evaluation rather than a
+trusted percentage comparison.
 Website and mobile integration remain.
 No export is planned.
 

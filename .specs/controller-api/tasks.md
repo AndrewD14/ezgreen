@@ -246,6 +246,8 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   name and zone or sensor number, without claiming historical assignments.
   Environmental zone measurements now capture zone IDs at initialization;
   the streams include those IDs and can select a zone across former sources.
+  Moisture streams include captured percentages separately from voltage, and
+  alerts include the moisture-evaluation verification flag.
   Unknown historical identities remain unassigned. Stable device filters,
   live refresh, and client chart behavior remain.
 - [ ] **CT-034 Alerts.** Open alerts and alert history (WEB-060–063).

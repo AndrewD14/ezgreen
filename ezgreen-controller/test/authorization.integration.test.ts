@@ -3259,6 +3259,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         VALUES ('recent-history-board', 1, 1, 0, 0, now() - interval '9 days', $1),
           ('recent-history-board', 1, 2, 0, 1, now() - interval '8 days', $2),
           ('recent-history-board', 1, 3, 1, 2, now() - interval '1 day', NULL)`, [recentFirst, recentSecond]);
+      await pool.query(`UPDATE plant_moisture SET calibration_dry = 3, calibration_wet = 1, moisture_percent = 50
+        WHERE device = 'recent-history-board' AND value = 2 AND plant_id = $1`, [recentSecond]);
       await pool.query(`INSERT INTO temperature (device, zone, value, device_time, received_at)
         SELECT 'recent-batch-board', 1, n, n, now() - interval '2 days' + n * interval '1 second'
         FROM generate_series(1, 300) n`);
@@ -3291,6 +3293,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
           .map((item) => item.data.value)).toEqual(expected);
       expect(rows.filter((item) => item.kind === "moisture" && item.data.device === "recent-history-board")
         .map((item) => item.data.plant_id)).toEqual([recentSecond, null]);
+      expect(rows.filter((item) => item.kind === "moisture" && item.data.device === "recent-history-board")
+        .map((item) => item.data.moisture_percent)).toEqual([50, null]);
+      expect(rows.find((item) => item.kind === "alert" && item.data.message === "recent-overlap").data.moisture_verified).toBe(false);
       expect(rows.filter((item) => item.kind === "connection" && item.data.device === "recent-history-board")
         .map((item) => item.data.event)).toEqual(["disconnected", "connected", "disconnected"]);
       expect(rows.filter((item) => item.kind === "connection" && item.data.device === "recent-history-board")
@@ -3336,6 +3341,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         VALUES ('recent-history-new-board', 4, 4, 0, 3, now() - interval '4 days', $1),
           ('recent-history-board', 1, 5, 0, 4, now() - interval '2 days', $1),
           ('recent-history-board', 1, 6, 0, 5, now() + interval '1 day', $1)`, [recentFirst]);
+      await pool.query(`UPDATE plant_moisture SET calibration_dry = 5, calibration_wet = 1, moisture_percent = 25
+        WHERE device = 'recent-history-new-board' AND plant_id = $1 AND value = 4`, [recentFirst]);
       for(const query of [
         `plantId=${recentFirst}`, `kind=humidity&plantId=${recentFirst}`, "kind=moisture&plantId=0",
         "kind=moisture&plantId=9223372036854775808", `kind=moisture&plantId=${recentFirst}&plantId=${recentSecond}`,
@@ -3348,6 +3355,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const selected = selectedResponse.body.trim().split("\n").map((line) => JSON.parse(line));
       expect(selected.filter((item) => item.kind === "moisture").map((item) => [item.data.value, item.data.plant_id]))
         .toEqual([[1.5, recentFirst], [4, recentFirst], [5, recentFirst]]);
+      expect(selected.filter((item) => item.kind === "moisture").map((item) => item.data.moisture_percent))
+        .toEqual([null, 25, null]);
       expect(selected.some((item) => item.kind === "connection" && item.data.device === "recent-history-board")).toBe(true);
       expect(selected.at(-1)).toEqual({ type: "end" });
       const noMatches = await app.inject({
@@ -3526,7 +3535,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         FROM generate_series(1, 300) n`);
       await pool.query("INSERT INTO humidity (device, zone, value, device_time) VALUES ('full-history-board', 1, 50, 1)");
       await pool.query("INSERT INTO luminosity (device, zone, value, device_time) VALUES ('full-history-board', 1, 100, 1)");
-      await pool.query("INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, plant_id) VALUES ('full-history-board', 1, 50, 0, 1, $1)", [plant]);
+      await pool.query(`INSERT INTO plant_moisture
+        (device, plant, value, watering_attempt, device_time, plant_id, calibration_dry, calibration_wet, moisture_percent)
+        VALUES ('full-history-board', 1, 50, 0, 1, $1, 60, 40, 50)`, [plant]);
       await pool.query("INSERT INTO equipment_state_readings (board_id, zone_number, equipment, state, device_time) VALUES ($1, 1, 'fan', 'on', 1)", [board]);
       await pool.query("INSERT INTO window_position_readings (board_id, position, state, device_time) VALUES ($1, 'front', 'open', 1)", [board]);
       await pool.query("INSERT INTO connection_events (device, path, event) VALUES ('full-history-board', 'private-port', 'connected')");
@@ -3548,14 +3559,14 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       for(const kind of ["board", "zone", "plant", "device", "temperature", "humidity", "luminosity", "moisture", "equipment", "window", "connection", "alert"])
         expect(lines.some((item) => item.type === "row" && item.kind === kind)).toBe(true);
       expect(lines).toContainEqual(expect.objectContaining({
-        kind: "moisture", data: expect.objectContaining({ device: "full-history-board", plant_id: plant }),
+        kind: "moisture", data: expect.objectContaining({ device: "full-history-board", plant_id: plant, moisture_percent: 50 }),
       }));
       expect(lines.filter((item) => item.kind === "temperature" && item.data.device === "full-history-board")).toHaveLength(300);
       const connection = lines.find((item) => item.kind === "connection" && item.data.device === "full-history-board");
       expect(connection.data).not.toHaveProperty("path");
       const alerts = lines.filter((item) => item.type === "row" && item.kind === "alert");
       expect(alerts).toContainEqual(expect.objectContaining({
-        data: expect.objectContaining({ id: before, message: "history-before-snapshot" }),
+        data: expect.objectContaining({ id: before, message: "history-before-snapshot", moisture_verified: false }),
       }));
       expect(alerts.some((item) => item.data.id === late)).toBe(false);
 

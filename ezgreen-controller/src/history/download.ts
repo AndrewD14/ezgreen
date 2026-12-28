@@ -10,13 +10,13 @@ const sources = [
   { kind: "temperature", sql: "SELECT id, device, sensor, zone, zone_id, value, device_time, received_at FROM temperature ORDER BY id" },
   { kind: "humidity", sql: "SELECT id, device, sensor, zone, zone_id, value, device_time, received_at FROM humidity ORDER BY id" },
   { kind: "luminosity", sql: "SELECT id, device, sensor, zone, zone_id, value, device_time, received_at FROM luminosity ORDER BY id" },
-  { kind: "moisture", sql: "SELECT id, device, plant, plant_id, value, watering_attempt, device_time, received_at FROM plant_moisture ORDER BY id" },
+  { kind: "moisture", sql: "SELECT id, device, plant, plant_id, value, moisture_percent, watering_attempt, device_time, received_at FROM plant_moisture ORDER BY id" },
   { kind: "equipment", sql: `SELECT id, board_id, zone_number, equipment, state, stage, device_time, received_at
     FROM equipment_state_readings ORDER BY id` },
   { kind: "window", sql: "SELECT id, board_id, position, state, device_time, received_at FROM window_position_readings ORDER BY id" },
   { kind: "connection", sql: "SELECT id, device, event, at FROM connection_events ORDER BY id" },
   { kind: "alert", sql: `SELECT a.id, a.kind, a.category, a.message, a.alarm_id, a.board_id, a.device_id,
-    a.plant_id, a.zone_id, alarms.measurement, a.reading_value, a.range_low, a.range_high,
+    a.plant_id, a.zone_id, alarms.measurement, a.reading_value, a.range_low, a.range_high, a.moisture_verified,
     a.opened_at, a.closed_at, a.closing_reason, a.acknowledged_at, a.acknowledged_by, a.parser_error_source
     FROM alerts a LEFT JOIN alarms ON alarms.id = a.alarm_id ORDER BY a.id` },
 ] as const;
@@ -94,13 +94,13 @@ const recentSources: Readonly<Record<string, string>> = {
   temperature: recentRows("temperature", "id, device, sensor, zone, zone_id, value, device_time, received_at", "device, sensor, zone", "received_at"),
   humidity: recentRows("humidity", "id, device, sensor, zone, zone_id, value, device_time, received_at", "device, sensor, zone", "received_at"),
   luminosity: recentRows("luminosity", "id, device, sensor, zone, zone_id, value, device_time, received_at", "device, sensor, zone", "received_at"),
-  moisture: recentRows("plant_moisture", "id, device, plant, plant_id, value, watering_attempt, device_time, received_at", "device, plant", "received_at"),
+  moisture: recentRows("plant_moisture", "id, device, plant, plant_id, value, moisture_percent, watering_attempt, device_time, received_at", "device, plant", "received_at"),
   equipment: recentRows("equipment_state_readings", "id, board_id, zone_number, equipment, state, stage, device_time, received_at",
     "board_id, zone_number, equipment", "received_at"),
   window: recentRows("window_position_readings", "id, board_id, position, state, device_time, received_at", "board_id, position", "received_at"),
   connection: recentRows("connection_events", "id, device, event, at", "device", "at"),
   alert: `SELECT a.id, a.kind, a.category, a.message, a.alarm_id, a.board_id, a.device_id,
-    a.plant_id, a.zone_id, alarms.measurement, a.reading_value, a.range_low, a.range_high,
+    a.plant_id, a.zone_id, alarms.measurement, a.reading_value, a.range_low, a.range_high, a.moisture_verified,
     a.opened_at, a.closed_at, a.closing_reason, a.acknowledged_at, a.acknowledged_by, a.parser_error_source
     FROM alerts a LEFT JOIN alarms ON alarms.id = a.alarm_id
     WHERE a.opened_at < $2::timestamptz AND (a.closed_at IS NULL OR a.closed_at > $1::timestamptz)
@@ -108,10 +108,10 @@ const recentSources: Readonly<Record<string, string>> = {
 };
 
 const recentPlantMoisture = `SELECT * FROM (
-  SELECT id, device, plant, plant_id, value, watering_attempt, device_time, received_at
+  SELECT id, device, plant, plant_id, value, moisture_percent, watering_attempt, device_time, received_at
   FROM plant_moisture WHERE plant_id = $3::bigint AND received_at >= $1::timestamptz AND received_at < $2::timestamptz
   UNION ALL
-  (SELECT id, device, plant, plant_id, value, watering_attempt, device_time, received_at
+  (SELECT id, device, plant, plant_id, value, moisture_percent, watering_attempt, device_time, received_at
     FROM plant_moisture WHERE plant_id = $3::bigint AND received_at < $1::timestamptz
     ORDER BY received_at DESC, id DESC LIMIT 1)
 ) recent_rows ORDER BY id`;
