@@ -7,6 +7,41 @@ import { Simulator } from "../../src/simulator/simulator.js";
 
 describe("board simulator", () =>
 {
+  it("retains environmental automatic-control settings and rejects unknown zones", async () =>
+  {
+    const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 100000);
+    await simulator.start();
+    const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const lines: string[] = [];
+    const reader = createInterface({ input: socket });
+    reader.on("line", (line) => lines.push(line));
+    try
+    {
+      await once(socket, "connect");
+      socket.write("ec;1;1\naz;1\nec;1;1\neh;1;0\neH;1;1\neL;1;0\n");
+      await vi.waitFor(() => expect(lines).toHaveLength(7));
+      expect(lines).toEqual(["ready", "E001;1", "ok", "ok", "ok", "ok", "ok"]);
+      expect(simulator.boards[0].environmentAutomaticControls()).toEqual([
+        { zone: 1, type: "cooling", enabled: true },
+        { zone: 1, type: "heating", enabled: false },
+        { zone: 1, type: "humidity", enabled: true },
+        { zone: 1, type: "lighting", enabled: false },
+      ]);
+      socket.write("eh;1;1\n");
+      await vi.waitFor(() => expect(lines).toHaveLength(8));
+      expect(simulator.boards[0].environmentAutomaticControls()[1].enabled).toBe(true);
+      socket.write("rd;z;1\n");
+      await vi.waitFor(() => expect(lines).toHaveLength(9));
+      expect(simulator.boards[0].environmentAutomaticControls()).toEqual([]);
+    }
+    finally
+    {
+      reader.close();
+      socket.destroy();
+      await simulator.stop();
+    }
+  });
+
   it("retains environmental schedules per zone and clears them when zones are removed", async () =>
   {
     const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 100000);

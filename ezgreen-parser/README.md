@@ -64,7 +64,7 @@ percent-encoded. Run `npm run simulator -- --help` for port and board options.
 The simulator currently handles selected configuration and test commands;
 plant, environmental equipment, and I2C sensor device-information requests
 are also supported. Environmental temperature, humidity, and lighting
-schedules are retained per zone. Window temperature thresholds and zone configuration are
+schedules and automatic-control settings are retained per zone. Window temperature thresholds and zone configuration are
 retained for the connection; invalid thresholds return `W001`. The simulator
 does not yet use them to drive automatic window motion. DHT22 information
 remains unsupported because its

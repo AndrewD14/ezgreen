@@ -51,6 +51,13 @@ interface SimulatedSchedule
   endMinute: number;
 }
 
+interface SimulatedAutomaticControl
+{
+  zone: number;
+  type: "cooling" | "heating" | "humidity" | "lighting";
+  enabled: boolean;
+}
+
 function numberArg(command: ParsedCommand, index: number): number
 {
   const value = command.args[index];
@@ -93,6 +100,7 @@ export class SimulatedBoard
   private readonly pumps = new Map<number, [number, number, number]>();
   private readonly zones = new Set<number>();
   private readonly schedules = new Map<string, SimulatedSchedule>();
+  private readonly automaticControls = new Map<string, SimulatedAutomaticControl>();
   private readonly climateSensors = new Map<number, SimulatedSensor>();
   private readonly lightSensors = new Map<number, SimulatedSensor>();
   private readonly equipment = new Map<string, number[]>();
@@ -187,6 +195,12 @@ export class SimulatedBoard
     return [...this.schedules.values()].map((schedule) => ({ ...schedule }));
   }
 
+  environmentAutomaticControls(): SimulatedAutomaticControl[]
+  {
+    if(this.config.type !== "environment") throw new SimulatorStateError("Board is not an environmental controller");
+    return [...this.automaticControls.values()].map((control) => ({ ...control }));
+  }
+
   disconnect(): void
   {
     if(!this.socket || this.socket.destroyed) throw new SimulatorStateError("Board is not connected");
@@ -218,6 +232,7 @@ export class SimulatedBoard
     this.pumps.clear();
     this.zones.clear();
     this.schedules.clear();
+    this.automaticControls.clear();
     this.climateSensors.clear();
     this.lightSensors.clear();
     this.equipment.clear();
@@ -402,7 +417,26 @@ export class SimulatedBoard
         {
           for(const [key, schedule] of this.schedules)
             if(schedule.zone === zone) this.schedules.delete(key);
+          for(const [key, control] of this.automaticControls)
+            if(control.zone === zone) this.automaticControls.delete(key);
         }
+        break;
+      }
+      case "environment.autoCooling":
+      case "environment.autoHeating":
+      case "environment.autoHumidity":
+      case "environment.autoLighting":
+      {
+        const zone = numberArg(command, 0);
+        if(!this.zones.has(zone))
+        {
+          this.output(`E001;${zone}`);
+          break;
+        }
+        const type = command.name === "environment.autoCooling" ? "cooling" :
+          command.name === "environment.autoHeating" ? "heating" :
+            command.name === "environment.autoHumidity" ? "humidity" : "lighting";
+        this.automaticControls.set(`${zone}:${type}`, { zone, type, enabled: booleanArg(command, 1) });
         break;
       }
       case "environment.temperatureSchedule":
