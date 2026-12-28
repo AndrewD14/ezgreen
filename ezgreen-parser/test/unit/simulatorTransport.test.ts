@@ -12,6 +12,55 @@ afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe("simulator transport", () =>
 {
+  it("automatically reconnects a failing board without stopping a healthy board", async () =>
+  {
+    const simulator = new Simulator([
+      { name: "unhealthy", type: "plant", port: 0 },
+      { name: "healthy", type: "plant", port: 0 },
+    ], 0, 100000);
+    await simulator.start();
+    simulator.boards[0].setSkipCfgok(true);
+    const registry = simulator.boards.map((board, index): SerialDeviceConfig => ({
+      name: board.config.name, boardId: String(index + 1), boardType: "plant",
+      port: `sim://127.0.0.1:${board.port}`, baudRate: 1000000, enabled: true,
+    }));
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100, initializationTimeoutMs: 200,
+      loadConfigs: async () => registry,
+      loadConfiguration: async (boardId) => ({
+        boardId, boardType: "plant", commands: ["ap;1;1;2;3;1;2;40;70\n"],
+        notices: [], zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: boardId }],
+        plannedDay: "2026-05-10", staleSchedule: false,
+      }),
+    });
+    const statuses = vi.fn();
+    collector.on("initializationStatus", statuses);
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => {
+        expect(collector.snapshot().find((board) => board.device === "healthy")?.initialization).toBe("initialized");
+        expect(statuses).toHaveBeenCalledWith(expect.objectContaining({ device: "unhealthy", state: "failed" }));
+      });
+      simulator.boards[1].send("pm;1;250;0;42");
+      await vi.waitFor(() => expect(collector.snapshot().find((board) => board.device === "healthy")?.readings)
+        .toContainEqual(expect.objectContaining({ kind: "plantMoisture", plantId: "2", message: expect.objectContaining({ value: 2.5 }) })));
+      await expect(collector.test("healthy", "sp;1")).resolves.toMatchObject({
+        status: "reply", message: { kind: "plantMoisture", plant: 1 },
+      });
+      simulator.boards[0].setSkipCfgok(false);
+      await vi.waitFor(() => expect(collector.snapshot().find((board) => board.device === "unhealthy")?.initialization)
+        .toBe("initialized"), { timeout: 5000 });
+      expect(simulator.boards[0].commandHistory().commands.filter((command) => command.line === "dn").length).toBeGreaterThanOrEqual(2);
+      expect(collector.snapshot().find((board) => board.device === "healthy")?.initialization).toBe("initialized");
+    }
+    finally
+    {
+      await collector.stop();
+      await simulator.stop();
+    }
+  });
+
   it("monitors board-wide raw output and suppresses inactivity alerts during a test", async () =>
   {
     const server = createServer();

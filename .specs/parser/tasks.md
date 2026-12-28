@@ -358,8 +358,11 @@ requests. Database integration tests live in `ezgreen-controller`.
   board does not stop the others.
   Progress: a two-board simulator test verifies that another board keeps
   collecting readings during a disconnect, then reconnects the first board with
-  an explicit discovery pass and manual configuration. Automatic registry
-  reconciliation and initialization remain outstanding.
+  an explicit discovery pass and manual configuration. A separate two-board
+  simulator test exercises automatic registry discovery and full initialization:
+  a board missing `cfgok` retries while the healthy board collects readings and
+  answers a sensor test, then initializes after the simulated fault clears.
+  Physical-board and full Controller/API integration remain.
 - [ ] **PT-096** Initialization: `ts` and full configuration are sent on
   first connect and after every reconnect; `dn` is sent last; data
   collection starts only after `cfgok`; a missing `cfgok` leaves the board
