@@ -457,7 +457,11 @@ export async function createServer(
       }
     }
     if(isRecord(request.body) && request.body.type === "status")
+    {
+      void topicHub.publish(["diagnostics"]).catch((error: unknown) =>
+        request.log.error({ err: error }, "Failed to publish diagnostics refresh"));
       return { accepted: true };
+    }
     if(isRecord(request.body) && request.body.type === "change" &&
       (request.body.kind === "connection" || request.body.kind === "unparsed"))
     {

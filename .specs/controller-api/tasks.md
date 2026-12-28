@@ -130,8 +130,10 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   maps committed typed records to their reading refreshes and board or
   configuration alerts, and tells updated parsers not to send duplicate
   notifications. The parser still supports older Controllers. Committed
-  connection and unparsed events refresh the ADMIN-only `diagnostics` topic;
-  other diagnostic mappings and complete outage handling remain. Refresh
+  readings, connection and unparsed events, and initialization and daily
+  statuses refresh the ADMIN-only `diagnostics` topic after commit. Live
+  board and Controller-link status notifications also refresh it; other
+  diagnostic mappings and complete outage handling remain. Refresh
   delivery is best-effort, not exactly once.
 - [ ] **CT-023 Topics and relay.** Map each change to its broad and narrow
   topics (the website's "Page topics" table), authorize subscriptions,
@@ -145,7 +147,8 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   topic when the stored ID is unambiguous; the parser now captures that ID from
   the confirmed initialization snapshot. The `diagnostics` topic requires
   ADMIN and rechecks that role at subscription, delivery, and periodically;
-  committed connection and unparsed events signal it. Remaining parser-event mapping, other mutations, website forwarding,
+  parser readings, connection and unparsed events, and statuses signal it.
+  Remaining parser-event mapping, other mutations, website forwarding,
   remaining topics, and reconnect refresh remain. Subscription role checks
   use a separate pool with a server-side statement timeout and concurrent
   revalidation, without applying that timeout to history downloads.
@@ -235,7 +238,7 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   Progress: ADMIN can page through persisted connection events,
   unparsed messages, or board-error reports, filtered by recorded board name.
   ADMIN can also fetch the parser's opt-in request-time diagnostics snapshot,
-  including initialization state. Committed connection and unparsed events
+  including initialization state. Parser events and live link/board statuses
   now push diagnostics invalidations. Other live updates and historical
   board-ID matching remain.
 - [ ] **CT-036 Devices and Config.** Boards and devices grouped by type

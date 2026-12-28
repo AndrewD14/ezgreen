@@ -1288,14 +1288,19 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(messages).toEqual([]);
       online = true;
       recovery.retry();
-      await vi.waitFor(() => expect(messages).toHaveLength(4));
+      await vi.waitFor(() => expect(messages).toHaveLength(6));
       expect(messages).toEqual(expect.arrayContaining([
         { type: "refresh", topic: "plant" }, { type: "refresh", topic: "alert" }, { type: "refresh", topic: "diagnostics" },
       ]));
-      expect(messages.filter((item) => "topic" in item && item.topic === "diagnostics")).toHaveLength(2);
+      expect(messages.filter((item) => "topic" in item && item.topic === "diagnostics")).toHaveLength(4);
       expect((await pool.query("SELECT count(*)::int AS count FROM plant_moisture WHERE device = $1", [event.record.device]))
         .rows[0].count).toBe(1);
       await vi.waitFor(async () => expect(await files.entries()).toHaveLength(0));
+      expect(await recovery.submit({ ...event, id: randomUUID() })).toEqual({ changed: false, persistence: "committed" });
+      await vi.waitFor(() => expect(messages).toHaveLength(7));
+      expect(messages[6]).toEqual({ type: "refresh", topic: "diagnostics" });
+      expect((await pool.query("SELECT count(*)::int AS count FROM plant_moisture WHERE device = $1", [event.record.device]))
+        .rows[0].count).toBe(1);
     }
     finally
     {
@@ -1531,7 +1536,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
   {
     const pool = createPool({ ...settings, database });
     const secret = "x".repeat(32);
-    const app = await createServer(pool, secret);
+    const parserSecret = "p".repeat(32);
+    const app = await createServer(pool, secret, pool, null, parserSecret);
     try
     {
       const users = await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
@@ -1564,6 +1570,19 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const first = once(adminSocket, "message");
       await app.topicHub.publish(["diagnostics"]);
       expect(JSON.parse((await first)[0].toString())).toEqual({ type: "refresh", topic: "diagnostics" });
+      for(const status of [
+        { component: "board", board: "board", state: "connecting", path: "port", wasConnected: false },
+        { component: "controller", state: "connected" },
+      ])
+      {
+        const received = once(adminSocket, "message");
+        const response = await app.inject({
+          method: "POST", url: "/internal/parser/events", headers: { "x-ezgreen-parser-secret": parserSecret },
+          payload: { ...status, eventId: randomUUID(), type: "status", at: "2026-01-02T03:04:05.000Z" },
+        });
+        expect(response.statusCode).toBe(200);
+        expect(JSON.parse((await received)[0].toString())).toEqual({ type: "refresh", topic: "diagnostics" });
+      }
       await pool.query("UPDATE user_roles SET deleted_at = now() WHERE user_id = $1 AND role_id = $2", [admin, adminRole]);
       const revoked = once(adminSocket, "message");
       await app.topicHub.publish(["diagnostics"]);

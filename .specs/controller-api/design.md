@@ -245,9 +245,11 @@ envelopes. Committed board errors can create grouped alerts. Plant-moisture,
 water-level, and environmental sensor/zone measurements, equipment states, and
 window states signal their broad page topics after the record is stored;
 zone temperature and humidity also signal the dashboard. Board and Controller
-status notifications are accepted without persistence. Committed connection and
-unparsed records signal the ADMIN-only `diagnostics` topic; other diagnostic
-changes lack a client topic refresh mapping.
+status notifications are accepted without persistence and signal the ADMIN-only
+`diagnostics` topic. Committed readings, connection and unparsed records, and
+initialization and daily-schedule statuses also signal that topic; unchanged
+readings still refresh the latest-message view. Other diagnostic changes lack
+a client topic refresh mapping.
 Parser, parser API, and website secrets must be independently generated.
 Each parser event carries a stable ID reused when the parser retries an
 uncertain submission. Controller-owned recovery files preserve that ID during

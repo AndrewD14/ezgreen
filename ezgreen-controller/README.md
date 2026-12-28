@@ -74,8 +74,11 @@ The trusted website server can open `/internal/subscriptions` as a WebSocket
 with its normal identity headers, then send `subscribe` or `unsubscribe`
 messages with a `topics` array. The implemented topics are `dashboard`,
 `plant`, `environment`, `alert`, `plant/{id}`, and ADMIN-only `diagnostics`.
-Committed connection and unparsed events signal `diagnostics`; other
-diagnostic changes are not yet mapped. Losing ADMIN removes that subscription
+Accepted readings, connection events, unparsed lines, and initialization and
+daily-schedule statuses signal `diagnostics` after commit, including unchanged
+readings. Live board and Controller-link statuses also signal it; those
+notifications are best-effort. Other diagnostic changes are not yet mapped.
+Losing ADMIN removes that subscription
 without dropping other authorized topics. Roles are rechecked at
 subscription, before delivery, and periodically. Reconnects require a fresh
 data fetch. Subscription checks use a separate database pool with a two-second

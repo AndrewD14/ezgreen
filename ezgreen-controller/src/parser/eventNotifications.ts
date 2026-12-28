@@ -19,9 +19,18 @@ export async function publishParserEvent(
   if(event.type === "status")
   {
     if(changed) await topics.publish(["alert"]);
+    await topics.publish(["diagnostics"]);
     return;
   }
-  if(event.type !== "reading" || !changed) return;
+  await publishReadingEvent(pool, topics, event, changed);
+  await topics.publish(["diagnostics"]);
+}
+
+async function publishReadingEvent(
+  pool: pg.Pool, topics: TopicHub, event: Extract<RecoveryEvent, { type: "reading" }>, changed: boolean,
+): Promise<void>
+{
+  if(!changed) return;
   const record = event.record;
   const message = record.message;
   if(message.kind === "error")
