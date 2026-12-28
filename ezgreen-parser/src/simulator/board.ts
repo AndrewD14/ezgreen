@@ -41,6 +41,16 @@ interface SimulatedSensor
   address: [string, string] | null;
 }
 
+interface SimulatedSchedule
+{
+  zone: number;
+  type: "temperature" | "humidity" | "light";
+  startHour: number;
+  startMinute: number;
+  endHour: number;
+  endMinute: number;
+}
+
 function numberArg(command: ParsedCommand, index: number): number
 {
   const value = command.args[index];
@@ -82,6 +92,7 @@ export class SimulatedBoard
   private readonly waterSensors = new Set<number>();
   private readonly pumps = new Map<number, [number, number, number]>();
   private readonly zones = new Set<number>();
+  private readonly schedules = new Map<string, SimulatedSchedule>();
   private readonly climateSensors = new Map<number, SimulatedSensor>();
   private readonly lightSensors = new Map<number, SimulatedSensor>();
   private readonly equipment = new Map<string, number[]>();
@@ -170,6 +181,12 @@ export class SimulatedBoard
     };
   }
 
+  environmentSchedules(): SimulatedSchedule[]
+  {
+    if(this.config.type !== "environment") throw new SimulatorStateError("Board is not an environmental controller");
+    return [...this.schedules.values()].map((schedule) => ({ ...schedule }));
+  }
+
   disconnect(): void
   {
     if(!this.socket || this.socket.destroyed) throw new SimulatorStateError("Board is not connected");
@@ -200,6 +217,7 @@ export class SimulatedBoard
     this.waterSensors.clear();
     this.pumps.clear();
     this.zones.clear();
+    this.schedules.clear();
     this.climateSensors.clear();
     this.lightSensors.clear();
     this.equipment.clear();
@@ -376,7 +394,35 @@ export class SimulatedBoard
       case "plant.readPlant": this.plantReading(numberArg(command, 0), time); break;
       case "plant.readWaterLevel": this.waterReading(numberArg(command, 0), time); break;
       case "environment.addZone": this.zones.add(numberArg(command, 0)); break;
-      case "environment.removeZone": this.zones.delete(numberArg(command, 0)); break;
+      case "environment.removeZone":
+      {
+        const zone = numberArg(command, 0);
+        if(!this.zones.delete(zone)) this.output(`E001;${zone}`);
+        else
+        {
+          for(const [key, schedule] of this.schedules)
+            if(schedule.zone === zone) this.schedules.delete(key);
+        }
+        break;
+      }
+      case "environment.temperatureSchedule":
+      case "environment.humiditySchedule":
+      case "environment.lightSchedule":
+      {
+        const zone = numberArg(command, 0);
+        if(!this.zones.has(zone))
+        {
+          this.output(`E001;${zone}`);
+          break;
+        }
+        const type = command.name === "environment.temperatureSchedule" ? "temperature" :
+          command.name === "environment.humiditySchedule" ? "humidity" : "light";
+        this.schedules.set(`${zone}:${type}`, {
+          zone, type, startHour: numberArg(command, 1), startMinute: numberArg(command, 2),
+          endHour: numberArg(command, 3), endMinute: numberArg(command, 4),
+        });
+        break;
+      }
       case "environment.addFan":
       case "environment.addHumidifier":
       case "environment.addLight":

@@ -120,6 +120,8 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   are stored and invalid thresholds return W001; automatic motion is not modeled.
   Plant relay expander counts, read interval, watering flags, and valve/pump
   assignments from the current initialization plan are retained by the simulator.
+  Environmental temperature, humidity, and lighting schedules are retained
+  per zone and removed with their zone or when the board reconnects.
   On each simulated connection, an unconfigured board sends `ready`; successful
   commands receive `ok` before any data response, while failed commands return
   errors. The simulator answers plant/environment `dn` with `cfgok`.

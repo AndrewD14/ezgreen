@@ -7,6 +7,52 @@ import { Simulator } from "../../src/simulator/simulator.js";
 
 describe("board simulator", () =>
 {
+  it("retains environmental schedules per zone and clears them when zones are removed", async () =>
+  {
+    const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 100000);
+    await simulator.start();
+    const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const lines: string[] = [];
+    const reader = createInterface({ input: socket });
+    let reconnected: Socket | undefined;
+    reader.on("line", (line) => lines.push(line));
+    try
+    {
+      await once(socket, "connect");
+      socket.write("Tt;1;6;15;20;30\naz;1\naz;2\nTt;1;6;15;20;30\nHt;1;7;0;19;0\nsL;2;8;5;21;45\n");
+      await vi.waitFor(() => expect(lines).toHaveLength(7));
+      expect(lines).toEqual(["ready", "E001;1", "ok", "ok", "ok", "ok", "ok"]);
+      expect(simulator.boards[0].environmentSchedules()).toEqual([
+        { zone: 1, type: "temperature", startHour: 6, startMinute: 15, endHour: 20, endMinute: 30 },
+        { zone: 1, type: "humidity", startHour: 7, startMinute: 0, endHour: 19, endMinute: 0 },
+        { zone: 2, type: "light", startHour: 8, startMinute: 5, endHour: 21, endMinute: 45 },
+      ]);
+      socket.write("Tt;1;9;10;18;20\n");
+      await vi.waitFor(() => expect(lines).toHaveLength(8));
+      expect(simulator.boards[0].environmentSchedules()[0]).toEqual({
+        zone: 1, type: "temperature", startHour: 9, startMinute: 10, endHour: 18, endMinute: 20,
+      });
+      socket.write("rd;z;1\n");
+      await vi.waitFor(() => expect(lines).toHaveLength(9));
+      expect(simulator.boards[0].environmentSchedules()).toEqual([
+        { zone: 2, type: "light", startHour: 8, startMinute: 5, endHour: 21, endMinute: 45 },
+      ]);
+      const closed = once(socket, "close");
+      socket.destroy();
+      await closed;
+      reconnected = createConnection(simulator.boards[0].port, "127.0.0.1");
+      await once(reconnected, "connect");
+      await vi.waitFor(() => expect(simulator.boards[0].environmentSchedules()).toEqual([]));
+    }
+    finally
+    {
+      reader.close();
+      socket.destroy();
+      reconnected?.destroy();
+      await simulator.stop();
+    }
+  });
+
   it("requests configuration and acknowledges successful commands before their responses", async () =>
   {
     const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100000);
