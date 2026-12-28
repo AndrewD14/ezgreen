@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Collector } from "./collector.js";
 import { createPool, pgSettingsFromEnv } from "./db/pg.js";
+import { loadBoardRegistry } from "./db/boardRegistry.js";
 import { NotificationClient } from "./notifications/client.js";
 import { EventProcessor } from "./notifications/eventProcessor.js";
 import { ConsoleSink } from "./sinks/consoleSink.js";
@@ -53,13 +54,25 @@ async function main(): Promise<void>
 
   const diagnosticsSettings = diagnosticsSettingsFromEnv(process.env);
   const discoveryIntervalMs = Number(process.env.DISCOVERY_INTERVAL_MS) || undefined;
-  const collector = new Collector({ discoveryIntervalMs, simulatorEnabled: simulatorEnabledFromEnv() });
+  const settings = pgSettingsFromEnv();
+  const pool = settings ? createPool(settings) : null;
+  const collector = new Collector({
+    discoveryIntervalMs,
+    simulatorEnabled: simulatorEnabledFromEnv(),
+    loadConfigs: pool ? async () => (await loadBoardRegistry(pool)).map((board) => ({
+      name: board.name,
+      boardId: board.id,
+      boardType: board.type,
+      port: board.portPath,
+      baudRate: board.baudRate,
+      enabled: board.enabled,
+      maintenanceDisabled: board.maintenanceDisabled,
+    })) : undefined,
+  });
 
   const notifications = new NotificationClient(
     process.env.CONTROLLER_NOTIFICATION_URL ?? DEFAULT_NOTIFICATION_URL, process.env.PARSER_NOTIFICATION_SECRET,
   );
-  const settings = pgSettingsFromEnv();
-  const pool = settings ? createPool(settings) : null;
   const database = pool ? new PgSink(pool) : null;
   const processor = new EventProcessor(database, notifications, process.env.LOG_READINGS === "1" ? new ConsoleSink() : undefined);
   const recoveryPath = process.env.PARSER_RECOVERY_DIR;

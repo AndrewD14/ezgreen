@@ -38,15 +38,16 @@ then the [website tasks](../website/tasks.md) and
   `environmentHardware.ts`, and `windowConfiguration.ts` planners. Do not
   revive its stale table queries; initialization should build on the current
   planners and combine configuration into one consistent snapshot.
-  `collector.ts` and `main.ts` do not invoke it: boards are still hard-coded,
-  opening a port immediately reports connected, and there is no clock sync,
-  configuration sequence, retry, or initialization gate. Implement registry,
-  supervision, ordered writes, and initialization in PT-050–PT-055. The
+  At review time, `collector.ts` and `main.ts` did not invoke the registry:
+  boards were hard-coded, opening a port immediately reported connected, and
+  there was no clock sync, configuration sequence, retry, or initialization
+  gate. Registry reconciliation is now PT-050; supervision and initialization
+  remain in PT-051–PT-055. The
   `dn` reply currently parsed as `ready` is not the documented `cfgok`
   acknowledgment; update protocol parsing in PT-030 and handshake handling in
   PT-053. `serialUsb.ts` has no initialization state or board type in its
   config; the missing exported `BoardType` used by the draft has been added.
-  PT-050 replaces the static and serial-number-based `devices.config.ts`.
+  PT-050 removed the static `devices.config.ts` list.
 - [x] **PT-002 Add Vitest.** Add Vitest with `test` and `test:watch`
   scripts and a `test/` folder layout for unit and integration tests.
   Done when: `npm test` runs an example test.
@@ -186,17 +187,25 @@ then the [website tasks](../website/tasks.md) and
 
 ## 5. Connections and initialization
 
-- [ ] **PT-050 Registry sync.** Load boards from PostgreSQL and pick up
+- [x] **PT-050 Registry sync.** Load boards from PostgreSQL and pick up
   added, changed, disabled, and soft-deleted boards without a restart.
-  Remove the hard-coded `devices.config.ts` list (PAR-021).
-  Progress: a tested registry loader returns active and disabled boards with
-  stable database IDs, and excludes soft-deleted boards. Collector
-  reconciliation and removal of the hard-coded list remain outstanding.
-- [ ] **PT-051 Connection supervisor.** One supervisor per board: find its
+  Remove the hard-coded board list (PAR-021).
+  Done: the collector loads the registry at startup and on each discovery
+  cycle, reconciles added/changed/disabled/soft-deleted boards, and keeps
+  using the last successful registry when PostgreSQL is temporarily
+  unavailable. Configuration updates close affected connections before
+  reconnecting; tests cover live changes and registry read failures.
+- [x] **PT-051 Connection supervisor.** One supervisor per board: find its
   udev symlink, open it at the stored baud rate, track the connection
   states in PAR-012, record connect and disconnect events, and reconnect
   automatically unless disabled. One board's failure, or a database outage,
   does not stop the others (PAR-010–013).
+  Done: each configured board is reconciled and opened independently;
+  discovery and open failures are reported without blocking other boards,
+  and the periodic scan reconnects disconnected boards. Snapshots include
+  every registered board, including ones never connected, plus maintenance
+  state. Simulator tests cover a single-board open failure and other-board
+  availability, discovery failures, and disconnect/reconnect behavior.
 - [x] **PT-052 Command sequencer.** Per-board queue that writes one command
   at a time in order; different boards run independently; no automatic
   retry unless a command is marked safe to repeat (PAR-009, PAR-020).

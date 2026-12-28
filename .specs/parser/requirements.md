@@ -84,11 +84,9 @@ Recorded from `ezgreen-parser` for later tasks; not requirements by themselves.
 - The parser runs a WebSocket server (`wsSink.ts`) that listens on all network interfaces. Under PAR-007 it should be replaced by a localhost command API, with notifications sent to the Controller/API.
 - After a failed database write, the parser still sends a change notification. PAR-017 requires an alert notification instead.
 - Only moisture, temperature, humidity, luminosity, and error messages are stored, because that was the test scope. Fan, heating, humidifier, window, water-level, and device information messages must also be stored (PAR-016).
-- Board definitions are hard-coded in `devices.config.ts`; there is no board type, maintenance state, or database registry (PAR-021).
 - Board clocks are never set, neither on connect nor daily (PAR-022), and no configuration or schedules (`Tt`, `Ht`, `sL`) are sent to boards (PAR-030, PAR-031).
 - Commands are written without a per-board queue (PAR-009), and test-request replies are not returned to the request that triggered them (PAR-019).
 - The parser does not yet send `dn` after configuration, wait for the board's `cfgok` before starting normal data collection, or report successful initialization to the Controller/API (PAR-030).
-- Production board symlinks (`/dev/ttyP1MCU`, ...) are hard-coded in `devices.config.ts` rather than read from the database, and the test entries are matched by Windows COM port and USB serial number (PAR-010, PAR-021).
 - The developer view keeps only the latest message per source, so an error is replaced by the next normal message (PAR-025).
 - The parser does not report its database link status (PAR-027).
 

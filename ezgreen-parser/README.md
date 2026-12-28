@@ -13,7 +13,8 @@ src/
     commands.ts           typed board-command formatter
     serialProtocol.ts     board-reply parser
     serialUsb.ts          SerialDevice: one open port + ReadlineParser
-    devices.config.ts     which boards to open and at what baud
+  db/
+    boardRegistry.ts      loads configured boards from PostgreSQL
   sinks/
     sink.ts               ReadingSink interface (what the collector writes to)
     pgSink.ts             writes readings/events to Postgres

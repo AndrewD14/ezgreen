@@ -3,7 +3,7 @@ import { createServer, type Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SerialPort } from "serialport";
 import { Collector } from "../../src/collector.js";
-import { SerialDevice } from "../../src/serial/serialUsb.js";
+import { SerialDevice, type SerialDeviceConfig } from "../../src/serial/serialUsb.js";
 import { simulatorEnabledFromEnv } from "../../src/serial/simulatorTransport.js";
 
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
@@ -147,6 +147,136 @@ describe("simulator transport", () =>
       await collector.stop();
       peer?.destroy();
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("keeps connecting other boards when one board fails to open", async () =>
+  {
+    const unavailableServer = createServer();
+    unavailableServer.listen(0, "127.0.0.1");
+    await once(unavailableServer, "listening");
+    const unavailableAddress = unavailableServer.address();
+    if(!unavailableAddress || typeof unavailableAddress === "string") throw new Error("Expected TCP address");
+    await new Promise<void>((resolve, reject) =>
+      unavailableServer.close((error) => error ? reject(error) : resolve()));
+
+    const availableServer = createServer();
+    availableServer.listen(0, "127.0.0.1");
+    await once(availableServer, "listening");
+    const availableAddress = availableServer.address();
+    if(!availableAddress || typeof availableAddress === "string") throw new Error("Expected TCP address");
+
+    const collector = new Collector({
+      simulatorEnabled: true,
+      configs: [
+        { name: "unavailable", port: `sim://127.0.0.1:${unavailableAddress.port}`, baudRate: 1000000 },
+        { name: "available", port: `sim://127.0.0.1:${availableAddress.port}`, baudRate: 1000000 },
+      ],
+    });
+    const deviceError = vi.fn();
+    const status = vi.fn();
+    collector.on("deviceError", deviceError);
+    collector.on("status", status);
+    const availableConnection = once(availableServer, "connection");
+    let peer: Socket | undefined;
+    try
+    {
+      await collector.start();
+      [peer] = await availableConnection;
+      expect(deviceError).toHaveBeenCalledWith(expect.objectContaining({ device: "unavailable" }));
+      await vi.waitFor(() => expect(collector.snapshot()[1].status).toBe("connected"));
+      expect(status).toHaveBeenCalledWith(expect.objectContaining({ device: "unavailable", status: "error" }));
+    }
+    finally
+    {
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) =>
+        availableServer.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("reconciles added, changed, disabled, and removed registry boards while retaining state on database errors", async () =>
+  {
+    const servers = [createServer(), createServer()];
+    for(const server of servers)
+    {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+    }
+    const ports = servers.map((server) => {
+      const address = server.address();
+      if(!address || typeof address === "string") throw new Error("Expected TCP address");
+      return address.port;
+    });
+    let registry: SerialDeviceConfig[] = [];
+    let registryUnavailable = false;
+    const registryError = vi.fn();
+    const collector = new Collector({
+      simulatorEnabled: true,
+      discoveryIntervalMs: 60000,
+      loadConfigs: async () => {
+        if(registryUnavailable) throw new Error("database unavailable");
+        return registry;
+      },
+    });
+    collector.on("deviceError", registryError);
+    let firstPeer: Socket | undefined;
+    let secondPeer: Socket | undefined;
+    try
+    {
+      await collector.start();
+      const originalConfig: SerialDeviceConfig = {
+        name: "board", boardId: "board-id", boardType: "plant",
+        port: `sim://127.0.0.1:${ports[0]}`, baudRate: 1000000, enabled: true,
+      };
+      registry = [originalConfig];
+      const firstConnection = once(servers[0], "connection");
+      await collector.sync();
+      [firstPeer] = await firstConnection;
+      await vi.waitFor(() => expect(collector.snapshot()[0].status).toBe("connected"));
+
+      registryUnavailable = true;
+      await collector.sync();
+      expect(registryError).toHaveBeenCalledWith(expect.objectContaining({
+        device: "board-registry", error: expect.objectContaining({ message: "database unavailable" }),
+      }));
+      expect(collector.snapshot()[0].status).toBe("connected");
+
+      registryUnavailable = false;
+      const changedConfig: SerialDeviceConfig = {
+        ...originalConfig, port: `sim://127.0.0.1:${ports[1]}`, baudRate: 115200,
+      };
+      registry = [changedConfig];
+      const firstClosed = once(firstPeer, "close");
+      const secondConnection = once(servers[1], "connection");
+      await collector.sync();
+      await firstClosed;
+      [secondPeer] = await secondConnection;
+      await vi.waitFor(() => expect(collector.snapshot()[0]).toMatchObject({
+        path: `sim://127.0.0.1:${ports[1]}`, status: "connected",
+      }));
+
+      registry = [{ ...changedConfig, enabled: false }];
+      const secondClosed = once(secondPeer, "close");
+      await collector.sync();
+      await secondClosed;
+      expect(collector.snapshot()[0].status).toBe("disconnected");
+      await expect(collector.send("board", "sp;1")).rejects.toThrow("disabled in board registry");
+      await expect(collector.test("board", "sp;1")).rejects.toMatchObject({ code: "unavailable" });
+      await expect(collector.command("board", "sp;1")).rejects.toMatchObject({ code: "unavailable" });
+
+      registry = [];
+      await collector.sync();
+      expect(collector.snapshot()).toEqual([]);
+    }
+    finally
+    {
+      await collector.stop();
+      firstPeer?.destroy();
+      secondPeer?.destroy();
+      await Promise.all(servers.map((server) =>
+        new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))));
     }
   });
 

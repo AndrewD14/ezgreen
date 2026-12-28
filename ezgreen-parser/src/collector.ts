@@ -1,6 +1,5 @@
 import { EventEmitter } from "node:events";
 import { realpathSync } from "node:fs";
-import { deviceConfigs } from "./serial/devices.config.js";
 import { messageKey, parseMessage, type ErrorMessage, type ParsedMessage } from "./serial/serialProtocol.js";
 import { CommandSequencer } from "./serial/commandSequencer.js";
 import { parseCommand, type ParsedCommand } from "./serial/commands.js";
@@ -57,6 +56,7 @@ export interface CollectorEvents
 export interface CollectorOptions
 {
   configs?: SerialDeviceConfig[];
+  loadConfigs?: () => Promise<SerialDeviceConfig[]>;
   simulatorEnabled?: boolean;
   /** How often to re-scan ports and (re)open configured devices. */
   discoveryIntervalMs?: number;
@@ -78,7 +78,8 @@ export interface DeviceSnapshot
 /** Owns serial ports and emits every parsed reading. */
 export class Collector extends EventEmitter<CollectorEvents>
 {
-  private readonly configs: SerialDeviceConfig[];
+  private configs: SerialDeviceConfig[];
+  private readonly loadConfigs?: () => Promise<SerialDeviceConfig[]>;
   private readonly discoveryIntervalMs: number;
   private readonly simulatorEnabled: boolean;
   private readonly devices = new Map<string, SerialDevice>();
@@ -104,9 +105,12 @@ export class Collector extends EventEmitter<CollectorEvents>
   {
     super();
 
-    this.configs = options.configs ?? deviceConfigs;
+    this.configs = options.configs ?? [];
+    this.loadConfigs = options.loadConfigs;
     this.discoveryIntervalMs = options.discoveryIntervalMs ?? 5000;
     this.simulatorEnabled = options.simulatorEnabled ?? false;
+    for(const config of this.configs)
+      if(config.maintenanceDisabled) this.maintenanceDisabled.add(config.name);
     this.setMaxListeners(0);
   }
 
@@ -163,6 +167,8 @@ export class Collector extends EventEmitter<CollectorEvents>
 
   send(name: string, command: string): Promise<void>
   {
+    if(this.configs.find((config) => config.name === name)?.enabled === false)
+      return Promise.reject(new Error(`Device disabled in board registry: ${name}`));
     if(this.maintenanceDisabled.has(name)) return Promise.reject(new Error(`Device disabled for maintenance: ${name}`));
     const device = this.devices.get(name);
 
@@ -176,7 +182,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(this.maintenanceDisabled.has(name)) throw new ParserApiRequestError("unavailable", "Device disabled for maintenance");
     const config = this.configs.find((item) => item.name === name);
     const device = this.devices.get(name);
-    if(!config || !device || !device.isOpen || !this.running)
+    if(!config || config.enabled === false || !device || !device.isOpen || !this.running)
       throw new ParserApiRequestError("unavailable", "Unknown or disconnected device");
     if(this.tests.has(name)) throw new ParserApiRequestError("busy", "A test request is already in progress for this device");
     if(!config.boardType) throw new ParserApiRequestError("invalid-command", "Device board type is not configured");
@@ -223,7 +229,7 @@ export class Collector extends EventEmitter<CollectorEvents>
   {
     const config = this.configs.find((item) => item.name === name);
     const device = this.devices.get(name);
-    if(!config || !device || !device.isOpen || !this.running || this.maintenanceDisabled.has(name))
+    if(!config || config.enabled === false || !device || !device.isOpen || !this.running || this.maintenanceDisabled.has(name))
       throw new ParserApiRequestError("unavailable", "Unknown, disconnected, or maintenance-disabled device");
     if(this.tests.has(name)) throw new ParserApiRequestError("busy", "A test request is in progress for this device");
     if(!config.boardType) throw new ParserApiRequestError("invalid-command", "Device board type is not configured");
@@ -326,6 +332,9 @@ export class Collector extends EventEmitter<CollectorEvents>
   {
     if(!this.running) return;
 
+    await this.refreshConfigs();
+    if(!this.running) return;
+
     let ports: PortInfo[] | null = [];
 
     if(this.configs.some((config) => !config.port.startsWith("sim://")))
@@ -347,19 +356,19 @@ export class Collector extends EventEmitter<CollectorEvents>
     for(const config of this.configs)
     {
       if(!this.running) return;
-      if(this.maintenanceDisabled.has(config.name)) continue;
-
       const existing = this.devices.get(config.name);
+      if(config.enabled === false || this.maintenanceDisabled.has(config.name))
+      {
+        if(existing) await this.closeDevice(config.name);
+        continue;
+      }
+
       if(!config.port.startsWith("sim://") && !ports) continue;
       const resolvedPath = resolvePath(config, ports);
 
       if(!resolvedPath)
       {
-        if(existing)
-        {
-          await existing.close().catch(() => undefined);
-          this.devices.delete(config.name);
-        }
+        if(existing) await this.closeDevice(config.name);
 
         continue;
       }
@@ -367,8 +376,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       if(existing && existing.path !== resolvedPath)
       {
         // Same board re-enumerated on a different path; drop and reopen below.
-        await existing.close().catch(() => undefined);
-        this.devices.delete(config.name);
+        if(!await this.closeDevice(config.name)) continue;
       }
 
       if(this.maintenanceDisabled.has(config.name)) continue;
@@ -383,6 +391,84 @@ export class Collector extends EventEmitter<CollectorEvents>
         await this.tryOpen(current);
       }
     }
+  }
+
+  private async refreshConfigs(): Promise<void>
+  {
+    if(!this.loadConfigs) return;
+
+    try
+    {
+      const next = await this.loadConfigs();
+      validateConfigs(next);
+      const currentByName = new Map(this.configs.map((config) => [config.name, config]));
+      const nextByName = new Map(next.map((config) => [config.name, config]));
+
+      for(const current of this.configs)
+      {
+        const replacement = nextByName.get(current.name);
+        if(replacement && !configurationChanged(current, replacement)) continue;
+
+        const device = this.devices.get(current.name);
+        if(device && !await this.closeDevice(current.name)) return;
+
+        if(!replacement || current.boardId !== replacement.boardId)
+          this.clearBoardState(current.name);
+      }
+
+      for(const config of next)
+      {
+        const previous = currentByName.get(config.name);
+        if(!previous || previous.boardId !== config.boardId ||
+          previous.maintenanceDisabled !== config.maintenanceDisabled)
+        {
+          if(config.maintenanceDisabled) this.maintenanceDisabled.add(config.name);
+          else this.maintenanceDisabled.delete(config.name);
+        }
+      }
+
+      this.configs = next;
+    }
+    catch(error)
+    {
+      this.emit("deviceError", {
+        device: "board-registry",
+        path: "",
+        error: error instanceof Error ? error : new Error(String(error)),
+      });
+    }
+  }
+
+  private async closeDevice(name: string): Promise<boolean>
+  {
+    const device = this.devices.get(name);
+    if(!device) return true;
+
+    try
+    {
+      await device.close();
+    }
+    catch(error)
+    {
+      this.emit("deviceError", {
+        device: name,
+        path: device.path,
+        error: error instanceof Error ? error : new Error(String(error)),
+      });
+      return false;
+    }
+
+    if(this.devices.get(name) === device) this.devices.delete(name);
+    return true;
+  }
+
+  private clearBoardState(name: string): void
+  {
+    this.latestByDevice.delete(name);
+    this.errorsByDevice.delete(name);
+    this.everConnected.delete(name);
+    this.connectedNow.delete(name);
+    this.maintenanceDisabled.delete(name);
   }
 
   private async openDevice(config: SerialDeviceConfig): Promise<void>
@@ -417,7 +503,7 @@ export class Collector extends EventEmitter<CollectorEvents>
 
   private handleLine(name: string, device: SerialDevice, line: string, boardType?: BoardType): void
   {
-    if(this.maintenanceDisabled.has(name)) return;
+    if(this.maintenanceDisabled.has(name) || this.configs.find((config) => config.name === name)?.enabled === false) return;
     const receivedAt = new Date();
     const message = parseMessage(line, boardType);
 
@@ -597,6 +683,36 @@ function resolvePath(config: SerialDeviceConfig, ports: PortInfo[] | null): stri
   const target = resolveSymlink(config.port);
 
   return ports.some((p) => p.path === config.port || p.path === target) ? config.port : null;
+}
+
+function validateConfigs(configs: SerialDeviceConfig[]): void
+{
+  if(!Array.isArray(configs)) throw new Error("Board registry did not return a list");
+
+  const names = new Set<string>();
+  for(const config of configs)
+  {
+    if(!config || typeof config.name !== "string" || config.name.length === 0)
+      throw new Error("Board registry contains a board without a name");
+    if(names.has(config.name)) throw new Error(`Board registry contains duplicate board name: ${config.name}`);
+    names.add(config.name);
+    if(typeof config.port !== "string" || config.port.length === 0)
+      throw new Error(`Board registry contains an invalid port for ${config.name}`);
+    if(!Number.isInteger(config.baudRate) || config.baudRate <= 0)
+      throw new Error(`Board registry contains an invalid baud rate for ${config.name}`);
+  }
+}
+
+function configurationChanged(current: SerialDeviceConfig, next: SerialDeviceConfig): boolean
+{
+  return current.boardId !== next.boardId ||
+    current.boardType !== next.boardType ||
+    current.port !== next.port ||
+    current.baudRate !== next.baudRate ||
+    current.serialNumber !== next.serialNumber ||
+    current.enabled !== next.enabled ||
+    current.maintenanceDisabled !== next.maintenanceDisabled ||
+    current.delimiter !== next.delimiter;
 }
 
 function resolveSymlink(path: string): string | null

@@ -19,6 +19,9 @@ export interface SerialDeviceConfig
 {
   name: string;
   boardType?: BoardType;
+  boardId?: string;
+  enabled?: boolean;
+  maintenanceDisabled?: boolean;
   /** Expected OS path; used as fallback when serialNumber is absent or not found. */
   port: string;
   baudRate: number;
