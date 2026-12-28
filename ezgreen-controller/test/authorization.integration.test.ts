@@ -365,10 +365,38 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await notifications(id("developer"), "GET")).json()).toEqual({ enabled: false });
       expect((await notifications(id("regular"), "PUT", { enabled: "false" })).statusCode).toBe(400);
       expect((await notifications(id("regular"), "GET")).json()).toEqual({ enabled: true });
+      const categories = (userId: string, method: "GET" | "PUT", category = "", payload?: object) => app.inject({
+        method, url: `/internal/me/notification-preferences${category ? `/${category}` : ""}`,
+        headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": userId }, payload,
+      });
+      const unset = ["plants", "temperature", "windows", "custom_alarms", "reading_errors"]
+        .map((category) => ({ category, enabled: null, whileClosed: null }));
+      expect((await categories(id("regular"), "GET")).json()).toEqual({ categories: unset });
+      expect((await categories(id("regular"), "PUT", "plants", { enabled: true, whileClosed: false })).json())
+        .toEqual({ category: "plants", enabled: true, whileClosed: false });
+      expect((await categories(id("regular"), "PUT", "reading_errors", { enabled: false, whileClosed: true })).statusCode).toBe(200);
+      expect((await categories(id("regular"), "GET")).json()).toEqual({ categories: [
+        { category: "plants", enabled: true, whileClosed: false }, ...unset.slice(1, 4),
+        { category: "reading_errors", enabled: false, whileClosed: true },
+      ] });
+      expect((await categories(id("developer"), "GET")).json()).toEqual({ categories: unset });
+      expect((await categories(id("regular"), "PUT", "plants", { enabled: false, whileClosed: true })).json())
+        .toEqual({ category: "plants", enabled: false, whileClosed: true });
+      for(const [category, body] of [
+        ["other", { enabled: true, whileClosed: true }],
+        ["plants", { enabled: true }],
+        ["plants", { enabled: true, whileClosed: "true" }],
+        ["plants", { enabled: true, whileClosed: true, userId: id("developer") }],
+      ] as const)
+        expect((await categories(id("regular"), "PUT", category, body)).statusCode).toBe(400);
+      expect((await app.inject({ method: "GET", url: "/internal/me/notification-preferences" })).statusCode).toBe(401);
+      expect((await notifications(id("regular"), "GET")).json()).toEqual({ enabled: true });
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [id("developer")]);
       expect((await request(id("developer"))).statusCode).toBe(403);
       expect((await acknowledge(alertId("open issue"), id("developer"))).statusCode).toBe(403);
       expect((await notifications(id("developer"), "PUT", { enabled: true })).statusCode).toBe(403);
+      expect((await categories(id("developer"), "GET")).statusCode).toBe(403);
+      expect((await categories(id("developer"), "PUT", "plants", { enabled: true, whileClosed: true })).statusCode).toBe(403);
       expect((await app.inject({
         method: "GET", url: "/internal/alerts/history",
         headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": id("developer") },

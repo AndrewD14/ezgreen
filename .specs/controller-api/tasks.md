@@ -337,8 +337,9 @@ reports partial failures (API-015, API-019).
   roles (WEB-091).
 - [ ] **CT-050 Notification preferences.** Read and change only your own
   per-category and closed-app preferences and the all-off switch (API-030).
-  Progress: ADMIN and USER can read and change their own master switch.
-  Category preferences and notification delivery are not implemented.
+  Progress: ADMIN and USER can read and change their own master switch and
+  category/closed-app choices. Unset choices are returned as null, not
+  permission to notify. Alert categorization and delivery remain.
 - [ ] **CT-051 Alarm alert rules.** Apply the existing immediate range checks;
   distinguish warnings from alerts, show alarms and alerts as in-app banners,
   and apply user-selected notification categories and closed-app preferences.

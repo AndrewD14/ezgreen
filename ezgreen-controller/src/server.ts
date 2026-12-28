@@ -66,6 +66,8 @@ const alertColumns = `a.id, a.kind, a.category, a.message, a.alarm_id AS "alarmI
   a.range_low AS "rangeLow", a.range_high AS "rangeHigh",
   a.opened_at AS "openedAt", a.acknowledged_at AS "acknowledgedAt", a.parser_error_source AS "boardError"`;
 
+const notificationCategories = ["plants", "temperature", "windows", "custom_alarms", "reading_errors"] as const;
+
 function validUtcTimestamp(value: unknown): value is string
 {
   if(typeof value !== "string" || value.startsWith("0000") ||
@@ -1101,6 +1103,56 @@ export async function createServer(
       `, [body.enabled, userId]);
       if(!rows[0]) return reply.code(403).send({ error: { code: "forbidden", message: "Permission denied" } });
       return { enabled: rows[0].enabled };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
+  app.get("/internal/me/notification-preferences", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    try
+    {
+      const { rows } = await pool.query<{ category: string | null; enabled: boolean | null; whileClosed: boolean | null }>(`
+        SELECT p.category, p.enabled, p.notify_while_closed AS "whileClosed"
+        FROM app_users u LEFT JOIN notification_preferences p
+          ON p.user_id = u.id AND p.category = ANY($2::text[])
+        WHERE u.id = $1 AND u.enabled AND u.deleted_at IS NULL
+      `, [userId, notificationCategories]);
+      if(!rows.length) return reply.code(403).send({ error: { code: "forbidden", message: "Permission denied" } });
+      return { categories: notificationCategories.map((category) => {
+        const preference = rows.find((row) => row.category === category);
+        return { category, enabled: preference?.enabled ?? null, whileClosed: preference?.whileClosed ?? null };
+      }) };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
+  app.put<{ Params: { category: string } }>("/internal/me/notification-preferences/:category", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const body = request.body;
+    if(!notificationCategories.some((category) => category === request.params.category) ||
+      !isRecord(body) || Object.keys(body).some((key) => key !== "enabled" && key !== "whileClosed") ||
+      typeof body.enabled !== "boolean" || typeof body.whileClosed !== "boolean")
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid notification preference" } });
+    try
+    {
+      const { rows } = await pool.query<{ category: string; enabled: boolean; whileClosed: boolean }>(`
+        INSERT INTO notification_preferences (user_id, category, enabled, notify_while_closed)
+        SELECT u.id, $2, $3, $4 FROM app_users u
+        WHERE u.id = $1 AND u.enabled AND u.deleted_at IS NULL
+        ON CONFLICT (user_id, category) DO UPDATE
+          SET enabled = EXCLUDED.enabled, notify_while_closed = EXCLUDED.notify_while_closed
+        RETURNING category, enabled, notify_while_closed AS "whileClosed"
+      `, [userId, request.params.category, body.enabled, body.whileClosed]);
+      if(!rows[0]) return reply.code(403).send({ error: { code: "forbidden", message: "Permission denied" } });
+      return rows[0];
     }
     catch(error)
     {

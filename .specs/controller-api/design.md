@@ -586,7 +586,14 @@ closed. Send only to an authorized app that is listening; an absent listener
 does not cause retry or repeated delivery. Respect device notification and
 silent settings, including Android force-stop, without altering saved alerts.
 No independent push service or guaranteed closed-app delivery is assumed.
-Category preferences and notification delivery are not yet implemented.
+`GET /internal/me/notification-preferences` returns the five categories with
+their saved `enabled` and `whileClosed` values. A null value means no choice
+was saved and is not permission to notify. `PUT` on
+`/internal/me/notification-preferences/:category` saves both booleans for
+the authenticated user. Category keys are `plants`, `temperature`, `windows`,
+`custom_alarms`, and `reading_errors`. Existing category choices are retained
+when the nullable closed-app preference is added. The master switch remains
+independent. Alert mapping and notification delivery are not yet implemented.
 
 ## Temperature unit (API-034)
 

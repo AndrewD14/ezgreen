@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -122,7 +122,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }]);
       const defaultPlant = await client.query(`INSERT INTO plants (name, device, plant)
         VALUES ('default-watering', 'default-watering-board', 1) RETURNING watering_enabled`);
       expect(defaultPlant.rows).toEqual([{ watering_enabled: false }]);
@@ -202,6 +202,16 @@ describe.skipIf(!enabled)("database migrations", () =>
       await client.query("INSERT INTO device_information_replies (board_id, reply_type, source_number, fields, raw_line) VALUES ($1, 'dp', 1, '[20, 80]'::jsonb, 'dp;1;20;80')", [currentBoard.rows[0].id]);
       const user = await client.query("INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled) VALUES ('tester', true, 'C', false) RETURNING id");
       await client.query("INSERT INTO notification_preferences (user_id, category, enabled) VALUES ($1, 'test', false)", [user.rows[0].id]);
+      await client.query("BEGIN");
+      try
+      {
+        await client.query("CREATE TEMP TABLE notification_preferences (user_id bigint, category text, enabled boolean) ON COMMIT DROP");
+        await client.query("INSERT INTO notification_preferences VALUES (1, 'plants', true)");
+        await client.query(await readFile(join(controllerRoot, "sql", "migrations", "024_notification_closed_app.sql"), "utf8"));
+        expect((await client.query("SELECT enabled, notify_while_closed FROM notification_preferences")).rows)
+          .toEqual([{ enabled: true, notify_while_closed: null }]);
+      }
+      finally { await client.query("ROLLBACK"); }
       await expect(client.query("INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled) VALUES ('bad', true, 'K', false)")).rejects.toThrow();
       const alarm = await client.query("INSERT INTO alarms (name, measurement, zone_id, low_value, high_value, enabled) VALUES ('temperature', 'temperature', $1, 50, 90, true) RETURNING id", [zone.rows[0].id]);
       await expect(client.query("INSERT INTO alarms (name, measurement, zone_id, low_value, high_value, enabled) VALUES ('invalid', 'temperature', $1, 90, 50, true)", [zone.rows[0].id])).rejects.toThrow();

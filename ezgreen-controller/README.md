@@ -303,9 +303,15 @@ not a subscription; topic-based live refresh remains unimplemented.
 `POST /internal/alerts/{id}/acknowledge` records the first acknowledgement
 without closing the alert or clearing a board error. `GET` and `PUT` on
 `/internal/me/notifications-enabled` read and change the signed-in user's
-notification master switch. These routes require trusted identity headers.
-Live refresh, category preferences, notification delivery, and board-error
-clearing are not implemented. This service is not ready for production use.
+notification master switch. `GET /internal/me/notification-preferences` returns
+the five supported categories and the user's `enabled` and `whileClosed`
+choices, or null for an unset choice. `PUT` on
+`/internal/me/notification-preferences/{category}` saves both booleans for
+the signed-in user. Categories are `plants`, `temperature`, `windows`,
+`custom_alarms`, and `reading_errors`. Unset choices are not permission to
+notify; the master switch is separate. These routes require trusted identity
+headers. Notification delivery and board-error clearing are not implemented.
+This service is not ready for production use.
 
 `GET /internal/plants/history` lists active and deleted plants for ADMIN and
 USER. Pass `status=all` (the default), `active`, or `deleted`; request the
