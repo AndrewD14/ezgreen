@@ -214,17 +214,13 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   port and honors the registry state on each refresh and after restart.
   Commands are rejected while disabled; parser failure after the Controller/API
   update returns an explicit partial failure rather than claiming release.
-- [ ] **PT-058 Board reading watchdog.** For connected, initialized boards
-  with enabled sensors, determine when the next reading is due using the
-  confirmed sensor cadence. Show a status-only warning 30 seconds after that time without a
-  reading or test initiation, and raise an alert after another 30 seconds.
+- [ ] **PT-058 Board output watchdog.** For connected, initialized boards
+  with enabled in-scope sensors, show a status-only warning after 30 seconds
+  without board output or test initiation, and raise an alert after another 30 seconds.
   Suppress the watchdog while a test is pending; a test timeout is visible only
-  to its requester. Recalculate the expected reading after initialization, a
-  reading, or test initiation. Account for the continuous cycle through enabled
-  sensors as board-wide activity, not a per-sensor deadline, and do not monitor
-  boards without enabled in-scope sensors (PAR-034). The maximum normal gap
-  between board readings, including when no interval is configured, needs
-  confirmation.
+  to its requester. Reset inactivity after initialization, any board output, or
+  test initiation. Monitor board-wide activity, not a per-sensor deadline, and
+  do not monitor boards without enabled in-scope sensors (PAR-034).
 - [x] **PT-059 Deferred watering protocol.** Keep watering and tank-level
   command definitions for the later design, but do not configure, control, or
   test pumps, valves, or tank-level sensors now. Soil-moisture configuration,

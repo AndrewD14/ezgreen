@@ -266,17 +266,14 @@ normal storage and notification handling. The Controller/API forwards these
 operations through ADMIN-only routes; application action-to-command mapping
 remains separate.
 
-For a connected, initialized board with at least one enabled sensor, track
-the next expected reading following initialization, a reading, or test
-initiation. If there is still no reading or test initiation
-30 seconds after it is due, show a board-status warning without an alert
-notification; after another 30 seconds, raise an alert. Suppress the watchdog
-while a test is pending and stop it when the board is no longer eligible.
-The board continuously cycles through enabled sensors independently. Monitor
-the board's output as a whole; do not require a particular sensor to be next.
-The maximum normal gap between readings, including when no interval is
-configured, needs confirmation. Tank-level sensors are excluded. This watchdog
-is not implemented.
+For a connected, initialized board with at least one enabled in-scope sensor,
+monitor output from the board as a whole. If there is no output or test
+initiation for 30 seconds after initialization or the last activity, show a
+board-status warning without an alert notification; after another 30 seconds,
+raise an alert. Suppress the watchdog while a test is pending and stop it when
+the board is no longer eligible. The board independently cycles through
+sensors; no particular sensor is required to be next. Tank-level sensors are
+excluded. This watchdog is not implemented.
 
 ## Persistence and availability
 
