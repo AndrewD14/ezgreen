@@ -225,6 +225,10 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   to its requester. Reset inactivity after initialization, any board output, or
   test initiation. Monitor board-wide activity, not a per-sensor deadline, and
   do not monitor boards without enabled in-scope sensors (PAR-034).
+  Progress: raw output resets the watchdog; live diagnostics exposes its
+  status, and the Controller reconciles alerts while diagnostics is available.
+  Refreshing eligibility after configuration changes and durable outage
+  handling remain.
 - [x] **PT-059 Deferred watering protocol.** Keep watering and tank-level
   command definitions for the later design, but do not configure, control, or
   test pumps, valves, or tank-level sensors now. Soil-moisture configuration,

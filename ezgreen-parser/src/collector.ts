@@ -53,6 +53,7 @@ export interface CollectorEvents
   status: [event: DeviceStatusEvent];
   deviceError: [event: DeviceErrorEvent];
   dailyScheduleIssue: [event: { device: string; message: string }];
+  outputStatus: [event: { device: string; state: "normal" | "warning" | "alert" | null }];
   initializationIssue: [event: { device: string; message: string }];
   initializationStatus: [event: { device: string; state: "initialized" | "failed"; message: string | null; notices: string[] }];
 }
@@ -78,6 +79,7 @@ export interface DeviceSnapshot
   wasConnected: boolean;
   maintenanceDisabled: boolean;
   initialization: "waiting" | "initializing" | "initialized" | "failed" | null;
+  outputStatus: "normal" | "warning" | "alert" | null;
   /** Latest non-error reading per key, most recent first. */
   readings: ReadingRecord[];
   /** Reported errors, which may have cleared since error-clear handling is not implemented. */
@@ -112,6 +114,13 @@ interface ReceiptState
   changed: Set<() => void>;
 }
 
+interface OutputWatchdog
+{
+  device: SerialDevice;
+  state: "normal" | "warning" | "alert";
+  timer: NodeJS.Timeout | null;
+}
+
 /** Owns serial ports and emits every parsed reading. */
 export class Collector extends EventEmitter<CollectorEvents>
 {
@@ -126,6 +135,7 @@ export class Collector extends EventEmitter<CollectorEvents>
   private readonly initialization = new Map<string, InitializationState>();
   private readonly receipts = new Map<string, ReceiptState>();
   private readonly dailyUpdates = new Map<string, SerialDevice>();
+  private readonly outputWatchdogs = new Map<string, OutputWatchdog>();
   private readonly devices = new Map<string, SerialDevice>();
   private readonly latestByDevice = new Map<string, Map<string, ReadingRecord>>();
   private readonly errorsByDevice = new Map<string, Map<string, ReadingRecord>>();
@@ -288,11 +298,13 @@ export class Collector extends EventEmitter<CollectorEvents>
         outcome = value;
         clearTimeout(pending.timer);
         if(this.tests.get(name) === pending) this.tests.delete(name);
+        this.resetOutputWatchdog(name);
         finish(value);
       },
       timer: setTimeout(() => pending.finish({ status: "timeout" }), 30000),
     };
     this.tests.set(name, pending);
+    this.resetOutputWatchdog(name);
     try
     {
       await device.writeLine(commandLine, () =>
@@ -487,6 +499,7 @@ export class Collector extends EventEmitter<CollectorEvents>
         wasConnected: this.everConnected.has(config.name),
         maintenanceDisabled: this.maintenanceDisabled.has(config.name),
         initialization: this.initialization.get(config.name)?.status ?? null,
+        outputStatus: this.outputWatchdogs.get(config.name)?.state ?? null,
         readings,
         errors,
       };
@@ -629,6 +642,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     this.connectedNow.delete(name);
     this.maintenanceDisabled.delete(name);
     this.initialization.delete(name);
+    this.stopOutputWatchdog(name);
   }
 
   private async openDevice(config: SerialDeviceConfig): Promise<void>
@@ -637,6 +651,9 @@ export class Collector extends EventEmitter<CollectorEvents>
 
     this.devices.set(config.name, device);
 
+    device.on("activity", () => {
+      if(this.devices.get(config.name) === device) this.resetOutputWatchdog(config.name);
+    });
     device.on("data", (line) => {
       this.handleLine(config.name, device, line, config.boardType);
     });
@@ -652,6 +669,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       else
       {
         this.tests.get(config.name)?.finish({ status: "disconnected" });
+        this.stopOutputWatchdog(config.name);
         const receipts = this.receipts.get(config.name);
         if(receipts?.device === device)
         {
@@ -716,11 +734,14 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(snapshot.staleSchedule) notices.push(`Using cached schedules from ${snapshot.plannedDay}`);
     for(const notice of notices)
       this.emit("initializationIssue", { device: config.name, message: notice });
+    let hasOutputSensor = false;
     for(const command of snapshot.commands)
     {
       const parsed = parseCommand(config.boardType, command);
       if(!parsed || deferredWateringCommand(parsed))
         throw new Error("Board configuration contains an invalid or deferred command");
+      if(["plant.addPlant", "environment.addDht22", "environment.addCht832x",
+        "environment.addSht45", "environment.addLuminositySensor"].includes(parsed.name)) hasOutputSensor = true;
     }
     for(const [index, command] of snapshot.commands.entries())
     {
@@ -733,6 +754,11 @@ export class Collector extends EventEmitter<CollectorEvents>
       throw new Error("Board disconnected or initialization failed");
     state.identities = new Map(snapshot.moistureIdentities.map((identity) => [identity.plant, identity.plantId]));
     state.status = "initialized";
+    if(hasOutputSensor)
+    {
+      this.outputWatchdogs.set(config.name, { device: state.device, state: "normal", timer: null });
+      this.resetOutputWatchdog(config.name);
+    }
     for(const pending of state.pendingReadings)
       this.handleLine(config.name, state.device, pending.line, config.boardType, pending.receivedAt);
     state.pendingReadings.length = 0;
@@ -766,6 +792,7 @@ export class Collector extends EventEmitter<CollectorEvents>
   {
     if(!this.running || this.initialization.get(name) !== state || state.status === "failed") return;
     state.status = "failed";
+    this.stopOutputWatchdog(name);
     if(state.readyTimer) clearTimeout(state.readyTimer);
     state.waiter?.reject(error instanceof Error ? error : new Error(String(error)));
     const message = `Board initialization failed: ${error instanceof Error ? error.message : String(error)}`;
@@ -784,6 +811,40 @@ export class Collector extends EventEmitter<CollectorEvents>
     return boardType === "plant" ? formatCommand("plant.clock", ...args) :
       boardType === "environment" ? formatCommand("environment.clock", ...args) :
         formatCommand("window.clock", ...args);
+  }
+
+  private resetOutputWatchdog(name: string): void
+  {
+    const watchdog = this.outputWatchdogs.get(name);
+    if(!watchdog) return;
+    if(watchdog.timer) clearTimeout(watchdog.timer);
+    watchdog.timer = null;
+    if(watchdog.state !== "normal")
+    {
+      watchdog.state = "normal";
+      this.emit("outputStatus", { device: name, state: "normal" });
+    }
+    if(this.tests.has(name)) return;
+    watchdog.timer = setTimeout(() => {
+      if(this.outputWatchdogs.get(name) !== watchdog || this.devices.get(name) !== watchdog.device) return;
+      watchdog.state = "warning";
+      watchdog.timer = setTimeout(() => {
+        if(this.outputWatchdogs.get(name) !== watchdog || this.devices.get(name) !== watchdog.device) return;
+        watchdog.state = "alert";
+        watchdog.timer = null;
+        this.emit("outputStatus", { device: name, state: "alert" });
+      }, 30000);
+      this.emit("outputStatus", { device: name, state: "warning" });
+    }, 30000);
+  }
+
+  private stopOutputWatchdog(name: string): void
+  {
+    const watchdog = this.outputWatchdogs.get(name);
+    if(!watchdog) return;
+    if(watchdog.timer) clearTimeout(watchdog.timer);
+    this.outputWatchdogs.delete(name);
+    this.emit("outputStatus", { device: name, state: null });
   }
 
   private async writeClock(config: SerialDeviceConfig, device: SerialDevice): Promise<void>

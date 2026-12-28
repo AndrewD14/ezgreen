@@ -30,7 +30,8 @@ describe("controller parser diagnostics", () =>
   {
     const snapshot = vi.fn(() => ({
       boards: [{ device: "board", path: "serial-path", status: "connected" as const,
-        wasConnected: true, maintenanceDisabled: false, initialization: "initialized" as const, readings: [], errors: [{
+        wasConnected: true, maintenanceDisabled: false, initialization: "initialized" as const,
+        outputStatus: "warning" as const, readings: [], errors: [{
           device: "board", key: "error:P007", kind: "error" as const, line: "P007;1",
           message: { kind: "error" as const, scope: "plant" as const, code: "P007", description: "sensor error",
             plant: 1, pump: null, target: null, targetId: null, detail: null },
@@ -98,6 +99,9 @@ describe("controller parser diagnostics", () =>
       response.end(mode === "oversized" ? "x".repeat(1024 * 1024 + 1) : mode === "bad-initialization"
         ? JSON.stringify({ boards: [{ device: "board", path: "path", status: "connected", wasConnected: true,
           maintenanceDisabled: false, initialization: "unknown", readings: [], errors: [] }], controllerState: "connected" })
+        : mode === "bad-output"
+        ? JSON.stringify({ boards: [{ device: "board", path: "path", status: "connected", wasConnected: true,
+          maintenanceDisabled: false, outputStatus: "unknown", readings: [], errors: [] }], controllerState: "connected" })
         : mode === "bad-record"
         ? JSON.stringify({ boards: [{ device: "board", path: "path", status: "connected", wasConnected: true, maintenanceDisabled: false,
           readings: [{}], errors: [] }], controllerState: "connected" })
@@ -113,6 +117,8 @@ describe("controller parser diagnostics", () =>
       mode = "bad-record";
       await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("Invalid parser diagnostics response");
       mode = "bad-initialization";
+      await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("Invalid parser diagnostics response");
+      mode = "bad-output";
       await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("Invalid parser diagnostics response");
       mode = "duplicate";
       await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("Invalid parser diagnostics response");

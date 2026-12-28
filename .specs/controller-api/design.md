@@ -481,6 +481,11 @@ snapshot reports connected, without waiting for initialization. Closure time
 is the monitor's detection time. Other live states do not imply reconnection.
 The monitor logs failures and cannot reconcile when diagnostics are unavailable;
 it does not infer a live state from old database events.
+It also reconciles board-output inactivity: a status-only warning creates no
+alert, while the alert state opens one inactivity alert per board. A monitored
+reset, disconnect, or maintenance state closes it. Alert topic refreshes follow
+the database write. A snapshot from an older parser without output status does
+not clear an existing inactivity alert.
 
 Persist alerts independently from notification delivery. Connected website and mobile clients receive authorized alert refresh
 signals. The database-outage notice described above is the exception while

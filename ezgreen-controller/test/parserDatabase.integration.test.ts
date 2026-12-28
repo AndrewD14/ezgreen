@@ -25,6 +25,8 @@ import { loadBoardRegistry } from "../src/parser/boardRegistry.ts";
 import { loadPlantConfiguration } from "../src/parser/plantConfiguration.ts";
 import { loadEnvironmentConfiguration, loadEnvironmentHardware } from "../src/parser/environmentHardware.ts";
 import { BoardConfigurationCache } from "../src/parser/configurationCache.ts";
+import { reconcileOutputAlerts } from "../src/connectionAlerts.ts";
+import type { ParserSnapshot } from "../src/parserDiagnostics.ts";
 import { createServer as createControllerServer } from "../src/server.ts";
 import { loadWindowConfiguration } from "../src/parser/windowConfiguration.ts";
 import { ParserControllerClient } from "../../ezgreen-parser/src/controller/client.js";
@@ -120,7 +122,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }]);
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP2MCU', 1000000)")).rejects.toThrow();
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-2', 'plant', '/dev/ttyP1MCU', 1000000)")).rejects.toThrow();
@@ -734,6 +736,23 @@ describe.skipIf(!enabled)("database migrations", () =>
         await liveCollector.syncDailySchedules();
         expect(liveSimulator.boards[0].commandHistory().commands.slice(history.length).map((entry) => entry.line))
           .toEqual(["Tt;3;5;45;21;15"]);
+        const outputSnapshot: ParserSnapshot = {
+          controllerState: "connected",
+          boards: [{ device: "environment-plan", path: "/dev/environment-plan", wasConnected: true,
+            status: "connected", maintenanceDisabled: false, outputStatus: "warning", readings: [], errors: [] }],
+        };
+        expect(await reconcileOutputAlerts(pool, outputSnapshot)).toBe(false);
+        outputSnapshot.boards[0].outputStatus = "alert";
+        expect(await reconcileOutputAlerts(pool, outputSnapshot)).toBe(true);
+        expect(await reconcileOutputAlerts(pool, outputSnapshot)).toBe(false);
+        expect((await pool.query(`SELECT kind FROM alerts WHERE parser_inactive_board = 'environment-plan'
+          AND closed_at IS NULL`)).rows).toEqual([{ kind: "inactivity" }]);
+        outputSnapshot.boards[0].outputStatus = undefined;
+        expect(await reconcileOutputAlerts(pool, outputSnapshot)).toBe(false);
+        outputSnapshot.boards[0].outputStatus = "normal";
+        expect(await reconcileOutputAlerts(pool, outputSnapshot)).toBe(true);
+        expect((await pool.query(`SELECT count(*)::int AS count FROM alerts WHERE parser_inactive_board = 'environment-plan'
+          AND closed_at IS NULL`)).rows[0].count).toBe(0);
         await vi.waitFor(async () => {
           const current = await pool.query(`SELECT state FROM parser_initialization_status WHERE board_id = $1`, [board]);
           expect(current.rows).toEqual([{ state: "initialized" }]);

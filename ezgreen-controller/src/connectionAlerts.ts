@@ -34,6 +34,31 @@ export async function reconcileConnectionAlerts(pool: pg.Pool, snapshot: ParserS
   return rows.length > 0;
 }
 
+export async function reconcileOutputAlerts(pool: pg.Pool, snapshot: ParserSnapshot): Promise<boolean>
+{
+  const inactive = snapshot.boards.filter((board) => board.status === "connected" &&
+    !board.maintenanceDisabled && board.outputStatus === "alert").map((board) => board.device);
+  const cleared = snapshot.boards.filter((board) => board.outputStatus !== undefined &&
+    (board.status !== "connected" || board.maintenanceDisabled || board.outputStatus !== "alert")).map((board) => board.device);
+  const { rows } = await pool.query<{ id: string }>(`
+    WITH opened AS (
+      INSERT INTO alerts (kind, message, board_id, opened_at, parser_inactive_board)
+      SELECT 'inactivity', b.name || ': board stopped producing output', b.id, now(), b.name
+      FROM boards b
+      WHERE b.name = ANY($1::text[]) AND b.deleted_at IS NULL AND b.enabled AND NOT b.maintenance_disabled
+      ON CONFLICT (parser_inactive_board)
+        WHERE parser_inactive_board IS NOT NULL AND closed_at IS NULL DO NOTHING
+      RETURNING id
+    ), closed AS (
+      UPDATE alerts a SET closed_at = GREATEST(a.opened_at, now()), closing_reason = 'output_monitor_reset'
+      WHERE a.parser_inactive_board = ANY($2::text[]) AND a.closed_at IS NULL
+      RETURNING a.id
+    )
+    SELECT id FROM opened UNION ALL SELECT id FROM closed
+  `, [inactive, cleared]);
+  return rows.length > 0;
+}
+
 export class ConnectionAlertMonitor
 {
   private readonly task: PeriodicTask;
@@ -58,5 +83,6 @@ export class ConnectionAlertMonitor
   {
     const snapshot = await readParserDiagnostics(this.parser.url, this.parser.secret);
     if(await reconcileConnectionAlerts(this.pool, snapshot)) await this.topics.publish(["alert"]);
+    if(await reconcileOutputAlerts(this.pool, snapshot)) await this.topics.publish(["alert"]);
   }
 }

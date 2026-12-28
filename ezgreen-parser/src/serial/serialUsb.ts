@@ -34,6 +34,7 @@ export interface SerialDeviceConfig
 export interface SerialDeviceEvents
 {
   data: [line: string];
+  activity: [];
   error: [error: Error];
   close: [];
   status: [status: SerialDeviceStatus];
@@ -139,6 +140,7 @@ export class SerialDevice extends EventEmitter<SerialDeviceEvents>
 
         this._lastChunk = { gapMs: this.lastChunkAt ? now - this.lastChunkAt : 0, bytes: chunk.length };
         this.lastChunkAt = now;
+        if(chunk.length > 0) this.emit("activity");
       });
 
       const parser = port.pipe(new ReadlineParser({ delimiter: this.delimiter }));

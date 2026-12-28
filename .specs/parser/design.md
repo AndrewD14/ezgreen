@@ -278,7 +278,12 @@ board-status warning without an alert notification; after another 30 seconds,
 raise an alert. Suppress the watchdog while a test is pending and stop it when
 the board is no longer eligible. The board independently cycles through
 sensors; no particular sensor is required to be next. Tank-level sensors are
-excluded. This watchdog is not implemented.
+excluded. Raw serial bytes, including incomplete lines, reset the timer.
+Eligibility comes from the successfully applied initialization plan. The
+Controller's diagnostics monitor reconciles full inactivity alerts and
+publishes alert refreshes after database writes. The status-only warning is
+available in live diagnostics. Refreshing eligibility after future
+configuration changes and durable outage handling remain open.
 
 ## Persistence and availability
 
