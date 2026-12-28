@@ -171,7 +171,11 @@ The window board requests configuration with `ready`; resend its saved
 settings, with an `ok` received for each command. The reference does not
 specify a separate `dn`/`cfgok` exchange for this board. The actual
 initialization supervisor and its handling of errors and acknowledgements are
-not implemented yet.
+not implemented yet. A planning-only loader reads a repeatable-read snapshot
+and formats the active zone, temperature thresholds, and automatic-mode flags.
+It rejects unavailable boards, missing or deleted zones, missing window
+settings, and missing or invalid thresholds rather than planning a partial
+configuration. It does not open a serial connection or send commands.
 
 An environmental board may send `dfcfg` after starting without configuration
 and falling back to defaults. This must open an alert and display an indicator

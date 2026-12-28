@@ -22,6 +22,7 @@ import { loadSchedulePlan } from "../../src/sun/schedules.js";
 import { loadBoardRegistry } from "../../src/db/boardRegistry.js";
 import { loadPlantConfiguration } from "../../src/db/plantConfiguration.js";
 import { loadEnvironmentHardware } from "../../src/db/environmentHardware.js";
+import { loadWindowConfiguration } from "../../src/db/windowConfiguration.js";
 import { RecoveryJournal } from "../../src/recovery/journal.js";
 import { RecoveryQueue } from "../../src/recovery/queue.js";
 import type { RecoveryEvent } from "../../src/recovery/record.js";
@@ -420,6 +421,63 @@ describe.skipIf(!enabled)("database migrations", () =>
     {
       await pool.end();
     }
+  }, 30000);
+
+  it("plans a complete window configuration from saved settings without opening hardware", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[6] });
+    const pool = new pg.Pool({ ...settings, database: databases[6] });
+    try
+    {
+      const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('window-plan', 'window', 'window-plan-port', 1000000) RETURNING id`)).rows[0].id;
+      const zone: string = (await pool.query(`INSERT INTO zones (name, zone_number)
+        VALUES ('window-plan-zone', 4) RETURNING id`)).rows[0].id;
+      await expect(loadWindowConfiguration(pool, board)).rejects.toThrow("no saved configuration");
+      await pool.query("INSERT INTO window_boards (board_id, zone_id, return_to_automatic) VALUES ($1, $2, true)", [board, zone]);
+      await expect(loadWindowConfiguration(pool, board)).rejects.toThrow("No window settings");
+      await pool.query(`INSERT INTO window_settings (board_id, position, automatic_open, automatic_close, open_temperature, close_temperature)
+        VALUES ($1, 'side', false, true, 85, 75), ($1, 'front', true, false, 80, 70)`, [board]);
+      const plan = await loadWindowConfiguration(pool, board);
+      expect(plan.commands).toEqual([
+        "sz;4\n", "st;f;80;70\n", "st;s;85;75\n",
+        "am;f;o;1\n", "am;f;c;0\n", "am;s;o;0\n", "am;s;c;1\n",
+      ]);
+      const simulator = new Simulator([{ name: "window-plan", type: "window", port: 0 }], 0);
+      await simulator.start();
+      const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+      const reader = createInterface({ input: socket });
+      const lines: string[] = [];
+      reader.on("line", (line) => lines.push(line));
+      try
+      {
+        await once(socket, "connect");
+        socket.write(plan.commands.join("") + "sa\n");
+        await vi.waitFor(() => expect(lines.some((line) => line.startsWith("wc;1;0;0;1;"))).toBe(true));
+        expect(simulator.boards[0].windowConfiguration()).toEqual({
+          zone: 4, temperatures: { f: { open: 80, close: 70 }, s: { open: 85, close: 75 } },
+        });
+        expect(lines.some((line) => line.startsWith("U101;") || line.startsWith("W001"))).toBe(false);
+      }
+      finally
+      {
+        reader.close();
+        socket.destroy();
+        await simulator.stop();
+      }
+      await pool.query("UPDATE window_settings SET open_temperature = 81 WHERE board_id = $1 AND position = 'front'", [board]);
+      expect((await loadWindowConfiguration(pool, board)).commands).toContain("st;f;81;70\n");
+      expect(plan.commands).toContain("st;f;80;70\n");
+      await pool.query("UPDATE window_settings SET open_temperature = NULL WHERE board_id = $1 AND position = 'front'", [board]);
+      await expect(loadWindowConfiguration(pool, board)).rejects.toThrow("Missing open or close temperature");
+      await pool.query("UPDATE window_settings SET open_temperature = 81 WHERE board_id = $1 AND position = 'front'", [board]);
+      await pool.query("UPDATE zones SET deleted_at = now() WHERE id = $1", [zone]);
+      await expect(loadWindowConfiguration(pool, board)).rejects.toThrow("No active zone");
+      await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [board]);
+      await expect(loadWindowConfiguration(pool, board)).rejects.toThrow("unavailable");
+      expect((await pool.query("SELECT 1 AS ok")).rows[0].ok).toBe(1);
+    }
+    finally { await pool.end(); }
   }, 30000);
 
   it("plans environmental hardware without sending incomplete or unavailable assignments", async () =>

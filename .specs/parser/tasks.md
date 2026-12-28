@@ -217,7 +217,10 @@ then the [website tasks](../website/tasks.md) and
 - [ ] **PT-054 Window board initialization.** When the window board requests
   configuration with `ready`, resend its saved settings and handle each `ok`
   or error. Its protocol does not specify a `dn`/`cfgok` completion exchange.
-  Initialization and reporting are not implemented.
+  Progress: a repeatable-read planner produces the zone, thresholds, and
+  automatic settings and is tested with the simulator. It fails on missing
+  settings or inactive zones; it is not connected to initialization or hardware.
+  Acknowledgement handling and reporting remain.
 - [ ] **PT-055 Daily 02:00 update.** Send `ts` to every connected board
   near 02:00, plus `Tt`, `Ht`, and `sL` with today's sun times for each zone
   schedule set to automatic. Manual schedules are never overwritten. If
