@@ -528,9 +528,13 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     });
     try
     {
-      await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
-        SELECT name, 'plant', name || '-port', 1000000 FROM unnest($1::text[]) name`,
+      const registered = await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        SELECT name, 'plant', name || '-port', 1000000 FROM unnest($1::text[]) name RETURNING id, name`,
       [["monitor-offline", "monitor-recovered", "monitor-disabled", "monitor-unknown", "monitor-db-disabled"]]);
+      for(const item of snapshot.boards)
+        item.boardId = registered.rows.find((row) => row.name === item.device).id;
+      await pool.query("UPDATE boards SET created_at = '2025-01-01T00:00:00Z' WHERE id = ANY($1::bigint[])",
+        [registered.rows.map((row) => row.id)]);
       await pool.query("UPDATE boards SET maintenance_disabled = true WHERE name = 'monitor-db-disabled'");
       await pool.query(`INSERT INTO connection_events (device, path, event, at) VALUES
         ('monitor-offline', 'port', 'disconnected', '2026-01-01T01:00:00Z'),
@@ -564,6 +568,13 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         WHERE parser_disconnection_board LIKE 'monitor-%'`);
       expect(open.rows).toEqual([{ parser_disconnection_board: "monitor-offline", category: "reading_errors", closed_at: null }]);
       expect(await reconcileConnectionAlerts(pool, snapshot)).toBe(false);
+      const offlineId = snapshot.boards[0].boardId;
+      snapshot.boards[0].boardId = snapshot.boards[1].boardId;
+      snapshot.boards[0].status = "connected";
+      expect(await reconcileConnectionAlerts(pool, snapshot)).toBe(false);
+      expect((await pool.query(`SELECT closed_at FROM alerts WHERE parser_disconnection_board = 'monitor-offline'`))
+        .rows[0].closed_at).toBeNull();
+      snapshot.boards[0].boardId = offlineId;
       snapshot.boards[0].status = "error";
       expect(await reconcileConnectionAlerts(pool, snapshot)).toBe(false);
       snapshot.boards[0].status = "connected";
@@ -577,15 +588,26 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         WHERE parser_disconnection_board = 'monitor-offline'`)).rows[0]).toEqual({
         closed_at: expect.any(Date), closing_reason: "board_reconnected",
       });
-      await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
-        VALUES ('monitor-race', 'plant', 'monitor-race-port', 1000000)`);
+      const raceId = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('monitor-race', 'plant', 'monitor-race-port', 1000000) RETURNING id`)).rows[0].id;
       await pool.query(`INSERT INTO connection_events (device, path, event)
         VALUES ('monitor-race', 'port', 'disconnected')`);
       const race: ParserSnapshot = { controllerState: "connected", boards: [board("monitor-race", "disconnected")] };
+      expect(await reconcileConnectionAlerts(pool, race)).toBe(false);
+      race.boards[0].boardId = snapshot.boards[1].boardId;
+      expect(await reconcileConnectionAlerts(pool, race)).toBe(false);
+      race.boards[0].boardId = raceId;
       expect((await Promise.all([reconcileConnectionAlerts(pool, race), reconcileConnectionAlerts(pool, race)]))
         .sort()).toEqual([false, true]);
       expect((await pool.query(`SELECT count(*)::integer AS count FROM alerts
         WHERE parser_disconnection_board = 'monitor-race' AND closed_at IS NULL`)).rows[0].count).toBe(1);
+      const reused = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('monitor-reused', 'plant', 'monitor-reused-port', 1000000) RETURNING id`)).rows[0].id;
+      await pool.query(`INSERT INTO connection_events (device, path, event, at)
+        VALUES ('monitor-reused', 'old-port', 'disconnected', '2020-01-01T00:00:00Z')`);
+      expect(await reconcileConnectionAlerts(pool, {
+        controllerState: "connected", boards: [{ ...board("monitor-reused", "disconnected"), boardId: reused }],
+      })).toBe(false);
       expect(failures).toEqual([]);
       parser.closeAllConnections();
       await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));

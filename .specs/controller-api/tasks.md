@@ -373,7 +373,9 @@ reports partial failures (API-015, API-019).
   Warnings may trigger a live refresh but never a notification.
   Progress: custom alarms and plant desired-range checks open and close
   separate persisted alerts from captured readings and publish refreshes after
-  commit. Plant range editing/deletion reconciliation, notification delivery,
+  commit. Connection and inactivity reconciliation requires matching live board
+  IDs and names; disconnection events predating board creation are ignored.
+  Plant range editing/deletion reconciliation, notification delivery,
   and client banners remain.
 - [ ] **CT-052 Assignments when a board is removed.** Preserve all sensor
   settings in maintenance mode. On removal detach sensors from board and port,

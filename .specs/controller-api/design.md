@@ -623,6 +623,11 @@ alert, while the alert state opens one inactivity alert per board. A monitored
 reset, disconnect, or maintenance state closes it. Alert topic refreshes follow
 the database write. A snapshot from an older parser without output status does
 not clear an existing inactivity alert.
+Both reconciliations require the snapshot's board ID and name to match the
+stored board; older snapshots without an ID are unknown. Disconnection events
+predating the current board's creation are ignored so a reused name cannot
+inherit an earlier board's event. Clock rollback can therefore leave a
+disconnection unknown until a subsequent valid event.
 
 Persist alerts independently from notification delivery. Connected website and
 mobile clients receive authorized refresh signals; the database-outage notice

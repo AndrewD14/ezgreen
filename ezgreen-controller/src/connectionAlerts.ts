@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { validDatabaseId } from "./authorization.ts";
 import { readParserDiagnostics, type ParserSnapshot } from "./parserDiagnostics.ts";
 import type { TopicHub } from "./topics.ts";
 import { PeriodicTask } from "./periodicTask.ts";
@@ -6,16 +7,20 @@ import { PeriodicTask } from "./periodicTask.ts";
 export async function reconcileConnectionAlerts(pool: pg.Pool, snapshot: ParserSnapshot): Promise<boolean>
 {
   const offline = snapshot.boards.filter((board) => !board.maintenanceDisabled && board.status === "disconnected")
-    .map((board) => board.device);
+    .filter((board) => validDatabaseId(board.boardId))
+    .map((board) => ({ id: board.boardId, name: board.device }));
   const online = snapshot.boards.filter((board) => !board.maintenanceDisabled && board.status === "connected")
-    .map((board) => board.device);
+    .filter((board) => validDatabaseId(board.boardId))
+    .map((board) => ({ id: board.boardId, name: board.device }));
   const { rows } = await pool.query<{ id: string }>(`
     WITH current_offline AS (
       SELECT b.id, b.name, event.at
-      FROM boards b JOIN LATERAL (
-        SELECT event, at FROM connection_events WHERE device = b.name ORDER BY id DESC LIMIT 1
+      FROM boards b JOIN jsonb_to_recordset($1::jsonb) AS live(id text, name text)
+        ON live.id = b.id::text AND live.name = b.name
+      JOIN LATERAL (
+        SELECT event, at FROM connection_events WHERE device = b.name AND at >= b.created_at ORDER BY id DESC LIMIT 1
       ) event ON event.event = 'disconnected'
-      WHERE b.name = ANY($1::text[]) AND b.deleted_at IS NULL AND b.enabled AND NOT b.maintenance_disabled
+      WHERE b.deleted_at IS NULL AND b.enabled AND NOT b.maintenance_disabled
     ), opened AS (
       INSERT INTO alerts (kind, category, message, board_id, opened_at, parser_disconnection_board)
       SELECT 'disconnection', 'reading_errors', name || ': board disconnected', id, at, name FROM current_offline
@@ -24,38 +29,44 @@ export async function reconcileConnectionAlerts(pool: pg.Pool, snapshot: ParserS
       RETURNING id
     ), closed AS (
       UPDATE alerts a SET closed_at = GREATEST(a.opened_at, now()), closing_reason = 'board_reconnected'
-      FROM boards b
-      WHERE a.parser_disconnection_board = b.name AND a.closed_at IS NULL
-        AND b.name = ANY($2::text[]) AND b.deleted_at IS NULL AND b.enabled AND NOT b.maintenance_disabled
+      FROM boards b JOIN jsonb_to_recordset($2::jsonb) AS live(id text, name text)
+        ON live.id = b.id::text AND live.name = b.name
+      WHERE a.parser_disconnection_board = b.name AND a.board_id = b.id AND a.closed_at IS NULL
+        AND b.deleted_at IS NULL AND b.enabled AND NOT b.maintenance_disabled
       RETURNING a.id
     )
     SELECT id FROM opened UNION ALL SELECT id FROM closed
-  `, [offline, online]);
+  `, [JSON.stringify(offline), JSON.stringify(online)]);
   return rows.length > 0;
 }
 
 export async function reconcileOutputAlerts(pool: pg.Pool, snapshot: ParserSnapshot): Promise<boolean>
 {
   const inactive = snapshot.boards.filter((board) => board.status === "connected" &&
-    !board.maintenanceDisabled && board.outputStatus === "alert").map((board) => board.device);
+    !board.maintenanceDisabled && board.outputStatus === "alert" && validDatabaseId(board.boardId))
+    .map((board) => ({ id: board.boardId, name: board.device }));
   const cleared = snapshot.boards.filter((board) => board.outputStatus !== undefined &&
-    (board.status !== "connected" || board.maintenanceDisabled || board.outputStatus !== "alert")).map((board) => board.device);
+    (board.status !== "connected" || board.maintenanceDisabled || board.outputStatus !== "alert") && validDatabaseId(board.boardId))
+    .map((board) => ({ id: board.boardId, name: board.device }));
   const { rows } = await pool.query<{ id: string }>(`
     WITH opened AS (
       INSERT INTO alerts (kind, category, message, board_id, opened_at, parser_inactive_board)
       SELECT 'inactivity', 'reading_errors', b.name || ': board stopped producing output', b.id, now(), b.name
-      FROM boards b
-      WHERE b.name = ANY($1::text[]) AND b.deleted_at IS NULL AND b.enabled AND NOT b.maintenance_disabled
+      FROM boards b JOIN jsonb_to_recordset($1::jsonb) AS live(id text, name text)
+        ON live.id = b.id::text AND live.name = b.name
+      WHERE b.deleted_at IS NULL AND b.enabled AND NOT b.maintenance_disabled
       ON CONFLICT (parser_inactive_board)
         WHERE parser_inactive_board IS NOT NULL AND closed_at IS NULL DO NOTHING
       RETURNING id
     ), closed AS (
       UPDATE alerts a SET closed_at = GREATEST(a.opened_at, now()), closing_reason = 'output_monitor_reset'
-      WHERE a.parser_inactive_board = ANY($2::text[]) AND a.closed_at IS NULL
+      FROM boards b JOIN jsonb_to_recordset($2::jsonb) AS live(id text, name text)
+        ON live.id = b.id::text AND live.name = b.name
+      WHERE a.board_id = b.id AND a.parser_inactive_board = b.name AND a.closed_at IS NULL
       RETURNING a.id
     )
     SELECT id FROM opened UNION ALL SELECT id FROM closed
-  `, [inactive, cleared]);
+  `, [JSON.stringify(inactive), JSON.stringify(cleared)]);
   return rows.length > 0;
 }
 

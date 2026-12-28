@@ -69,6 +69,9 @@ event is also a disconnect. It closes the alert when the parser reports the
 board connected, and does not backfill outages already resolved. Maintenance
 boards are excluded. If diagnostics are disabled or unavailable, this monitor
 cannot determine current state; the controller logs that condition.
+Disconnection and output-inactivity reconciliation require matching board ID
+and name; diagnostics without an ID are unknown. Disconnection events older
+than the current board record are ignored.
 
 The trusted website server can open `/internal/subscriptions` as a WebSocket
 with its normal identity headers, then send `subscribe` or `unsubscribe`

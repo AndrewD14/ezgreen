@@ -809,11 +809,14 @@ describe.skipIf(!enabled)("database migrations", () =>
         });
         const outputSnapshot: ParserSnapshot = {
           controllerState: "connected",
-          boards: [{ device: "environment-plan", path: "/dev/environment-plan", wasConnected: true,
+          boards: [{ device: "environment-plan", boardId: board, path: "/dev/environment-plan", wasConnected: true,
             status: "connected", maintenanceDisabled: false, outputStatus: "warning", readings: [], errors: [] }],
         };
         expect(await reconcileOutputAlerts(pool, outputSnapshot)).toBe(false);
         outputSnapshot.boards[0].outputStatus = "alert";
+        outputSnapshot.boards[0].boardId = "9223372036854775807";
+        expect(await reconcileOutputAlerts(pool, outputSnapshot)).toBe(false);
+        outputSnapshot.boards[0].boardId = board;
         expect(await reconcileOutputAlerts(pool, outputSnapshot)).toBe(true);
         expect(await reconcileOutputAlerts(pool, outputSnapshot)).toBe(false);
         expect((await pool.query(`SELECT kind, category FROM alerts WHERE parser_inactive_board = 'environment-plan'
@@ -821,6 +824,9 @@ describe.skipIf(!enabled)("database migrations", () =>
         outputSnapshot.boards[0].outputStatus = undefined;
         expect(await reconcileOutputAlerts(pool, outputSnapshot)).toBe(false);
         outputSnapshot.boards[0].outputStatus = "normal";
+        outputSnapshot.boards[0].boardId = null;
+        expect(await reconcileOutputAlerts(pool, outputSnapshot)).toBe(false);
+        outputSnapshot.boards[0].boardId = board;
         expect(await reconcileOutputAlerts(pool, outputSnapshot)).toBe(true);
         expect((await pool.query(`SELECT count(*)::int AS count FROM alerts WHERE parser_inactive_board = 'environment-plan'
           AND closed_at IS NULL`)).rows[0].count).toBe(0);
