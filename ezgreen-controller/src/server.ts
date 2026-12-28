@@ -12,6 +12,7 @@ import { ParserRequestError, requestParserTest, sendParserCommand, setParserMain
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
 import { InitializationBoardNotFound, initializationNotification, storeInitializationStatus } from "./parserInitialization.ts";
+import { DailyScheduleBoardNotFound, dailyScheduleNotification, storeDailyScheduleStatus } from "./parserDailySchedule.ts";
 import { reconcileConfigurationAlerts } from "./configurationAlerts.ts";
 import { decodeRecoveryEvent } from "ezgreen-parser/events";
 import { ParserEventStore } from "./parser/eventStore.ts";
@@ -86,6 +87,7 @@ function validParserNotificationEnvelope(value: unknown): boolean
   if(event.type === "status")
   {
     if(event.component === "initialization") return initializationNotification(event) !== null;
+    if(event.component === "dailySchedule") return dailyScheduleNotification(event) !== null;
     if(event.component === "controller")
       return only(["eventId", "type", "component", "state", "at"]) &&
         (event.state === "connected" || event.state === "disconnected");
@@ -405,6 +407,25 @@ export async function createServer(
       {
         if(error instanceof InitializationBoardNotFound || error instanceof NotificationConflict)
           return reply.code(409).send({ error: { code: "conflict", message: "Initialization status cannot be applied" } });
+        await databaseFailure(request, reply, error);
+        return reply;
+      }
+    }
+    if(isRecord(request.body) && request.body.type === "status" && request.body.component === "dailySchedule")
+    {
+      const event = dailyScheduleNotification(request.body);
+      if(!event) return reply.code(400).send({ error: { code: "validation", message: "Invalid daily schedule status" } });
+      try
+      {
+        if(await storeDailyScheduleStatus(pool, event))
+          void topicHub.publish(["alert"]).catch((error: unknown) =>
+            request.log.error({ err: error }, "Failed to publish daily schedule alert refresh"));
+        return { accepted: true };
+      }
+      catch(error)
+      {
+        if(error instanceof DailyScheduleBoardNotFound || error instanceof NotificationConflict)
+          return reply.code(409).send({ error: { code: "conflict", message: "Daily schedule status cannot be applied" } });
         await databaseFailure(request, reply, error);
         return reply;
       }

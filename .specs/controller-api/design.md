@@ -139,10 +139,12 @@ board ID, planned local day, automatic schedule commands using today's sun times
 identifying any unavailable sun times. Manual schedules and prior-day fallback
 are excluded. The plan is read from a consistent database snapshot; an
 unavailable database or board returns an error. The parser requests and sends
-the plan daily; its failures and missing-sun notices are currently logged, not
-persisted or sent as client alerts. Future schedule mutations need coordination
-with daily delivery to prevent a stale automatic plan from overwriting a newly
-selected manual schedule.
+the plan daily, then reports its result. The Controller records outcomes,
+maintains one open alert per board for failures or missing-sun notices, and
+signals alert topics after commit. Outcome delivery is currently best-effort
+during outages. Future schedule mutations need coordination with daily delivery
+to prevent a stale automatic plan from overwriting a newly selected manual
+schedule.
 
 The parser consumes these plans at initialization and sends status outcomes
 and notices to the Controller. The Controller records the latest status,

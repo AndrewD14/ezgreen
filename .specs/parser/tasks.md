@@ -199,9 +199,10 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   coverage. Initialization delivers the planned schedules. The Controller
   exposes an authenticated daily schedule plan, and the parser validates and
   sends the plan sequentially after earlier replies. PostgreSQL-to-simulator
-  coverage verifies that manual schedules are not sent. Missing sun times and
-  delivery failures are logged, but Controller-owned client alerts and
-  coordination with future schedule mutations remain.
+  coverage verifies that manual schedules are not sent. The Controller persists
+  alerts for missing sun times and delivery failures, and closes them after a
+  clean update. Status delivery during outages and coordination with future
+  schedule mutations remain.
 - [ ] **PT-056 Sun times.** Move sun-time fetching and storage to the
   Controller/API; the parser requests needed sun-time data through its API.
   Keep a rolling 30 days from today, fetch only missing days, and retry failed
@@ -324,8 +325,8 @@ before the parser is considered done:
   times, manual schedules keep their times, and the missing-sun-times
   fallback works.
   Progress: selection, fallback, and location-specific data retrieval are
-  tested in the Controller-owned database test suite; daily reporting remains
-  outstanding.
+  tested in the Controller-owned database test suite. Daily outcomes reach the
+  Controller; durable delivery during outages remains outstanding.
 - [x] **PT-094** Controller client delivery: authenticate loopback requests,
   time out without blocking serial reads, and report failed delivery.
 

@@ -52,7 +52,7 @@ export interface CollectorEvents
   connection: [record: ConnectionRecord];
   status: [event: DeviceStatusEvent];
   deviceError: [event: DeviceErrorEvent];
-  dailyScheduleIssue: [event: { device: string; message: string }];
+  dailyScheduleStatus: [event: { device: string; state: "updated" | "failed"; message: string | null; notices: string[] }];
   outputStatus: [event: { device: string; state: "normal" | "warning" | "alert" | null }];
   initializationIssue: [event: { device: string; message: string }];
   initializationStatus: [event: { device: string; state: "initialized" | "failed"; message: string | null; notices: string[] }];
@@ -404,8 +404,7 @@ export class Collector extends EventEmitter<CollectorEvents>
             !parsed || !["environment.temperatureSchedule", "environment.humiditySchedule", "environment.lightSchedule"]
               .includes(parsed.name)) throw new Error("Controller returned an invalid daily schedule command");
         }
-        for(const notice of plan.notices)
-          this.emit("dailyScheduleIssue", { device: config.name, message: `Zone ${notice.zone} ${notice.type}: ${notice.message}` });
+        const notices = plan.notices.map((notice) => `Zone ${notice.zone} ${notice.type}: ${notice.message}`);
         for(const command of plan.commands)
         {
           if(!this.running || this.devices.get(config.name) !== device || this.initialization.get(config.name) !== state ||
@@ -418,12 +417,14 @@ export class Collector extends EventEmitter<CollectorEvents>
           sending = false;
           applied = true;
         }
+        this.emit("dailyScheduleStatus", { device: config.name, state: "updated", message: null, notices });
       }
       catch(error)
       {
         if(sending || applied) this.failInitialization(config.name, state, error);
-        this.emit("dailyScheduleIssue", {
-          device: config.name, message: error instanceof Error ? error.message : String(error),
+        const message = error instanceof Error ? error.message : String(error);
+        this.emit("dailyScheduleStatus", {
+          device: config.name, state: "failed", message: message || "Daily schedule update failed", notices: [],
         });
       }
       finally

@@ -106,7 +106,7 @@ async function main(): Promise<void>
   });
   collector.on("status", (event) => processor.boardStatus(event));
   collector.on("deviceError", (event) => processor.deviceError(event));
-  collector.on("dailyScheduleIssue", (event) => console.error(`[${event.device}] Daily schedule: ${event.message}`));
+  collector.on("dailyScheduleStatus", (event) => processor.dailyScheduleStatus(event));
   collector.on("initializationIssue", (event) => processor.initializationIssue(event));
   collector.on("initializationStatus", (event) => processor.initializationStatus(event));
 

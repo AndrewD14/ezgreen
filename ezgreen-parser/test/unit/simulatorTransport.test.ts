@@ -112,7 +112,7 @@ describe("simulator transport", () =>
     const connection = once(server, "connection");
     const errors = vi.fn();
     const initializationStatus = vi.fn();
-    collector.on("dailyScheduleIssue", errors);
+    collector.on("dailyScheduleStatus", errors);
     collector.on("initializationStatus", initializationStatus);
     let peer: Socket | undefined;
     try
@@ -185,7 +185,7 @@ describe("simulator transport", () =>
         port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
     });
     const issues = vi.fn();
-    collector.on("dailyScheduleIssue", issues);
+    collector.on("dailyScheduleStatus", issues);
     try
     {
       await collector.start();
@@ -197,7 +197,9 @@ describe("simulator transport", () =>
       const before = simulator.boards[0].commandHistory().commands.length;
       await collector.syncDailySchedules();
       expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
-      expect(issues).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("No usable sunrise") }));
+      expect(issues).toHaveBeenCalledWith(expect.objectContaining({
+        state: "updated", notices: [expect.stringContaining("No usable sunrise")],
+      }));
     }
     finally
     {

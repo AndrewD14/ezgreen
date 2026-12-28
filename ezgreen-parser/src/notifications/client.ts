@@ -9,6 +9,8 @@ export type ParserNotification = (
   | { type: "status"; component: "controller"; state: "connected" | "disconnected"; at: string }
   | { type: "status"; component: "initialization"; board: string; state: "initialized" | "failed";
       message: string | null; notices: string[]; at: string }
+  | { type: "status"; component: "dailySchedule"; board: string; state: "updated" | "failed";
+      message: string | null; notices: string[]; at: string }
 ) & { eventId?: string };
 
 export interface NotificationPublisher

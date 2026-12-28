@@ -8,6 +8,7 @@ export class EventProcessor
 {
   private controllerState: "connected" | "disconnected" | null = null;
   private readonly initializationTimes = new Map<string, number>();
+  private readonly dailyScheduleTimes = new Map<string, number>();
 
   constructor(
     private readonly eventSink: ReadingSink | null,
@@ -57,6 +58,18 @@ export class EventProcessor
     this.initializationTimes.set(event.device, timestamp);
     this.notify({
       type: "status", component: "initialization", board: event.device, state: event.state,
+      message: event.message, notices: event.notices, at: new Date(timestamp).toISOString(),
+    });
+  }
+
+  dailyScheduleStatus(event: { device: string; state: "updated" | "failed"; message: string | null; notices: string[] }): void
+  {
+    const timestamp = Math.max(Date.now(), (this.dailyScheduleTimes.get(event.device) ?? 0) + 1);
+    this.dailyScheduleTimes.set(event.device, timestamp);
+    if(event.message) console.error(`[${event.device}] Daily schedule: ${event.message}`);
+    for(const notice of event.notices) console.error(`[${event.device}] Daily schedule: ${notice}`);
+    this.notify({
+      type: "status", component: "dailySchedule", board: event.device, state: event.state,
       message: event.message, notices: event.notices, at: new Date(timestamp).toISOString(),
     });
   }
