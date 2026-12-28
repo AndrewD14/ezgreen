@@ -56,6 +56,10 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   Serve the last committed snapshot for parser initialization/reconnect.
   Never change the cache or send a board command for an uncommitted mutation
   (API-037).
+  Progress: the environmental planner loads hardware, zone settings, and
+  schedules together in one repeatable-read transaction and rejects incomplete
+  configurations. It is not yet cached or exposed to the parser, and
+  date-dependent automatic schedules must be refreshed when served.
 
 ## 2. Identity, permissions, and errors
 

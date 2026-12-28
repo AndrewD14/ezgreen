@@ -23,7 +23,7 @@ import { NotificationClient, type ParserNotification } from "../../ezgreen-parse
 import { loadSchedulePlan } from "../src/sun/schedules.ts";
 import { loadBoardRegistry } from "../src/parser/boardRegistry.ts";
 import { loadPlantConfiguration } from "../src/parser/plantConfiguration.ts";
-import { loadEnvironmentHardware } from "../src/parser/environmentHardware.ts";
+import { loadEnvironmentConfiguration, loadEnvironmentHardware } from "../src/parser/environmentHardware.ts";
 import { loadWindowConfiguration } from "../src/parser/windowConfiguration.ts";
 import { RecoveryJournal } from "../../ezgreen-parser/src/recovery/journal.js";
 import { RecoveryQueue } from "../../ezgreen-parser/src/recovery/queue.js";
@@ -534,6 +534,61 @@ describe.skipIf(!enabled)("database migrations", () =>
       expect(plan.notices).toEqual([
         { device: "plan-missing-board", message: expect.stringContaining("not configured") },
       ]);
+      await expect(loadEnvironmentConfiguration(pool, board, { lat: 1, lng: 2 }, new Date(2026, 4, 10, 12)))
+        .rejects.toThrow("Missing or invalid day cool-on");
+      await pool.query(`UPDATE zones SET day_cool_on = 80, day_cool_off = 75,
+        night_cool_on = 78, night_cool_off = 73, day_heat_on = 65, day_heat_off = 70,
+        night_heat_on = 60, night_heat_off = 65, stage2_temperature_differential = 2,
+        stage2_delay_seconds = 30, day_humidity_target = 55, night_humidity_target = 60,
+        light_threshold = 150, light_interval_ms = 4294967296, climate_interval_ms = 2000,
+        automatic_cooling = true, automatic_heating = false, automatic_humidity = true,
+        automatic_lighting = false WHERE id = $1`, [zone]);
+      await expect(loadEnvironmentConfiguration(pool, board, { lat: 1, lng: 2 }, new Date(2026, 4, 10, 12)))
+        .rejects.toThrow("Incomplete schedules");
+      await pool.query(`INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start)
+        VALUES ($1, 'temperature', 'automatic', NULL, NULL),
+          ($1, 'humidity', 'manual', '07:15', '20:45'), ($1, 'light', 'manual', '08:00', '21:00')`, [zone]);
+      await expect(loadEnvironmentConfiguration(pool, board, { lat: 1, lng: 2 }, new Date(2026, 4, 10, 12)))
+        .rejects.toThrow("without usable sunrise and sunset");
+      await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
+        VALUES ('2026-05-09', 1, 2, 'UTC', '+00:00', 'normal', $1, $2, '{}')`, [
+        new Date(2026, 4, 9, 6, 20), new Date(2026, 4, 9, 20, 40),
+      ]);
+      const full = await loadEnvironmentConfiguration(pool, board, { lat: 1, lng: 2 }, new Date(2026, 4, 10, 12));
+      expect(full.commands).toEqual([
+        ...plan.commands,
+        "sC;3;80;75;78;73\n", "sH;3;65;70;60;65;2;30\n", "sM;3;55;60\n",
+        "sD;3;150\n", "zl;3;4294967296\n", "zt;3;2000\n",
+        "Ht;3;7;15;20;45\n", "sL;3;8;0;21;0\n", "Tt;3;6;20;20;40\n",
+        "ec;3;1\n", "eh;3;0\n", "eH;3;1\n", "eL;3;0\n",
+      ]);
+      expect(full.hardwareNotices).toEqual(plan.notices);
+      expect(full.scheduleNotices).toEqual([
+        { zone: 3, type: "temperature", message: expect.stringContaining("2026-05-09") },
+      ]);
+      const snapshotClient = await pool.connect();
+      const originalQuery = snapshotClient.query.bind(snapshotClient);
+      const querySpy = vi.spyOn(snapshotClient, "query");
+      querySpy.mockImplementationOnce((...args) => originalQuery(...args));
+      querySpy.mockImplementationOnce(async (...args) => {
+        const result = await originalQuery(...args);
+        await pool.query("UPDATE zones SET day_cool_on = 82 WHERE id = $1", [zone]);
+        return result;
+      });
+      const connectSpy = vi.spyOn(pool, "connect").mockResolvedValueOnce(snapshotClient);
+      try
+      {
+        const consistent = await loadEnvironmentConfiguration(pool, board, { lat: 1, lng: 2 }, new Date(2026, 4, 10, 12));
+        expect(consistent.commands).toContain("sC;3;80;75;78;73\n");
+      }
+      finally
+      {
+        connectSpy.mockRestore();
+        querySpy.mockRestore();
+      }
+      expect((await loadEnvironmentConfiguration(pool, board, { lat: 1, lng: 2 }, new Date(2026, 4, 10, 12))).commands)
+        .toContain("sC;3;82;75;78;73\n");
+      expect(full.commands).toContain("sC;3;80;75;78;73\n");
       const simulator = new Simulator([{ name: "environment-plan", type: "environment", port: 0 }], 0);
       await simulator.start();
       const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
@@ -543,13 +598,18 @@ describe.skipIf(!enabled)("database migrations", () =>
       try
       {
         await once(socket, "connect");
-        socket.write(plan.commands.join("") + "di;F;1\ndi;T;4\ndi;T;5\ndi;h;2\ndi;l;1\ndn\n");
+        socket.write(full.commands.join("") + "di;F;1\ndi;T;4\ndi;T;5\ndi;h;2\ndi;l;1\ndn\n");
         await vi.waitFor(() => expect(lines).toContain("cfgok"));
         expect(lines).toContain("dF;1;1;2;3;3");
         expect(lines).toContain("dT;4;2;3;1;2;6;1;2;7");
         expect(lines).toContain("dT;5;1;3;1;2;8;0;0;0");
         expect(lines).toContain("dh;2;c;1;2;2;3;4;4");
         expect(lines).toContain("dl;1;1;2;4;3;2;3");
+        expect(simulator.boards[0].environmentZoneSettings()).toContainEqual(
+          { zone: 3, type: "lightInterval", values: [4294967296] },
+        );
+        expect(simulator.boards[0].environmentSchedules()).toHaveLength(3);
+        expect(simulator.boards[0].environmentAutomaticControls()).toHaveLength(4);
         expect(lines.some((line) => /^(?:U101|E\d{3});/.test(line))).toBe(false);
       }
       finally

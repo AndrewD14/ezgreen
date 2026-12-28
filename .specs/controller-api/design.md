@@ -111,6 +111,15 @@ initialization and reconnect requests may use the cached last-committed
 snapshot. The parser serializes board commands and reports the result; it does
 not read PostgreSQL or decide that a database mutation succeeded.
 
+The environmental configuration planner combines hardware, zone settings,
+and schedules from one repeatable-read database snapshot. It rejects missing
+set points, flags, schedules, or usable automatic sun times rather than
+sending a partial plan. Hardware omissions and prior-day sun-time fallback
+are returned as notices. Automatic controls are ordered after settings and
+schedules. This planner is not yet connected to the cache or parser; its
+date-dependent schedule commands cannot be served indefinitely without
+refreshing their effective times.
+
 When PostgreSQL is unavailable, the Controller sends one database-outage
 notice to already-authorized website and mobile clients. This emergency notice
 is an exception to store-before-signal: it cannot depend on a working database
