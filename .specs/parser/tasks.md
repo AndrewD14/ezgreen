@@ -223,7 +223,7 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   sensors, and do not monitor boards without enabled in-scope sensors
   (PAR-034). The relationship between configured intervals and the sensor
   cycle, including when no interval is configured, needs confirmation.
-- [ ] **PT-059 Deferred watering protocol.** Keep watering and tank-level
+- [x] **PT-059 Deferred watering protocol.** Keep watering and tank-level
   command definitions for the later design, but do not configure, control, or
   test pumps, valves, or tank-level sensors now. Soil-moisture configuration,
   readings, and developer tests remain in scope.
