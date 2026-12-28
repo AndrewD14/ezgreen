@@ -992,6 +992,42 @@ export async function createServer(
       return reply;
     }
   });
+  app.get<{ Querystring: Record<string, unknown> }>("/internal/dashboard/sun", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    if(!isRecord(request.query) || Object.keys(request.query).length)
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid dashboard sun request" } });
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    try
+    {
+      const { rows } = await pool.query<{
+        asOf: Date; day: string; status: "normal" | "midnight_sun" | "polar_night" | null;
+        sunrise: Date | null; sunset: Date | null; usable: boolean;
+      }>(`
+        WITH period AS (
+          SELECT transaction_timestamp() AS "asOf",
+            (transaction_timestamp() AT TIME ZONE $1)::date AS day
+        )
+        SELECT period."asOf", to_char(period.day, 'YYYY-MM-DD') AS day, s.sun_status AS status,
+          s.sunrise, s.sunset,
+          COALESCE(s.sun_status = 'normal' AND s.sunrise IS NOT NULL AND s.sunset IS NOT NULL
+            AND s.sunrise < s.sunset AND (s.sunrise AT TIME ZONE $1)::date = period.day
+            AND (s.sunset AT TIME ZONE $1)::date = period.day, false) AS usable
+        FROM period LEFT JOIN sun_times s ON s.day = period.day AND s.lat = $2::double precision AND s.lng = $3::double precision
+      `, [timeZone, sunTimesSettings?.lat ?? null, sunTimesSettings?.lng ?? null]);
+      const row = rows[0];
+      if(!row) throw new Error("Missing dashboard sun result");
+      const status = !sunTimesSettings ? "not_configured" : !row.status ? "missing" :
+        row.status === "normal" && !row.usable ? "invalid" : row.status;
+      return { asOf: row.asOf, day: row.day, timeZone, status,
+        sunrise: status === "invalid" ? null : row.sunrise, sunset: status === "invalid" ? null : row.sunset };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
   app.get<{ Params: { id: string }; Querystring: Record<string, unknown> }>("/internal/zones/:id/climate-history", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;

@@ -2576,6 +2576,65 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally { await app.close(); }
   }, 30000);
 
+  it("returns today's configured sun times with explicit unavailable and polar states", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const otherPool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret, pool, null, null, pool, null, null, { lat: 41.564321, lng: -71.765432 });
+    const unconfigured = await createServer(otherPool, secret);
+    try
+    {
+      const users = await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('dashboard-sun-user', true, 'F', false), ('dashboard-sun-admin', true, 'F', false) RETURNING id, display_name`);
+      for(const row of users.rows)
+      {
+        const code = row.display_name === "dashboard-sun-admin" ? "ADMIN" : "USER";
+        const found = await pool.query("SELECT id FROM roles WHERE code = $1 AND deleted_at IS NULL", [code]);
+        const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ($1) RETURNING id", [code])).rows[0].id;
+        await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [row.id, role]);
+      }
+      const user = users.rows.find((row) => row.display_name === "dashboard-sun-user").id;
+      const admin = users.rows.find((row) => row.display_name === "dashboard-sun-admin").id;
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const url = "/internal/dashboard/sun";
+      expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+      expect((await app.inject({ method: "GET", url: `${url}?unexpected=1`, headers })).statusCode).toBe(400);
+      expect((await unconfigured.inject({ method: "GET", url, headers })).json()).toMatchObject({
+        status: "not_configured", sunrise: null, sunset: null,
+      });
+      expect((await app.inject({ method: "GET", url, headers })).json()).toMatchObject({
+        status: "missing", sunrise: null, sunset: null,
+      });
+      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const inserted = await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
+        SELECT (now() AT TIME ZONE $1)::date, 41.564321, -71.765432, $1, 'test', 'normal',
+          ((now() AT TIME ZONE $1)::date::timestamp + interval '6 hours') AT TIME ZONE $1,
+          ((now() AT TIME ZONE $1)::date::timestamp + interval '18 hours') AT TIME ZONE $1, '{}'::jsonb
+        RETURNING to_char(day, 'YYYY-MM-DD') AS day, sunrise, sunset`, [timeZone]);
+      const response = await app.inject({ method: "GET", url, headers });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        status: "normal", timeZone, day: inserted.rows[0].day,
+        sunrise: inserted.rows[0].sunrise.toISOString(), sunset: inserted.rows[0].sunset.toISOString(),
+      });
+      expect(Number.isFinite(Date.parse(response.json().asOf))).toBe(true);
+      expect((await app.inject({ method: "GET", url, headers: { ...headers, "x-ezgreen-user-id": admin } })).statusCode).toBe(200);
+      await pool.query("UPDATE sun_times SET sunrise = sunset WHERE lat = 41.564321 AND lng = -71.765432");
+      expect((await app.inject({ method: "GET", url, headers })).json()).toMatchObject({
+        status: "invalid", sunrise: null, sunset: null,
+      });
+      await pool.query(`UPDATE sun_times SET sun_status = 'polar_night', sunrise = NULL, sunset = NULL
+        WHERE lat = 41.564321 AND lng = -71.765432`);
+      expect((await app.inject({ method: "GET", url, headers })).json()).toMatchObject({
+        status: "polar_night", sunrise: null, sunset: null,
+      });
+      await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
+      expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);
+    }
+    finally { await app.close(); await unconfigured.close(); }
+  }, 30000);
+
   it("returns separate stored zone readings with conservative live status", async () =>
   {
     const pool = createPool({ ...settings, database });

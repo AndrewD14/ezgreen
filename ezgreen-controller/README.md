@@ -346,6 +346,12 @@ or a newer unmatched value, makes live status unknown. The parser API must be
 configured for live status; the endpoint does not expose parser cache data.
 History, today's sun times, and attention details are separate reads.
 
+`GET /internal/dashboard/sun` returns the server time, local date, time zone,
+and today's stored sunrise and sunset for the configured location. Its status
+is `normal`, `midnight_sun`, `polar_night`, `missing`, `invalid`, or
+`not_configured`; missing or invalid values are not invented. Refetch at local
+midnight. Sun data attribution: https://sunrise-sunset.org/.
+
 `POST /internal/alerts/{id}/acknowledge` records the first acknowledgement
 without closing the alert or clearing a board error. `GET` and `PUT` on
 `/internal/me/notifications-enabled` read and change the signed-in user's

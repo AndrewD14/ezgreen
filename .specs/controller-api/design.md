@@ -449,6 +449,13 @@ It excludes readings without a captured zone ID and reports null for periods
 without readings. These are sample averages, not time-weighted values or live
 status. Current readings, the combined dashboard response, and clients remain.
 
+`GET /internal/dashboard/sun` returns the server timestamp, local date, time
+zone, and the configured location's stored sunrise and sunset for that date.
+Status distinguishes normal, midnight sun, polar night, missing, invalid, and
+unconfigured data. Invalid normal times are not returned as actual sun times;
+the climate-history fallback is not presented as sunrise or sunset. Clients
+refetch when the server-local date changes.
+
 ## Environment configuration
 
 `GET /internal/environment/config` returns stored active zone settings and
