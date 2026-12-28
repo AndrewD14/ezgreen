@@ -1816,6 +1816,117 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally { await app.close(); }
   }, 30000);
 
+  it("tests only eligible assigned moisture sensors through their plant", async () =>
+  {
+    const forwarded: { secret: string | undefined; board: string; command: string }[] = [];
+    let response: { status: number; body: object } = {
+      status: 200, body: { status: "reply", message: { kind: "plantMoisture", plant: 42, value: 2.25 } },
+    };
+    const parser = createHttpServer((request, reply) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { board: string; command: string };
+        forwarded.push({ secret: request.headers["x-ezgreen-parser-api-secret"] as string | undefined, ...payload });
+        reply.writeHead(response.status, { "content-type": "application/json" });
+        reply.end(JSON.stringify(response.body));
+      });
+    });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const app = await createServer(pool, secret, pool, { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret });
+    try
+    {
+      const users = await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('sensor-test-admin', true, 'F', false), ('sensor-test-user', true, 'F', false) RETURNING id, display_name`);
+      const adminUser = users.rows.find((row) => row.display_name === "sensor-test-admin").id;
+      const regularUser = users.rows.find((row) => row.display_name === "sensor-test-user").id;
+      for(const [id, code] of [[adminUser, "ADMIN"], [regularUser, "USER"]])
+      {
+        const found = await pool.query("SELECT id FROM roles WHERE code = $1 AND deleted_at IS NULL", [code]);
+        const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ($1) RETURNING id", [code])).rows[0].id;
+        await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [id, role]);
+      }
+      const boards = await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('sensor-test-board', 'plant', 'sensor-test-port', 1000000),
+          ('sensor-test-other-board', 'plant', 'sensor-test-other-port', 1000000) RETURNING id, name`);
+      const board = boards.rows.find((row) => row.name === "sensor-test-board").id;
+      const otherBoard = boards.rows.find((row) => row.name === "sensor-test-other-board").id;
+      const plant = (await pool.query(`INSERT INTO plants (name, device, plant, board_id)
+        VALUES ('sensor-test-plant', 'sensor-test-board', 42, $1) RETURNING id`, [board])).rows[0].id;
+      const devices = await pool.query(`INSERT INTO devices (name, device_type, board_id, assigned_plant_id)
+        VALUES ('sensor-test-assigned', 'moisture_sensor', $1, $2),
+          ('sensor-test-unassigned', 'moisture_sensor', $1, NULL),
+          ('sensor-test-deferred', 'water_level_sensor', $1, NULL),
+          ('sensor-test-no-board', 'moisture_sensor', NULL, NULL) RETURNING id, name`, [board, plant]);
+      const id = (name: string) => devices.rows.find((row) => row.name === name).id;
+      const sensor = id("sensor-test-assigned");
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": adminUser };
+      const send = (deviceId: string, extra: object = {}) => app.inject({
+        method: "POST", url: `/internal/admin/devices/${deviceId}/test`, headers, ...extra,
+      });
+      expect((await app.inject({ method: "POST", url: `/internal/admin/devices/${sensor}/test` })).statusCode).toBe(401);
+      expect((await send(sensor, { headers: { ...headers, "x-ezgreen-user-id": regularUser } })).statusCode).toBe(403);
+      expect((await send("0")).statusCode).toBe(400);
+      expect((await send(sensor, { payload: { command: "sp;99" } })).statusCode).toBe(400);
+      expect((await send("9223372036854775807")).statusCode).toBe(404);
+      expect((await send(id("sensor-test-unassigned"))).json().error.code).toBe("unassigned");
+      expect((await send(id("sensor-test-deferred"))).json().error.code).toBe("unsupported-device");
+      expect((await send(id("sensor-test-no-board"))).json().error.code).toBe("no-board");
+      await pool.query("UPDATE devices SET enabled = false WHERE id = $1", [sensor]);
+      expect((await send(sensor)).json().error.code).toBe("disabled");
+      await pool.query("UPDATE devices SET enabled = true WHERE id = $1", [sensor]);
+      await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [board]);
+      expect((await send(sensor)).json().error.code).toBe("board-disabled");
+      await pool.query("UPDATE boards SET maintenance_disabled = false WHERE id = $1", [board]);
+      await pool.query("UPDATE boards SET enabled = false WHERE id = $1", [board]);
+      expect((await send(sensor)).json().error.code).toBe("board-disabled");
+      await pool.query("UPDATE boards SET enabled = true, deleted_at = now() WHERE id = $1", [board]);
+      expect((await send(sensor)).json().error.code).toBe("no-board");
+      await pool.query("UPDATE boards SET deleted_at = NULL WHERE id = $1", [board]);
+      await pool.query("UPDATE plants SET board_id = $1 WHERE id = $2", [otherBoard, plant]);
+      expect((await send(sensor)).json().error.code).toBe("invalid-assignment");
+      await pool.query("UPDATE plants SET board_id = $1 WHERE id = $2", [board, plant]);
+      await pool.query("UPDATE plants SET device = 'wrong-board' WHERE id = $1", [plant]);
+      expect((await send(sensor)).json().error.code).toBe("invalid-assignment");
+      await pool.query("UPDATE plants SET device = 'sensor-test-board' WHERE id = $1", [plant]);
+      await pool.query("UPDATE plants SET deleted_at = now() WHERE id = $1", [plant]);
+      expect((await send(sensor)).json().error.code).toBe("unassigned");
+      await pool.query("UPDATE plants SET deleted_at = NULL WHERE id = $1", [plant]);
+      await pool.query("UPDATE devices SET deleted_at = now() WHERE id = $1", [sensor]);
+      expect((await send(sensor)).statusCode).toBe(404);
+      await pool.query("UPDATE devices SET deleted_at = NULL WHERE id = $1", [sensor]);
+      expect(forwarded).toEqual([]);
+      expect((await send(sensor)).json()).toEqual(response.body);
+      expect(forwarded).toEqual([{ secret: parserSecret, board: "sensor-test-board", command: "sp;42" }]);
+      for(const result of [
+        { status: 422, body: { status: "boardError", message: { kind: "error", code: "P007" } } },
+        { status: 504, body: { status: "timeout" } },
+        { status: 409, body: { status: "disconnected" } },
+      ])
+      {
+        response = result;
+        const actual = await send(sensor);
+        expect(actual.statusCode).toBe(result.status);
+        expect(actual.json()).toEqual(result.body);
+      }
+      response = { status: 409, body: { error: { code: "unavailable" } } };
+      const unavailable = await send(sensor);
+      expect(unavailable.statusCode).toBe(409);
+      expect(unavailable.json().error.code).toBe("board-unavailable");
+    }
+    finally
+    {
+      await app.close();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+    }
+  }, 30000);
+
   it("reads active plant configuration without claiming current board or sensor state", async () =>
   {
     const pool = createPool({ ...settings, database });

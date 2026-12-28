@@ -9,13 +9,14 @@ import { databaseConnectionFailure, databaseFailure } from "./errors.ts";
 import { downloadHistory, historyWindowPositions, recentHistoryKinds,
   type RecentHistoryKind, type RecentHistorySelection } from "./history/download.ts";
 import { readParserDiagnostics } from "./parserDiagnostics.ts";
-import { ParserRequestError, requestParserTest, sendParserCommand, setParserMaintenance } from "./parserClient.ts";
+import { ParserRequestError, requestParserTest, sendParserCommand, setParserMaintenance, type ParserTestResult } from "./parserClient.ts";
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
 import { InitializationBoardNotFound, initializationNotification } from "./parserInitialization.ts";
 import { DailyScheduleBoardNotFound, dailyScheduleNotification } from "./parserDailySchedule.ts";
 import { reconcileConfigurationAlerts } from "./configurationAlerts.ts";
 import { decodeRecoveryEvent, type RecoveryJournal } from "ezgreen-parser/events";
+import { formatCommand } from "ezgreen-parser/protocol";
 import { ParserEventStore } from "./parser/eventStore.ts";
 import { publishParserEvent } from "./parser/eventNotifications.ts";
 import { ParserEventProcessor } from "./parser/eventProcessor.ts";
@@ -150,6 +151,12 @@ function parserRequestFailure(request: FastifyRequest, reply: FastifyReply, erro
   }
   request.log.warn({ code: error instanceof Error ? error.name : "UNKNOWN" }, `Parser ${action} unavailable`);
   return reply.code(503).send({ error: { code: "parser", message: `Parser ${action} is unavailable` } });
+}
+
+function parserTestStatus(result: ParserTestResult): number
+{
+  return result.status === "timeout" ? 504 : result.status === "disconnected" ? 409 :
+    result.status === "boardError" ? 422 : 200;
 }
 
 async function parserEventFailure(request: FastifyRequest, reply: FastifyReply, error: unknown): Promise<void>
@@ -524,11 +531,64 @@ export async function createServer(
     try
     {
       const result = await requestParserTest(parserDiagnostics.url, parserDiagnostics.secret, body.board, body.command);
-      const status = result.status === "timeout" ? 504 : result.status === "disconnected" ? 409 :
-        result.status === "boardError" ? 422 : 200;
-      return reply.code(status).send(result);
+      return reply.code(parserTestStatus(result)).send(result);
     }
     catch(error) { return parserRequestFailure(request, reply, error, "test request"); }
+  });
+  app.post<{ Params: { id: string } }>("/internal/admin/devices/:id/test", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id) ||
+      (request.body !== undefined && (!isRecord(request.body) || Object.keys(request.body).length !== 0)))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid device test request" } });
+    if(!parserDiagnostics)
+      return reply.code(503).send({ error: { code: "parser", message: "Parser command API is not configured" } });
+    let device: {
+      type: string; enabled: boolean; boardName: string | null; boardType: string | null;
+      boardEnabled: boolean | null; boardMaintenance: boolean | null; boardDeleted: Date | null;
+      plantNumber: number | null; plantBoardId: string | null; deviceBoardId: string | null;
+      recordedBoard: string | null; plantDeleted: Date | null;
+    } | undefined;
+    try
+    {
+      const { rows } = await pool.query<NonNullable<typeof device>>(`
+        SELECT d.device_type AS type, d.enabled, d.board_id AS "deviceBoardId",
+          b.name AS "boardName", b.board_type AS "boardType", b.enabled AS "boardEnabled",
+          b.maintenance_disabled AS "boardMaintenance", b.deleted_at AS "boardDeleted",
+          p.plant AS "plantNumber", p.board_id AS "plantBoardId", p.device AS "recordedBoard",
+          p.deleted_at AS "plantDeleted"
+        FROM devices d LEFT JOIN boards b ON b.id = d.board_id
+          LEFT JOIN plants p ON p.id = d.assigned_plant_id
+        WHERE d.id = $1::bigint AND d.deleted_at IS NULL
+      `, [request.params.id]);
+      device = rows[0];
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    if(!device) return reply.code(404).send({ error: { code: "not_found", message: "Device not found" } });
+    if(device.type !== "moisture_sensor")
+      return reply.code(409).send({ error: { code: "unsupported-device", message: "Device test is not available for this type" } });
+    if(!device.enabled)
+      return reply.code(409).send({ error: { code: "disabled", message: "Device is disabled" } });
+    if(!device.boardName || device.boardDeleted)
+      return reply.code(409).send({ error: { code: "no-board", message: "Device has no active board" } });
+    if(!device.boardEnabled || device.boardMaintenance)
+      return reply.code(409).send({ error: { code: "board-disabled", message: "Board is disabled" } });
+    if(device.plantNumber === null || device.plantDeleted)
+      return reply.code(409).send({ error: { code: "unassigned", message: "Moisture sensor is not assigned to an active plant" } });
+    if(device.boardType !== "plant" || device.plantBoardId !== device.deviceBoardId ||
+      device.recordedBoard !== device.boardName || !Number.isSafeInteger(device.plantNumber) || device.plantNumber < 0)
+      return reply.code(409).send({ error: { code: "invalid-assignment", message: "Plant and sensor board assignments do not match" } });
+    try
+    {
+      const command = formatCommand("plant.readPlant", device.plantNumber).slice(0, -1);
+      const result = await requestParserTest(parserDiagnostics.url, parserDiagnostics.secret, device.boardName, command);
+      return reply.code(parserTestStatus(result)).send(result);
+    }
+    catch(error) { return parserRequestFailure(request, reply, error, "device test"); }
   });
   app.post("/internal/admin/parser/command", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");

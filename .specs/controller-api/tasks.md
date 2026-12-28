@@ -314,6 +314,9 @@ reports partial failures (API-015, API-019).
   having no board in the same database change; device disable sends the
   type's remove command and enable sends its add command; Test; calibration;
   board-wide settings (WEB-080–089, API-023, API-024, API-033).
+  Progress: ADMIN can test an eligible moisture sensor through its assigned
+  plant, with reply, board-error, timeout, and disconnect outcomes. Other
+  device-specific tests and management actions remain.
 - [ ] **CT-049 Users.** Create, disable, and remove users and set their
   roles (WEB-091).
 - [ ] **CT-050 Notification preferences.** Read and change only your own

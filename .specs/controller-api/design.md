@@ -387,7 +387,14 @@ timeout, and disconnect outcomes are forwarded with their corresponding HTTP
 status; unavailable parser calls return sanitized errors. The parser validates
 commands by board type and allows only its supported test-request commands on
 the test route.
-Application action-to-command mapping and the developer UI remain
+`POST /internal/admin/devices/{id}/test` currently supports moisture sensors:
+it checks the stored device, board, and active plant assignment, derives
+`sp;plant` without accepting a caller-supplied command, and forwards the
+parser's reply, board error, timeout, or disconnect. A disabled device or
+board, missing board, unassigned sensor, or mismatched assignment is rejected
+before sending. The parser independently rejects disconnected or uninitialized
+boards. This read-only test does not stage commands during an outage. Other
+device test actions, action-to-command mapping, and the developer UI remain
 unimplemented.
 
 `GET /internal/admin/inventory` returns active boards and devices from one
