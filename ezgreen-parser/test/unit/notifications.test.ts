@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { NotificationClient, type ParserNotification } from "../../src/notifications/client.js";
 import { EventProcessor } from "../../src/notifications/eventProcessor.js";
+import { messageKey, parseMessage } from "../../src/serial/serialProtocol.js";
 
 const notificationSecret = "test-parser-notification-secret-0123456789";
 
@@ -10,6 +11,34 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("Controller notification client", () =>
 {
+  it("does not duplicate notifications already handled by the Controller", async () =>
+  {
+    const outcome = { changed: true, notificationsHandled: true as const };
+    const sink = {
+      reading: vi.fn().mockResolvedValue(outcome),
+      unparsed: vi.fn().mockResolvedValue(outcome),
+      connection: vi.fn().mockResolvedValue(outcome),
+      close: vi.fn(),
+    };
+    const notifications = vi.fn();
+    const consoleSink = { reading: vi.fn(), unparsed: vi.fn(), connection: vi.fn(), close: vi.fn() };
+    const processor = new EventProcessor(sink, { send: notifications }, consoleSink);
+    const at = new Date("2026-01-01T00:00:00.000Z");
+    const message = parseMessage("pm;1;4200;0;123");
+    expect(await processor.reading({
+      device: "board", key: messageKey(message), kind: message.kind,
+      line: "pm;1;4200;0;123", message, receivedAt: at,
+    })).toBe(true);
+    expect(await processor.unparsed({
+      device: "board", path: "port", line: "bad", reason: "invalid", receivedAt: at, gapMs: 1, chunkBytes: 3,
+    })).toBe(true);
+    expect(await processor.connection({ device: "board", path: "port", event: "connected", at })).toBe(true);
+    expect(notifications.mock.calls.map(([event]) => event.type)).toEqual(["status"]);
+    expect(consoleSink.reading).toHaveBeenCalledOnce();
+    expect(consoleSink.unparsed).toHaveBeenCalledOnce();
+    expect(consoleSink.connection).toHaveBeenCalledOnce();
+  });
+
   it("orders initialization failure and recovery notifications for the same board", () =>
   {
     vi.useFakeTimers();

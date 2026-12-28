@@ -126,10 +126,12 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   `dfcfg` events open a default-configuration alert and `cfgok` closes it via
   the distinct `configurationComplete` notification; a database monitor
   reconciles missed notifications. Committed water-level changes are verified
-  against PostgreSQL before signaling the plant topic. The parser now submits
-  typed records to the Controller before its separate change/alert
-  notification; connection and unparsed events are stored and verified, but
-  diagnostic topic refresh mapping and outage durability remain.
+  against PostgreSQL before signaling the plant topic. The Controller now
+  maps committed typed records to their reading refreshes and board or
+  configuration alerts, and tells updated parsers not to send duplicate
+  notifications. The parser still supports older Controllers. Connection and
+  unparsed events are stored, but diagnostic topic refresh mapping and durable
+  outage handling remain. Refresh delivery is best-effort, not exactly once.
 - [ ] **CT-023 Topics and relay.** Map each change to its broad and narrow
   topics (the website's "Page topics" table), authorize subscriptions,
   remove them when permissions change, and relay refresh-only signals to

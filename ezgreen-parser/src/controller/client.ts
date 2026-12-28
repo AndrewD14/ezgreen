@@ -1,6 +1,7 @@
 import type { BoardType } from "../serial/boardType.js";
 import type { RecoveryEvent } from "../recovery/record.js";
 import { validPlantId } from "../sinks/sink.js";
+import type { ControllerEventResult } from "../sinks/sink.js";
 import { parseCommand, type CommandName } from "../serial/commands.js";
 
 export class ControllerTransportError extends Error
@@ -255,7 +256,7 @@ export class ParserControllerClient
     };
   }
 
-  async submitEvent(event: RecoveryEvent): Promise<boolean>
+  async submitEvent(event: RecoveryEvent): Promise<boolean | ControllerEventResult>
   {
     let response: Response;
     try
@@ -285,8 +286,10 @@ export class ParserControllerClient
       if(error instanceof SyntaxError) throw new Error("Controller returned invalid parser event JSON");
       throw error;
     }
-    if(!isRecord(body) || body.accepted !== true || typeof body.changed !== "boolean")
+    if(!isRecord(body) || body.accepted !== true || typeof body.changed !== "boolean" ||
+      (body.notificationsHandled !== undefined && body.notificationsHandled !== true))
       throw new Error("Controller returned an invalid parser event result");
+    if(body.notificationsHandled === true) return { changed: body.changed, notificationsHandled: true };
     return body.changed;
   }
 }

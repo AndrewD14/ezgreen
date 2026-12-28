@@ -40,11 +40,17 @@ export interface ConnectionRecord
   at: Date;
 }
 
+export interface ControllerEventResult
+{
+  changed: boolean;
+  notificationsHandled: true;
+}
+
 /** Return false for an unchanged reading; reject on failure to stop later sinks. */
 export interface ReadingSink
 {
-  reading(record: ReadingRecord, eventId?: string): Promise<void | boolean> | void | boolean;
-  unparsed(record: UnparsedRecord, eventId?: string): Promise<void> | void;
-  connection(record: ConnectionRecord, eventId?: string): Promise<void> | void;
+  reading(record: ReadingRecord, eventId?: string): Promise<void | boolean | ControllerEventResult> | void | boolean | ControllerEventResult;
+  unparsed(record: UnparsedRecord, eventId?: string): Promise<void | ControllerEventResult> | void | ControllerEventResult;
+  connection(record: ConnectionRecord, eventId?: string): Promise<void | ControllerEventResult> | void | ControllerEventResult;
   close(): Promise<void>;
 }

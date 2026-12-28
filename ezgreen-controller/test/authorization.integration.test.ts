@@ -16,6 +16,8 @@ import { createServer } from "../src/server.ts";
 import { authorize } from "../src/authorization.ts";
 import { downloadHistory } from "../src/history/download.ts";
 import { EventProcessor } from "../../ezgreen-parser/src/notifications/eventProcessor.ts";
+import { ParserControllerClient } from "../../ezgreen-parser/src/controller/client.ts";
+import { ControllerEventSink } from "../../ezgreen-parser/src/controller/eventSink.ts";
 import { NotificationClient, type ParserNotification } from "../../ezgreen-parser/src/notifications/client.ts";
 import { ParserEventStore } from "../src/parser/eventStore.ts";
 import { messageKey, parseMessage } from "../../ezgreen-parser/src/serial/serialProtocol.ts";
@@ -748,6 +750,40 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await send(notification)).statusCode).toBe(200);
       await vi.waitFor(() => expect(messages).toHaveLength(5));
       expect(messages[4]).toEqual({ type: "refresh", topic: "plant" });
+      const sent: ParserNotification[] = [];
+      const controller = new ParserControllerClient(address.replace("ws:", "http:"), parserSecret);
+      const controllerProcessor = new EventProcessor(new ControllerEventSink(controller), { send: (event) => sent.push(event) });
+      const currentLine = "pm;3;4635;2;125";
+      const current = parseMessage(currentLine);
+      expect(await controllerProcessor.reading({
+        device: "moisture-board", kind: current.kind, key: messageKey(current), line: currentLine,
+        message: current, receivedAt: new Date("2026-01-02T03:04:07.000Z"), plantId,
+      }, randomUUID())).toBe(true);
+      await vi.waitFor(() => expect(messages).toHaveLength(7));
+      expect(messages.slice(5)).toEqual([
+        { type: "refresh", topic: "plant", resourceId: plantId },
+        { type: "refresh", topic: `plant/${plantId}`, resourceId: plantId },
+      ]);
+      expect(sent.filter((event) => event.type === "change" || event.type === "alert")).toEqual([]);
+      const unchanged = parseMessage("pm;3;4635;2;126");
+      expect(await controllerProcessor.reading({
+        device: "moisture-board", kind: unchanged.kind, key: messageKey(unchanged),
+        line: "pm;3;4635;2;126", message: unchanged, receivedAt: new Date("2026-01-02T03:04:08.000Z"), plantId,
+      }, randomUUID())).toBe(true);
+      expect(messages).toHaveLength(7);
+      await pool.query(`ALTER TABLE plant_moisture ADD CONSTRAINT test_reject_moisture
+        CHECK (device <> 'moisture-board') NOT VALID`);
+      try
+      {
+        const failed = parseMessage("pm;3;4700;2;127");
+        expect(await controllerProcessor.reading({
+          device: "moisture-board", kind: failed.kind, key: messageKey(failed),
+          line: "pm;3;4700;2;127", message: failed, receivedAt: new Date("2026-01-02T03:04:09.000Z"), plantId,
+        }, randomUUID())).toBe(false);
+        expect(messages).toHaveLength(7);
+        expect(sent).toContainEqual(expect.objectContaining({ type: "alert", source: "database" }));
+      }
+      finally { await pool.query("ALTER TABLE plant_moisture DROP CONSTRAINT test_reject_moisture"); }
     }
     finally { await app.close(); }
   }, 30000);
@@ -895,6 +931,60 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       });
       expect((await pool.query("SELECT count(*)::integer AS count FROM device_errors WHERE device = 'parser-alert-board'")).rows[0].count).toBe(1);
       expect((await pool.query("SELECT count(*)::integer AS count FROM parser_notification_receipts WHERE event_id = $1", [eventId])).rows[0].count).toBe(1);
+    }
+    finally { await app.close(); }
+  }, 30000);
+
+  it("creates alerts and refreshes topics for committed Controller-owned board events", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const app = await createServer(pool, secret, pool, null, parserSecret);
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('event-owner-admin', true, 'F', false) RETURNING id`)).rows[0].id;
+      const roles = await pool.query("SELECT id FROM roles WHERE code = 'ADMIN' AND deleted_at IS NULL");
+      const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('ADMIN') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('event-owner-board', 'plant', 'event-owner-port', 1000000),
+               ('event-owner-config', 'environment', 'event-owner-config-port', 1000000)`);
+      const address = await app.listen({ host: "127.0.0.1", port: 0 });
+      const socket = new WebSocket(`${address.replace("http:", "ws:")}/internal/subscriptions`,
+        { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["alert", "plant", "dashboard"] }));
+      await subscribed;
+      const messages: object[] = [];
+      socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      const notifications: ParserNotification[] = [];
+      const processor = new EventProcessor(new ControllerEventSink(new ParserControllerClient(address, parserSecret)),
+        { send: (event) => notifications.push(event) });
+      const write = async (line: string, at: string, configuration = false) => {
+        const message = parseMessage(line, configuration ? "environment" : "plant");
+        return processor.reading({ device: configuration ? "event-owner-config" : "event-owner-board",
+          key: messageKey(message), kind: message.kind,
+          line, message, receivedAt: new Date(at) }, randomUUID());
+      };
+      expect(await write("P007;1", "2026-01-02T03:04:05.000Z")).toBe(true);
+      await vi.waitFor(() => expect(messages).toHaveLength(3));
+      expect(messages).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: "refresh", topic: "alert" }),
+        { type: "refresh", topic: "plant" }, { type: "refresh", topic: "dashboard" },
+      ]));
+      expect((await pool.query(`SELECT count(*)::int AS count FROM alerts
+        WHERE parser_error_source->>'board' = 'event-owner-board' AND closed_at IS NULL`)).rows[0].count).toBe(1);
+      expect(await write("dfcfg", "2026-01-02T03:04:06.000Z", true)).toBe(true);
+      await vi.waitFor(() => expect(messages).toHaveLength(4));
+      expect(await write("cfgok", "2026-01-02T03:04:07.000Z", true)).toBe(true);
+      await vi.waitFor(() => expect(messages).toHaveLength(5));
+      expect(messages.slice(3)).toEqual([{ type: "refresh", topic: "alert" }, { type: "refresh", topic: "alert" }]);
+      expect((await pool.query(`SELECT closing_reason FROM alerts
+        WHERE parser_default_configuration_board = 'event-owner-config'`)).rows).toEqual([{ closing_reason: "configuration_applied" }]);
+      expect(notifications.filter((event) => event.type === "change" || event.type === "alert")).toEqual([]);
     }
     finally { await app.close(); }
   }, 30000);

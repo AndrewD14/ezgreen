@@ -245,8 +245,9 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   Progress: the runtime now submits reading, diagnostic, and connection
   records to the authenticated Controller endpoint; the Controller stores
   them through its event store. SQL-backed parser configuration and sun-time
-  modules have moved into the Controller. Controller-owned outage staging and
-  post-commit notification ownership remain incomplete.
+  modules have moved into the Controller. Updated Controllers own post-commit
+  reading and board-alert notifications; Controller-owned outage staging
+  remains incomplete.
 
 ## 7. Command API and notifications
 
@@ -281,10 +282,10 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   Record the payload shape in [design.md](design.md) and in the
   Controller/API design.
   Progress: the runtime submits reading, unparsed-line, and connection records
-  to the authenticated Controller endpoint and awaits acceptance. Changed
-  records get a separate awaited notification; a failed notification leaves
-  the parser's recovery item pending for retry. Command outcome submission
-  and Controller-owned outage staging remain.
+  to the authenticated Controller endpoint and awaits acceptance. When the
+  Controller handles post-commit notifications, the parser does not duplicate
+  them; older Controllers still receive separate notifications. Command
+  outcome submission and Controller-owned outage staging remain.
 - [ ] **PT-074 Diagnostics state.** Keep per board: state, port path,
   whether it has connected since start-up, and the latest message per
   source, where a source's error stays shown until it clears (PAR-025).

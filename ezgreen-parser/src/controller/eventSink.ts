@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ConnectionRecord, ReadingRecord, ReadingSink, UnparsedRecord } from "../sinks/sink.js";
+import type { ConnectionRecord, ControllerEventResult, ReadingRecord, ReadingSink, UnparsedRecord } from "../sinks/sink.js";
 import type { ParserControllerClient } from "./client.js";
 
 export class ControllerEventSink implements ReadingSink
@@ -8,19 +8,21 @@ export class ControllerEventSink implements ReadingSink
   {
   }
 
-  reading(record: ReadingRecord, eventId?: string): Promise<boolean>
+  reading(record: ReadingRecord, eventId?: string): Promise<boolean | ControllerEventResult>
   {
     return this.controller.submitEvent({ id: eventId ?? randomUUID(), type: "reading", record });
   }
 
-  unparsed(record: UnparsedRecord, eventId?: string): Promise<void>
+  async unparsed(record: UnparsedRecord, eventId?: string): Promise<void | ControllerEventResult>
   {
-    return this.controller.submitEvent({ id: eventId ?? randomUUID(), type: "unparsed", record }).then(() => undefined);
+    const result = await this.controller.submitEvent({ id: eventId ?? randomUUID(), type: "unparsed", record });
+    if(typeof result !== "boolean") return result;
   }
 
-  connection(record: ConnectionRecord, eventId?: string): Promise<void>
+  async connection(record: ConnectionRecord, eventId?: string): Promise<void | ControllerEventResult>
   {
-    return this.controller.submitEvent({ id: eventId ?? randomUUID(), type: "connection", record }).then(() => undefined);
+    const result = await this.controller.submitEvent({ id: eventId ?? randomUUID(), type: "connection", record });
+    if(typeof result !== "boolean") return result;
   }
 
   async close(): Promise<void>

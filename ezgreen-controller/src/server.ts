@@ -16,6 +16,7 @@ import { DailyScheduleBoardNotFound, dailyScheduleNotification, storeDailySchedu
 import { reconcileConfigurationAlerts } from "./configurationAlerts.ts";
 import { decodeRecoveryEvent } from "ezgreen-parser/events";
 import { ParserEventStore } from "./parser/eventStore.ts";
+import { publishParserEvent } from "./parser/eventNotifications.ts";
 import { loadBoardRegistry } from "./parser/boardRegistry.ts";
 import type { BoardConfigurationCache } from "./parser/configurationCache.ts";
 import { environmentReadingChange, environmentReadingTopics, isEnvironmentReadingKind, isStateKind,
@@ -292,7 +293,8 @@ export async function createServer(
             changed = true;
             break;
         }
-        return { accepted: true, changed };
+        await publishParserEvent(pool, topicHub, event, changed);
+        return { accepted: true, changed, notificationsHandled: true };
       }
       catch(error)
       {

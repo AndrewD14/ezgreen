@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ConnectionRecord, ReadingRecord, ReadingSink, UnparsedRecord } from "../sinks/sink.js";
+import type { ConnectionRecord, ControllerEventResult, ReadingRecord, ReadingSink, UnparsedRecord } from "../sinks/sink.js";
 import type { DeviceErrorEvent, DeviceStatusEvent } from "../collector.js";
 import type { NotificationPublisher } from "./client.js";
 import { ControllerTransportError } from "../controller/client.js";
@@ -82,6 +82,11 @@ export class EventProcessor
 
     if(stored === null) return false;
     if(stored === false) return true;
+    if(typeof stored === "object")
+    {
+      if(stored.changed) await this.consoleSink?.reading(record);
+      return true;
+    }
     const at = record.receivedAt.toISOString();
 
     if(record.message.kind === "error")
@@ -107,6 +112,11 @@ export class EventProcessor
     const stored = await this.write(record.device, "unparsed", "diagnostic", (eventSink) => eventSink.unparsed(record, id));
 
     if(stored === null) return false;
+    if(typeof stored === "object")
+    {
+      await this.consoleSink?.unparsed(record);
+      return true;
+    }
     await this.notifications.send({
       type: "change", board: record.device, kind: "unparsed", key: "diagnostic",
       item: { reason: record.reason, path: record.path }, at: record.receivedAt.toISOString(), eventId: id,
@@ -121,6 +131,11 @@ export class EventProcessor
     const stored = await this.write(record.device, "connection", record.event, (eventSink) => eventSink.connection(record, id));
 
     if(stored === null) return false;
+    if(typeof stored === "object")
+    {
+      await this.consoleSink?.connection(record);
+      return true;
+    }
     await this.notifications.send({
       type: "change", board: record.device, kind: "connection", key: record.event,
       item: { event: record.event, path: record.path }, at: record.at.toISOString(), eventId: id,
@@ -133,8 +148,8 @@ export class EventProcessor
     board: string,
     kind: string,
     key: string,
-    operation: (eventSink: ReadingSink) => Promise<void | boolean> | void | boolean,
-  ): Promise<void | boolean | null>
+    operation: (eventSink: ReadingSink) => Promise<void | boolean | ControllerEventResult> | void | boolean | ControllerEventResult,
+  ): Promise<void | boolean | ControllerEventResult | null>
   {
     if(!this.eventSink)
     {

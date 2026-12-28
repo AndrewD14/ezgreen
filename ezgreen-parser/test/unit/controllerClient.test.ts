@@ -162,6 +162,7 @@ describe("parser Controller client", () =>
     let path: string | undefined;
     let auth: string | undefined;
     let body: unknown;
+    let result: object = { accepted: true, changed: true };
     const server = createServer((request, response) => {
       path = request.url;
       auth = request.headers["x-ezgreen-parser-secret"] as string | undefined;
@@ -171,7 +172,7 @@ describe("parser Controller client", () =>
       request.on("end", () => {
         body = JSON.parse(raw);
         response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify({ accepted: true, changed: true }));
+        response.end(JSON.stringify(result));
       });
     });
     server.listen(0, "127.0.0.1");
@@ -192,6 +193,11 @@ describe("parser Controller client", () =>
         eventId, type: "connection",
         record: { device: "plant-board", path: "/dev/ttyP1", event: "connected", at: "2026-01-01T00:00:00.000Z" },
       });
+      result = { accepted: true, changed: false, notificationsHandled: true };
+      await expect(client.submitEvent({
+        id: eventId, type: "connection",
+        record: { device: "plant-board", path: "/dev/ttyP1", event: "connected", at: new Date("2026-01-01T00:00:00.000Z") },
+      })).resolves.toEqual({ changed: false, notificationsHandled: true });
     }
     finally
     {
