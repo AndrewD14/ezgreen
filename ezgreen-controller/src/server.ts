@@ -298,6 +298,7 @@ export async function createServer(
       }
       catch(error)
       {
+        topicHub.reportDatabaseFailure(error);
         await databaseFailure(request, reply, error);
         return reply;
       }

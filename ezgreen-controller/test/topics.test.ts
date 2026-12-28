@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
 import { describe, expect, it, vi } from "vitest";
 import { createPool } from "../src/db.ts";
@@ -106,6 +107,43 @@ describe("authorized topic subscriptions", () =>
       await app.topicHub.revalidate();
       const [code] = await closed;
       expect(code).toBe(1008);
+    }
+    finally { await app.close(); }
+  });
+
+  it("reports parser write connection failures immediately without claiming a non-outage failure is an outage", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    vi.spyOn(pool, "query").mockResolvedValue({ rows: [{ allowed: true }] });
+    const connect = vi.spyOn(pool, "connect");
+    const parserSecret = "p".repeat(32);
+    const app = await createServer(pool, secret, pool, null, parserSecret);
+    try
+    {
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const client = new WebSocket(`${address}/internal/subscriptions`, { headers });
+      await once(client, "open");
+      await exchange(client, { type: "subscribe", topics: ["alert"] });
+      const messages: unknown[] = [];
+      client.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      const submit = () => app.inject({
+        method: "POST", url: "/internal/parser/events", headers: { "x-ezgreen-parser-secret": parserSecret },
+        payload: { eventId: randomUUID(), type: "connection",
+          record: { device: "board", path: "port", event: "connected", at: "2026-01-01T00:00:00.000Z" } },
+      });
+      connect.mockRejectedValue(Object.assign(new Error("constraint failure"), { code: "23514" }));
+      expect((await submit()).statusCode).toBe(503);
+      expect(messages).toEqual([]);
+      connect.mockRejectedValue(Object.assign(new Error("offline"), { code: "ECONNREFUSED" }));
+      expect((await submit()).statusCode).toBe(503);
+      await vi.waitFor(() => expect(messages).toEqual([{ type: "database_unavailable" }]));
+      expect((await submit()).statusCode).toBe(503);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(messages).toHaveLength(1);
+      await app.topicHub.revalidate();
+      expect((await submit()).statusCode).toBe(503);
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect(messages[1]).toEqual({ type: "database_unavailable" });
     }
     finally { await app.close(); }
   });

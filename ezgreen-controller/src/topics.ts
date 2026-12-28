@@ -100,6 +100,12 @@ export class TopicHub
     finally { this.checking = false; }
   }
 
+  reportDatabaseFailure(error: unknown): void
+  {
+    if(!databaseConnectionFailure(error)) return;
+    for(const subscriber of this.subscribers) this.notifyOutage(subscriber);
+  }
+
   close(): void
   {
     clearInterval(this.timer);
@@ -175,15 +181,18 @@ export class TopicHub
       this.report("Subscription authorization failed");
       if(databaseConnectionFailure(error))
       {
-        if(!subscriber.outageNotified)
-        {
-          subscriber.outageNotified = true;
-          this.send(subscriber, { type: "database_unavailable" });
-        }
+        this.notifyOutage(subscriber);
       }
       else this.send(subscriber, { type: "error", code: "authorization_unavailable" });
       return false;
     }
+  }
+
+  private notifyOutage(subscriber: Subscriber): void
+  {
+    if(subscriber.outageNotified) return;
+    subscriber.outageNotified = true;
+    this.send(subscriber, { type: "database_unavailable" });
   }
 
   private send(subscriber: Subscriber, message: object): void

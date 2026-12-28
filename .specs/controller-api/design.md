@@ -265,7 +265,9 @@ timeout does not guarantee a deadline for every network failure. Refreshes have
 `{"type":"refresh","topic":"plant","resourceId":"123"}` when an affected
 resource is known. A detected database connection outage sends
 `{"type":"database_unavailable"}` once to each existing connection until
-authorization succeeds again. Authorization failures prevent new
+authorization succeeds again. Parser-event writes also trigger this notice
+immediately on a recognized database connection failure; a constraint or other
+non-connection error is not classified as an outage. Authorization failures prevent new
 subscriptions and refresh delivery. Reconnecting clients must re-fetch; no
 missed refresh replay is provided.
 
