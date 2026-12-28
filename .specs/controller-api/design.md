@@ -658,10 +658,13 @@ measurement closes any open alert for the old measurement before checking the
 new one.
 
 `DELETE /internal/alarms/{id}` allows ADMIN and USER to soft-delete an active
-alarm and close its open alert in the same database statement, with closing
+alarm and close its open alert in the same database transaction, with closing
 reason `alarm_deleted`. `POST /internal/alarms/{id}/disable` similarly disables
-an active alarm and closes its open alert with reason `alarm_disabled`. Each
-signals the environment topic and, if an alert closed, the alert topic. A
+an active alarm and closes its open alert with reason `alarm_disabled`.
+`POST /internal/alarms/{id}/enable` enables an active alarm and atomically
+checks its latest captured reading, opening or closing its alert as needed;
+no reading means no new alert. Each signals the environment topic and, if an
+alert changed, the alert topic. A
 missing or deleted alarm returns 404; no board command is sent. Reading checks
 serialize with alarm mutations and recheck that the alarm is enabled and not
 deleted before opening an alert. Captured plant-moisture and zone temperature,
@@ -671,8 +674,8 @@ lock and the alarm row lock serialize concurrent readings and disable/delete.
 Delayed readings are checked against the latest stored value, so they cannot
 reverse a newer alert state. Unidentified readings do not trigger resource
 alarms. New alerts use category `custom_alarms`; matching readings publish
-alert refreshes after commit. Creating, editing, and enabling alarms and
-mobile notification delivery remain.
+alert refreshes after commit. Creating and editing alarms and mobile
+notification delivery remain.
 
 ## Board and device management (API-033)
 

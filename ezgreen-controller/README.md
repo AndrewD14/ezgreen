@@ -319,7 +319,9 @@ with captured resource IDs are checked against enabled custom alarms in the
 same transaction as the reading. Out-of-range values open one alert per alarm;
 an in-range value closes it. Delayed readings cannot override a newer stored
 value, and unknown identities are not inferred. Alarm creation, editing,
-enabling, and mobile notification delivery remain unimplemented.
+and mobile notification delivery remain unimplemented. ADMIN and USER can
+enable an existing alarm with `POST /internal/alarms/{id}/enable`, which
+immediately checks its latest captured reading in the same transaction.
 
 `GET /internal/dashboard/zones` returns each active zone's latest stored
 temperature and humidity separately, with board and sensor disabled flags.

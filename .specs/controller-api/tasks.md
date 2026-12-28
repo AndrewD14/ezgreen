@@ -329,7 +329,8 @@ reports partial failures (API-015, API-019).
   Progress: stored readings with captured plant or zone IDs are checked
   transactionally against enabled alarms, including delayed-recovery ordering.
   ADMIN and USER can disable or soft-delete an alarm and atomically close its
-  open alert. Creation, editing, and enabling remain.
+  open alert, or enable it and recheck its latest captured reading. Creation
+  and editing remain.
 - [ ] **CT-046 Return windows to automatic.** The on/off setting and the
   timer at each day/night change of the window board's zone temperature
   schedule (WEB-049, API-032).

@@ -17,6 +17,7 @@ import { reconcileConfigurationAlerts } from "./configurationAlerts.ts";
 import { decodeRecoveryEvent, type RecoveryJournal } from "ezgreen-parser/events";
 import { formatCommand } from "ezgreen-parser/protocol";
 import { ParserEventStore } from "./parser/eventStore.ts";
+import { checkReadingAlarms, lockAlarmReading, type AlarmReading } from "./parser/readingAlarms.ts";
 import { publishParserEvent } from "./parser/eventNotifications.ts";
 import { ParserEventProcessor } from "./parser/eventProcessor.ts";
 import { ParserEventRecovery } from "./parser/eventRecovery.ts";
@@ -1048,7 +1049,7 @@ export async function createServer(
       return reply;
     }
   });
-  async function closeAlarm(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply, action: "delete" | "disable")
+  async function changeAlarm(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply, action: "delete" | "disable" | "enable")
   {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;
@@ -1062,26 +1063,64 @@ export async function createServer(
       client = await pool.connect();
       await client.query("BEGIN");
       transaction = true;
-      const update = action === "delete" ? "deleted_at = now(), updated_at = now()" : "enabled = false, updated_at = now()";
+      let target: AlarmReading | undefined;
+      if(action === "enable")
+      {
+        const found = await client.query<{
+          measurement: AlarmReading["measurement"]; plant_id: string | null; zone_id: string | null;
+        }>("SELECT measurement, plant_id, zone_id FROM alarms WHERE id = $1::bigint AND deleted_at IS NULL", [request.params.id]);
+        const alarm = found.rows[0];
+        if(!alarm)
+        {
+          await client.query("ROLLBACK");
+          transaction = false;
+          return reply.code(404).send({ error: { code: "not_found", message: "Active alarm not found" } });
+        }
+        if(alarm.measurement === "moisture" && validDatabaseId(alarm.plant_id))
+          target = { measurement: alarm.measurement, resource: "plant", id: alarm.plant_id };
+        else if(alarm.measurement !== "moisture" && validDatabaseId(alarm.zone_id))
+          target = { measurement: alarm.measurement, resource: "zone", id: alarm.zone_id };
+        else throw new Error("Invalid alarm resource");
+        await lockAlarmReading(client, target);
+      }
+      const update = action === "delete" ? "deleted_at = now(), updated_at = now()" :
+        action === "disable" ? "enabled = false, updated_at = now()" : "enabled = true, updated_at = now()";
       const { rows } = await client.query<{ id: string }>(`
-        UPDATE alarms SET ${update} WHERE id = $1::bigint AND deleted_at IS NULL RETURNING id
-      `, [request.params.id]);
+        UPDATE alarms SET ${update} WHERE id = $1::bigint AND deleted_at IS NULL
+          AND ($2::text IS NULL OR (measurement = $2 AND
+            (($3::text = 'plant' AND plant_id = $4::bigint) OR ($3::text = 'zone' AND zone_id = $4::bigint))))
+        RETURNING id
+      `, [request.params.id, target?.measurement ?? null, target?.resource ?? null, target?.id ?? null]);
       if(!rows[0])
       {
+        const current = target ? await client.query("SELECT id FROM alarms WHERE id = $1::bigint AND deleted_at IS NULL",
+          [request.params.id]) : null;
         await client.query("ROLLBACK");
         transaction = false;
+        if(current?.rows.length)
+          return reply.code(409).send({ error: { code: "conflict", message: "Alarm changed during enable" } });
         return reply.code(404).send({ error: { code: "not_found", message: "Active alarm not found" } });
       }
-      const closed = await client.query(`
-        UPDATE alerts SET closed_at = now(), closing_reason = $2
-        WHERE alarm_id = $1::bigint AND closed_at IS NULL
-      `, [rows[0].id, action === "delete" ? "alarm_deleted" : "alarm_disabled"]);
+      let alertChanged: boolean;
+      if(action === "enable")
+      {
+        if(!target) throw new Error("Missing alarm resource");
+        alertChanged = await checkReadingAlarms(client, target, rows[0].id);
+      }
+      else
+      {
+        const closed = await client.query(`
+          UPDATE alerts SET closed_at = now(), closing_reason = $2
+          WHERE alarm_id = $1::bigint AND closed_at IS NULL
+        `, [rows[0].id, action === "delete" ? "alarm_deleted" : "alarm_disabled"]);
+        alertChanged = Boolean(closed.rowCount);
+      }
       await client.query("COMMIT");
       transaction = false;
-      void topicHub.publish(closed.rowCount ? ["environment", "alert"] : ["environment"]).catch((error: unknown) => {
+      void topicHub.publish(alertChanged ? ["environment", "alert"] : ["environment"]).catch((error: unknown) => {
         request.log.error({ err: error }, "Failed to publish alarm change refresh");
       });
-      return action === "delete" ? { id: rows[0].id, deleted: true } : { id: rows[0].id, enabled: false };
+      return action === "delete" ? { id: rows[0].id, deleted: true } : { id: rows[0].id, enabled: action === "enable" };
     }
     catch(error)
     {
@@ -1100,8 +1139,9 @@ export async function createServer(
       client?.release(discard);
     }
   }
-  app.delete<{ Params: { id: string } }>("/internal/alarms/:id", (request, reply) => closeAlarm(request, reply, "delete"));
-  app.post<{ Params: { id: string } }>("/internal/alarms/:id/disable", (request, reply) => closeAlarm(request, reply, "disable"));
+  app.delete<{ Params: { id: string } }>("/internal/alarms/:id", (request, reply) => changeAlarm(request, reply, "delete"));
+  app.post<{ Params: { id: string } }>("/internal/alarms/:id/disable", (request, reply) => changeAlarm(request, reply, "disable"));
+  app.post<{ Params: { id: string } }>("/internal/alarms/:id/enable", (request, reply) => changeAlarm(request, reply, "enable"));
   app.get("/internal/plants/config", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;

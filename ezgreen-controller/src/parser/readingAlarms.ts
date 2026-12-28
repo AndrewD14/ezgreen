@@ -4,7 +4,7 @@ import type { ReadingRecord } from "ezgreen-parser/events";
 type Queryable = Pick<pg.Pool, "query">;
 type Measurement = "temperature" | "humidity" | "luminosity" | "moisture";
 
-interface AlarmReading
+export interface AlarmReading
 {
   measurement: Measurement;
   resource: "plant" | "zone";
@@ -30,24 +30,31 @@ export async function lockAlarmReading(database: Queryable, reading: AlarmReadin
 }
 
 /** Call after storing the reading in the same transaction and holding its resource lock. */
-export async function checkReadingAlarms(database: Queryable, reading: AlarmReading): Promise<void>
+export async function checkReadingAlarms(database: Queryable, reading: AlarmReading, onlyAlarm?: string): Promise<boolean>
 {
   const table = reading.measurement === "moisture" ? "plant_moisture" : reading.measurement;
   const column = reading.resource === "plant" ? "plant_id" : "zone_id";
   const alarms = await database.query<{ id: string }>(`
     SELECT id FROM alarms
     WHERE measurement = $1 AND ${column} = $2::bigint AND enabled AND deleted_at IS NULL
+      AND ($3::bigint IS NULL OR id = $3::bigint)
     ORDER BY id FOR UPDATE
-  `, [reading.measurement, reading.id]);
-  if(alarms.rows.length === 0) return;
+  `, [reading.measurement, reading.id, onlyAlarm ?? null]);
+  if(alarms.rows.length === 0)
+  {
+    if(onlyAlarm !== undefined) throw new Error("Enabled alarm disappeared during recheck");
+    return false;
+  }
   const latest = await database.query<{ value: number }>(`
     SELECT value FROM ${table} WHERE ${column} = $1::bigint ORDER BY received_at DESC, id DESC LIMIT 1
   `, [reading.id]);
   const value = latest.rows[0]?.value;
+  if(value === undefined && onlyAlarm !== undefined) return false;
   if(value === undefined || !Number.isFinite(value)) throw new Error("Missing or invalid alarm reading");
+  let changed = false;
   for(const alarm of alarms.rows)
   {
-    await database.query(`
+    const opened = await database.query(`
       INSERT INTO alerts (kind, category, message, alarm_id, plant_id, zone_id, reading_value, range_low, range_high)
       SELECT 'alarm', 'custom_alarms', format('Alarm %s: reading %s is outside the range %s to %s',
         a.name, $2::real, a.low_value, a.high_value), a.id, a.plant_id, a.zone_id, $2::real, a.low_value, a.high_value
@@ -55,11 +62,13 @@ export async function checkReadingAlarms(database: Queryable, reading: AlarmRead
         AND ($2::real < a.low_value OR $2::real > a.high_value)
       ON CONFLICT (alarm_id) WHERE alarm_id IS NOT NULL AND closed_at IS NULL DO NOTHING
     `, [alarm.id, value]);
-    await database.query(`
+    const closed = await database.query(`
       UPDATE alerts SET closed_at = now(), closing_reason = 'in_range'
       FROM alarms a WHERE a.id = $1::bigint AND a.enabled AND a.deleted_at IS NULL
         AND $2::real >= a.low_value AND $2::real <= a.high_value
         AND alerts.alarm_id = a.id AND alerts.closed_at IS NULL
     `, [alarm.id, value]);
+    changed = changed || Boolean(opened.rowCount) || Boolean(closed.rowCount);
   }
+  return changed;
 }

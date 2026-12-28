@@ -2327,6 +2327,107 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally { await app.close(); }
   }, 30000);
 
+  it("enables alarms and immediately rechecks their latest captured reading", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    try
+    {
+      const users = await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('alarm-enable-user', true, 'F', false), ('alarm-enable-admin', true, 'F', false) RETURNING id, display_name`);
+      for(const row of users.rows)
+      {
+        const code = row.display_name === "alarm-enable-admin" ? "ADMIN" : "USER";
+        const roles = await pool.query("SELECT id FROM roles WHERE code = $1 AND deleted_at IS NULL", [code]);
+        const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ($1) RETURNING id", [code])).rows[0].id;
+        await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [row.id, role]);
+      }
+      const user = users.rows.find((row) => row.display_name === "alarm-enable-user").id;
+      const admin = users.rows.find((row) => row.display_name === "alarm-enable-admin").id;
+      const zone: string = (await pool.query("INSERT INTO zones (name, zone_number) VALUES ('alarm-enable-zone', 1) RETURNING id")).rows[0].id;
+      const empty: string = (await pool.query("INSERT INTO zones (name, zone_number) VALUES ('alarm-enable-empty', 1) RETURNING id")).rows[0].id;
+      const alarms = await pool.query(`INSERT INTO alarms (name, measurement, zone_id, low_value, high_value, enabled)
+        VALUES ('alarm-enable-range', 'temperature', $1, 60, 80, false),
+          ('alarm-enable-empty', 'temperature', $2, 60, 80, false),
+          ('alarm-enable-rollback', 'temperature', $1, 60, 80, false)
+        RETURNING id, name`, [zone, empty]);
+      const alarm = (name: string): string => alarms.rows.find((row) => row.name === name).id;
+      await pool.query(`INSERT INTO temperature (device, zone, zone_id, value, device_time, received_at)
+        VALUES ('alarm-enable-board', 1, $1, 70, 1, now() - interval '1 minute'),
+          ('alarm-enable-board', 1, $1, 95, 2, now()),
+          ('alarm-enable-board', 1, NULL, 60, 3, now())`, [zone]);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`, { headers });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["environment", "alert"] }));
+      await subscribed;
+      const messages: object[] = [];
+      socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      const enable = (id: string, input = headers) =>
+        app.inject({ method: "POST", url: `/internal/alarms/${id}/enable`, headers: input });
+      expect((await app.inject({ method: "POST", url: `/internal/alarms/${alarm("alarm-enable-range")}/enable` })).statusCode).toBe(401);
+      expect((await enable("0")).statusCode).toBe(400);
+      expect((await enable("9223372036854775807")).statusCode).toBe(404);
+      await pool.query(`ALTER TABLE alerts ADD CONSTRAINT alarm_enable_test_reject
+        CHECK (alarm_id IS DISTINCT FROM ${alarm("alarm-enable-rollback")}::bigint) NOT VALID`);
+      try
+      {
+        expect((await enable(alarm("alarm-enable-rollback"))).statusCode).toBe(503);
+        expect((await pool.query("SELECT enabled FROM alarms WHERE id = $1", [alarm("alarm-enable-rollback")])).rows)
+          .toEqual([{ enabled: false }]);
+      }
+      finally { await pool.query("ALTER TABLE alerts DROP CONSTRAINT alarm_enable_test_reject"); }
+      expect(messages).toEqual([]);
+      const enabled = await enable(alarm("alarm-enable-range"));
+      expect(enabled.statusCode).toBe(200);
+      expect(enabled.json()).toEqual({ id: alarm("alarm-enable-range"), enabled: true });
+      expect((await pool.query(`SELECT reading_value, category FROM alerts WHERE alarm_id = $1 AND closed_at IS NULL`,
+        [alarm("alarm-enable-range")])).rows).toEqual([{ reading_value: 95, category: "custom_alarms" }]);
+      await vi.waitFor(() => expect(messages).toEqual([
+        { type: "refresh", topic: "environment" }, { type: "refresh", topic: "alert" },
+      ]));
+      expect((await enable(alarm("alarm-enable-range"))).statusCode).toBe(200);
+      expect((await pool.query("SELECT count(*)::int AS count FROM alerts WHERE alarm_id = $1", [alarm("alarm-enable-range")])).rows[0].count).toBe(1);
+      expect((await enable(alarm("alarm-enable-empty"), { ...headers, "x-ezgreen-user-id": admin })).statusCode).toBe(200);
+      expect((await pool.query("SELECT count(*)::int AS count FROM alerts WHERE alarm_id = $1", [alarm("alarm-enable-empty")])).rows[0].count).toBe(0);
+      await pool.query("UPDATE alarms SET enabled = false WHERE id = $1", [alarm("alarm-enable-empty")]);
+      const writer = await pool.connect();
+      let transaction = false;
+      try
+      {
+        await writer.query("BEGIN");
+        transaction = true;
+        await writer.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 20261228))", [`zone:${empty}:temperature`]);
+        await writer.query(`INSERT INTO temperature (device, zone, zone_id, value, device_time, received_at)
+          VALUES ('alarm-enable-board', 1, $1, 100, 4, now())`, [empty]);
+        const request = Promise.resolve(enable(alarm("alarm-enable-empty")));
+        await vi.waitFor(async () => {
+          const waiting = await pool.query(`SELECT count(*)::int AS count FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'
+              AND query LIKE '%pg_advisory_xact_lock%'`);
+          expect(waiting.rows[0].count).toBeGreaterThan(0);
+        });
+        await writer.query("COMMIT");
+        transaction = false;
+        expect((await request).statusCode).toBe(200);
+        expect((await pool.query("SELECT reading_value FROM alerts WHERE alarm_id = $1 AND closed_at IS NULL",
+          [alarm("alarm-enable-empty")])).rows).toEqual([{ reading_value: 100 }]);
+      }
+      finally
+      {
+        if(transaction) await writer.query("ROLLBACK");
+        writer.release();
+      }
+      await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
+      expect((await enable(alarm("alarm-enable-range"))).statusCode).toBe(403);
+      socket.terminate();
+    }
+    finally { await app.close(); }
+  }, 30000);
+
   it("publishes alarm refreshes after reading and alert changes commit", async () =>
   {
     const pool = createPool({ ...settings, database });
