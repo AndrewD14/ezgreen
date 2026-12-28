@@ -58,6 +58,13 @@ interface SimulatedAutomaticControl
   enabled: boolean;
 }
 
+interface SimulatedZoneSetting
+{
+  zone: number;
+  type: "cooling" | "heating" | "humidity" | "lightThreshold" | "lightInterval" | "climateInterval";
+  values: number[];
+}
+
 function numberArg(command: ParsedCommand, index: number): number
 {
   const value = command.args[index];
@@ -101,6 +108,7 @@ export class SimulatedBoard
   private readonly zones = new Set<number>();
   private readonly schedules = new Map<string, SimulatedSchedule>();
   private readonly automaticControls = new Map<string, SimulatedAutomaticControl>();
+  private readonly zoneSettings = new Map<string, SimulatedZoneSetting>();
   private readonly climateSensors = new Map<number, SimulatedSensor>();
   private readonly lightSensors = new Map<number, SimulatedSensor>();
   private readonly equipment = new Map<string, number[]>();
@@ -201,6 +209,12 @@ export class SimulatedBoard
     return [...this.automaticControls.values()].map((control) => ({ ...control }));
   }
 
+  environmentZoneSettings(): SimulatedZoneSetting[]
+  {
+    if(this.config.type !== "environment") throw new SimulatorStateError("Board is not an environmental controller");
+    return [...this.zoneSettings.values()].map((setting) => ({ ...setting, values: [...setting.values] }));
+  }
+
   disconnect(): void
   {
     if(!this.socket || this.socket.destroyed) throw new SimulatorStateError("Board is not connected");
@@ -233,6 +247,7 @@ export class SimulatedBoard
     this.zones.clear();
     this.schedules.clear();
     this.automaticControls.clear();
+    this.zoneSettings.clear();
     this.climateSensors.clear();
     this.lightSensors.clear();
     this.equipment.clear();
@@ -419,6 +434,8 @@ export class SimulatedBoard
             if(schedule.zone === zone) this.schedules.delete(key);
           for(const [key, control] of this.automaticControls)
             if(control.zone === zone) this.automaticControls.delete(key);
+          for(const [key, setting] of this.zoneSettings)
+            if(setting.zone === zone) this.zoneSettings.delete(key);
         }
         break;
       }
@@ -455,6 +472,40 @@ export class SimulatedBoard
           zone, type, startHour: numberArg(command, 1), startMinute: numberArg(command, 2),
           endHour: numberArg(command, 3), endMinute: numberArg(command, 4),
         });
+        break;
+      }
+      case "environment.coolingTemperatures":
+      case "environment.heatingTemperatures":
+      case "environment.humidityTargets":
+      case "environment.lightThreshold":
+      case "environment.lightInterval":
+      case "environment.climateInterval":
+      {
+        const zone = numberArg(command, 0);
+        if(!this.zones.has(zone))
+        {
+          this.output(`E001;${zone}`);
+          break;
+        }
+        const values = command.args.slice(1).map((_, index) => numberArg(command, index + 1));
+        if(command.name === "environment.coolingTemperatures" &&
+          (values[0] <= values[1] || values[2] <= values[3]))
+        {
+          this.output("E023");
+          break;
+        }
+        if(command.name === "environment.heatingTemperatures" &&
+          (values[0] >= values[1] || values[2] >= values[3]))
+        {
+          this.output("E022");
+          break;
+        }
+        const type = command.name === "environment.coolingTemperatures" ? "cooling" :
+          command.name === "environment.heatingTemperatures" ? "heating" :
+            command.name === "environment.humidityTargets" ? "humidity" :
+              command.name === "environment.lightThreshold" ? "lightThreshold" :
+                command.name === "environment.lightInterval" ? "lightInterval" : "climateInterval";
+        this.zoneSettings.set(`${zone}:${type}`, { zone, type, values });
         break;
       }
       case "environment.addFan":

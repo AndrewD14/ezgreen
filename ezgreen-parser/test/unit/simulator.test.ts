@@ -7,6 +7,58 @@ import { Simulator } from "../../src/simulator/simulator.js";
 
 describe("board simulator", () =>
 {
+  it("retains environmental zone settings and rejects invalid temperature ranges", async () =>
+  {
+    const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 100000);
+    await simulator.start();
+    const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const lines: string[] = [];
+    const reader = createInterface({ input: socket });
+    let reconnected: Socket | undefined;
+    reader.on("line", (line) => lines.push(line));
+    try
+    {
+      await once(socket, "connect");
+      socket.write("sM;2;55;60\naz;2\nsC;2;80;75;78;73\nsH;2;65;70;60;65;2;30\n" +
+        "sM;2;55;60\nsD;2;150\nzl;2;1000\nzt;2;2000\nsC;2;70;75;78;73\nsH;2;75;70;60;65;2;30\n");
+      await vi.waitFor(() => expect(lines).toHaveLength(11));
+      expect(lines).toEqual(["ready", "E001;2", "ok", "ok", "ok", "ok", "ok", "ok", "ok", "E023", "E022"]);
+      const state = simulator.boards[0].environmentZoneSettings();
+      expect(state).toEqual([
+        { zone: 2, type: "cooling", values: [80, 75, 78, 73] },
+        { zone: 2, type: "heating", values: [65, 70, 60, 65, 2, 30] },
+        { zone: 2, type: "humidity", values: [55, 60] },
+        { zone: 2, type: "lightThreshold", values: [150] },
+        { zone: 2, type: "lightInterval", values: [1000] },
+        { zone: 2, type: "climateInterval", values: [2000] },
+      ]);
+      state[0].values[0] = 0;
+      expect(simulator.boards[0].environmentZoneSettings()[0].values[0]).toBe(80);
+      socket.write("sM;2;65;70\n");
+      await vi.waitFor(() => expect(lines).toHaveLength(12));
+      expect(simulator.boards[0].environmentZoneSettings()[2].values).toEqual([65, 70]);
+      socket.write("az;3\nsD;3;200\nrd;z;2\n");
+      await vi.waitFor(() => expect(lines).toHaveLength(15));
+      expect(lines.slice(-4)).toEqual(["ok", "ok", "ok", "ok"]);
+      expect(simulator.boards[0].environmentZoneSettings()).toEqual([
+        { zone: 3, type: "lightThreshold", values: [200] },
+      ]);
+      const closed = once(socket, "close");
+      socket.destroy();
+      await closed;
+      reconnected = createConnection(simulator.boards[0].port, "127.0.0.1");
+      await once(reconnected, "connect");
+      await vi.waitFor(() => expect(simulator.boards[0].environmentZoneSettings()).toEqual([]));
+    }
+    finally
+    {
+      reader.close();
+      socket.destroy();
+      reconnected?.destroy();
+      await simulator.stop();
+    }
+  });
+
   it("retains environmental automatic-control settings and rejects unknown zones", async () =>
   {
     const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 100000);
