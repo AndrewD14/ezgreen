@@ -2298,6 +2298,82 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally { await app.close(); }
   }, 30000);
 
+  it("returns separate daily climate samples with sun-time and fallback boundaries", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret, pool, null, null, pool, null, null, { lat: 41.1249, lng: -72.5678 });
+    try
+    {
+      const users = await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('climate-history-user', true, 'F', false), ('climate-history-admin', true, 'F', false) RETURNING id, display_name`);
+      for(const row of users.rows)
+      {
+        const code = row.display_name === "climate-history-admin" ? "ADMIN" : "USER";
+        const roles = await pool.query("SELECT id FROM roles WHERE code = $1 AND deleted_at IS NULL", [code]);
+        const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ($1) RETURNING id", [code])).rows[0].id;
+        await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [row.id, role]);
+      }
+      const user = users.rows.find((row) => row.display_name === "climate-history-user").id;
+      const admin = users.rows.find((row) => row.display_name === "climate-history-admin").id;
+      const zones = await pool.query(`INSERT INTO zones (name, zone_number) VALUES ('climate-zone', 1), ('other-climate-zone', 1)
+        RETURNING id, name`);
+      const zone = zones.rows.find((row) => row.name === "climate-zone").id;
+      const other = zones.rows.find((row) => row.name === "other-climate-zone").id;
+      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const yesterday = (await pool.query(`SELECT to_char((now() AT TIME ZONE $1)::date - 1, 'YYYY-MM-DD') AS day`, [timeZone])).rows[0].day;
+      const fallbackDay = (await pool.query(`SELECT to_char((now() AT TIME ZONE $1)::date - 2, 'YYYY-MM-DD') AS day`, [timeZone])).rows[0].day;
+      await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
+        VALUES ($1::date, 41.1249, -72.5678, $2, '+00:00', 'normal',
+          ($1::date::timestamp + interval '7 hours') AT TIME ZONE $2,
+          ($1::date::timestamp + interval '19 hours') AT TIME ZONE $2, '{}')`, [yesterday, timeZone]);
+      await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
+        VALUES ($1::date, 1, 2, $2, '+00:00', 'normal',
+          ($1::date::timestamp + interval '8 hours') AT TIME ZONE $2,
+          ($1::date::timestamp + interval '20 hours') AT TIME ZONE $2, '{}')`, [fallbackDay, timeZone]);
+      for(const table of ["temperature", "humidity"])
+      {
+        await pool.query(`INSERT INTO ${table} (device, zone, zone_id, value, device_time, received_at)
+          VALUES ('climate-board', 1, $1, 10, 1, ($3::date::timestamp + interval '6 hours') AT TIME ZONE $4),
+            ('climate-board', 1, $1, 20, 2, ($3::date::timestamp + interval '7 hours') AT TIME ZONE $4),
+            ('climate-board', 1, $1, 40, 3, ($3::date::timestamp + interval '12 hours') AT TIME ZONE $4),
+            ('climate-board', 1, $1, 50, 4, ($3::date::timestamp + interval '19 hours') AT TIME ZONE $4),
+            ('climate-board', 1, $2, 99, 5, ($3::date::timestamp + interval '12 hours') AT TIME ZONE $4),
+            ('climate-board', 1, NULL, 88, 6, ($3::date::timestamp + interval '12 hours') AT TIME ZONE $4),
+            ('climate-board', 1, $1, 60, 7, ($5::date::timestamp + interval '6 hours') AT TIME ZONE $4),
+            ('climate-board', 1, $1, 80, 8, ($5::date::timestamp + interval '18 hours') AT TIME ZONE $4),
+            ('climate-board', 1, $1, 99, 9, now() + interval '1 day'),
+            ('climate-board', 1, $1, 99, 10, now() - interval '40 days')`,
+        [zone, other, yesterday, timeZone, fallbackDay]);
+      }
+      const url = `/internal/zones/${zone}/climate-history`;
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+      const response = await app.inject({ method: "GET", url, headers });
+      expect(response.statusCode).toBe(200);
+      const result = response.json();
+      expect(result.zone).toEqual({ id: zone, name: "climate-zone", deletedAt: null });
+      expect(result.timeZone).toBe(timeZone);
+      expect(result.days).toHaveLength(30);
+      expect(result.days.find((day: { day: string }) => day.day === yesterday)).toEqual(expect.objectContaining({
+        fallback: false, temperature: { day: 30, night: 30 }, humidity: { day: 30, night: 30 },
+      }));
+      expect(result.days.find((day: { day: string }) => day.day === fallbackDay)).toEqual(expect.objectContaining({
+        fallback: true, temperature: { day: 60, night: 80 }, humidity: { day: 60, night: 80 },
+      }));
+      expect(result.days.at(-1)).toEqual(expect.objectContaining({
+        temperature: { day: null, night: null }, humidity: { day: null, night: null },
+      }));
+      expect((await app.inject({ method: "GET", url, headers: { ...headers, "x-ezgreen-user-id": admin } })).statusCode).toBe(200);
+      expect((await app.inject({ method: "GET", url: `${url}?unexpected=1`, headers })).statusCode).toBe(400);
+      expect((await app.inject({ method: "GET", url: "/internal/zones/0/climate-history", headers })).statusCode).toBe(400);
+      expect((await app.inject({ method: "GET", url: "/internal/zones/9223372036854775807/climate-history", headers })).statusCode).toBe(404);
+      await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
+      expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);
+    }
+    finally { await app.close(); }
+  }, 30000);
+
   it("pages thirty-day moisture history by captured plant identity for both roles", async () =>
   {
     const pool = createPool({ ...settings, database });

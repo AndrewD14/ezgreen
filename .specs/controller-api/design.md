@@ -433,6 +433,14 @@ separately, with its identity and name; it must not combine them into a
 greenhouse-wide average. Clients label each zone's line and can expand or
 collapse history. This read is not implemented yet.
 
+`GET /internal/zones/{id}/climate-history` provides one zone's 30 local
+calendar days of temperature and humidity stored-reading sample averages.
+Each day's split uses that date's sunrise and sunset for the configured
+location, or 06:00–18:00 local time with `fallback: true` when unavailable.
+It excludes readings without a captured zone ID and reports null for periods
+without readings. These are sample averages, not time-weighted values or live
+status. Current readings, the combined dashboard response, and clients remain.
+
 ## Environment configuration
 
 `GET /internal/environment/config` returns stored active zone settings and

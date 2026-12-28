@@ -23,6 +23,7 @@ import { ParserEventRecovery } from "./parser/eventRecovery.ts";
 import { ParserPersistenceAlerts } from "./parser/persistenceAlerts.ts";
 import { loadBoardRegistry } from "./parser/boardRegistry.ts";
 import type { BoardConfigurationCache } from "./parser/configurationCache.ts";
+import type { SunTimesSettings } from "./sun/sunTimes.ts";
 import { environmentReadingChange, environmentReadingTopics, isEnvironmentReadingKind, isStateKind,
   plantMoistureChange, stateChange, storedEnvironmentReading, storedPlantMoisture, storedStateChange,
   storedWaterLevel, waterLevelChange } from "./parserReadingChange.ts";
@@ -176,6 +177,7 @@ export async function createServer(
   subscriptionPool: pg.Pool = pool,
   configurationCache: BoardConfigurationCache | null = null,
   recoveryJournal: RecoveryJournal | null = null,
+  sunTimesSettings: SunTimesSettings | null = null,
 )
 {
   const app = fastify({
@@ -869,6 +871,70 @@ export async function createServer(
         windows: rows.filter((row) => row.kind === "window").map((row) => row.item),
         alarms: rows.filter((row) => row.kind === "alarm").map((row) => row.item),
       };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
+  app.get<{ Params: { id: string }; Querystring: Record<string, unknown> }>("/internal/zones/:id/climate-history", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id) || !isRecord(request.query) || Object.keys(request.query).length)
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid zone climate history request" } });
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    try
+    {
+      const { rows } = await pool.query<{
+        id: string; name: string; deletedAt: Date | null; asOf: Date; from: Date; days: object[];
+      }>(`
+        WITH period AS (
+          SELECT transaction_timestamp() AS "asOf",
+            (transaction_timestamp() AT TIME ZONE $2)::date AS today
+        ), days AS (
+          SELECT period.today - n AS day, period."asOf",
+            s.sunrise, s.sunset,
+            COALESCE(s.sun_status = 'normal' AND s.sunrise IS NOT NULL AND s.sunset IS NOT NULL
+              AND s.sunrise < s.sunset AND (s.sunrise AT TIME ZONE $2)::date = period.today - n
+              AND (s.sunset AT TIME ZONE $2)::date = period.today - n, false) AS usable
+          FROM period CROSS JOIN generate_series(0, 29) AS n
+          LEFT JOIN sun_times s ON s.day = period.today - n AND s.lat = $3::double precision AND s.lng = $4::double precision
+        ), boundaries AS (
+          SELECT day, "asOf", NOT usable AS fallback,
+            CASE WHEN usable THEN sunrise ELSE (day::timestamp + interval '6 hours') AT TIME ZONE $2 END AS sunrise,
+            CASE WHEN usable THEN sunset ELSE (day::timestamp + interval '18 hours') AT TIME ZONE $2 END AS sunset
+          FROM days
+        ), readings AS (
+          SELECT 'temperature' AS kind, value, received_at FROM temperature, period
+          WHERE zone_id = $1::bigint AND received_at >= ((period.today - 29)::timestamp AT TIME ZONE $2)
+            AND received_at < period."asOf"
+          UNION ALL
+          SELECT 'humidity' AS kind, value, received_at FROM humidity, period
+          WHERE zone_id = $1::bigint AND received_at >= ((period.today - 29)::timestamp AT TIME ZONE $2)
+            AND received_at < period."asOf"
+        ), summaries AS (
+          SELECT b.day, b.sunrise, b.sunset, b.fallback,
+            avg(r.value) FILTER (WHERE r.kind = 'temperature' AND r.received_at >= b.sunrise AND r.received_at < b.sunset) AS temp_day,
+            avg(r.value) FILTER (WHERE r.kind = 'temperature' AND (r.received_at < b.sunrise OR r.received_at >= b.sunset)) AS temp_night,
+            avg(r.value) FILTER (WHERE r.kind = 'humidity' AND r.received_at >= b.sunrise AND r.received_at < b.sunset) AS humidity_day,
+            avg(r.value) FILTER (WHERE r.kind = 'humidity' AND (r.received_at < b.sunrise OR r.received_at >= b.sunset)) AS humidity_night
+          FROM boundaries b LEFT JOIN readings r ON (r.received_at AT TIME ZONE $2)::date = b.day
+          GROUP BY b.day, b.sunrise, b.sunset, b.fallback
+        )
+        SELECT z.id, z.name, z.deleted_at AS "deletedAt", period."asOf",
+          ((period.today - 29)::timestamp AT TIME ZONE $2) AS "from",
+          (SELECT json_agg(json_build_object(
+            'day', to_char(day, 'YYYY-MM-DD'), 'sunrise', sunrise, 'sunset', sunset, 'fallback', fallback,
+            'temperature', json_build_object('day', temp_day, 'night', temp_night),
+            'humidity', json_build_object('day', humidity_day, 'night', humidity_night)
+          ) ORDER BY day DESC) FROM summaries) AS days
+        FROM zones z CROSS JOIN period WHERE z.id = $1::bigint
+      `, [request.params.id, timeZone, sunTimesSettings?.lat ?? null, sunTimesSettings?.lng ?? null]);
+      const result = rows[0];
+      if(!result) return reply.code(404).send({ error: { code: "not_found", message: "Zone not found" } });
+      return { zone: { id: result.id, name: result.name, deletedAt: result.deletedAt }, timeZone,
+        range: { from: result.from, to: result.asOf }, days: result.days };
     }
     catch(error)
     {

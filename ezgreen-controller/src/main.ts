@@ -36,7 +36,7 @@ async function main(): Promise<void>
   }
   const app = await createServer(pool, config.websiteSecret, historyPool,
     config.parserApiSecret ? { url: config.parserUrl, secret: config.parserApiSecret } : null,
-    config.parserNotificationSecret, subscriptionPool, configurationCache, recoveryJournal);
+    config.parserNotificationSecret, subscriptionPool, configurationCache, recoveryJournal, sunTimesSettings);
   if(!recoveryJournal) app.log.warn("Controller-owned parser event recovery is disabled");
   const sunTimes = sunTimesSettings ? new SunTimesUpdater(pool, sunTimesSettings) : null;
   if(sunTimes) app.addHook("onClose", async () => { await sunTimes.stop(); });

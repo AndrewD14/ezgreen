@@ -305,6 +305,15 @@ Board names and zone or sensor numbers can be reused; source-number filters do n
 establish historical zone or device assignments. This is a point-in-time read,
 not a subscription; topic-based live refresh remains unimplemented.
 
+`GET /internal/zones/{id}/climate-history` lets ADMIN and USER read one
+zone's 30 local calendar days of temperature and humidity day/night sample
+averages. Each day includes its sunrise, sunset, and `fallback` flag. The
+configured location's stored sun times are used when valid for that local
+date; otherwise 06:00–18:00 local time is used. Days without samples have
+null averages. These are averages of stored changes, not time-weighted
+averages; rows without a captured zone ID are excluded. The response is a
+snapshot and does not indicate whether a board or reading is live.
+
 `POST /internal/alerts/{id}/acknowledge` records the first acknowledgement
 without closing the alert or clearing a board error. `GET` and `PUT` on
 `/internal/me/notifications-enabled` read and change the signed-in user's
