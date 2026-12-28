@@ -43,7 +43,7 @@ export interface DailySchedulePlan
 }
 
 const configurationCommands: ReadonlySet<CommandName> = new Set([
-  "plant.addPlant", "plant.addWaterLevelSensor", "plant.addPump", "plant.interval", "plant.relayExpanders",
+  "plant.addPlant", "plant.interval", "plant.relayExpanders",
   "environment.addFan", "environment.addDht22", "environment.addCht832x", "environment.addSht45",
   "environment.addHumidifier", "environment.addLuminositySensor", "environment.addLight", "environment.addHeater",
   "environment.addZone", "environment.autoCooling", "environment.autoHeating", "environment.autoHumidity",
@@ -218,8 +218,6 @@ export class ParserControllerClient
       notices.push(notice);
     }
     const plants = new Set<number>();
-    const waterSensors = new Set<number>();
-    const pumps = new Set<number>();
     const commands: string[] = [];
     const rawCommands: unknown[] = body.commands;
     for(const line of rawCommands)
@@ -235,20 +233,6 @@ export class ParserControllerClient
         const plant = command.args[0];
         if(typeof plant !== "number" || plants.has(plant)) throw new Error("Controller returned duplicate plant configuration");
         plants.add(plant);
-      }
-      if(command.name === "plant.addWaterLevelSensor")
-      {
-        const sensor = command.args[0];
-        if(typeof sensor !== "number" || command.args.some((arg) => typeof arg !== "number" || arg < 0) || waterSensors.has(sensor))
-          throw new Error("Controller returned invalid water-level sensor configuration");
-        waterSensors.add(sensor);
-      }
-      if(command.name === "plant.addPump")
-      {
-        const pump = command.args[0];
-        if(typeof pump !== "number" || command.args.some((arg) => typeof arg !== "number" || arg < 0) || pumps.has(pump))
-          throw new Error("Controller returned invalid water-pump configuration");
-        pumps.add(pump);
       }
     }
     const identities = new Set<number>();

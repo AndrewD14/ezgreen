@@ -13,7 +13,7 @@ describe("parser Controller client", () =>
     let path: string | undefined;
     let auth: string | undefined;
     const snapshot = {
-      boardId: "12", boardType: "plant", commands: ["ap;1;1;1;1;1;2;40;70\n", "pt;60\n", "aw;3;1;2;4\n", "aW;7;1;2;5\n"],
+      boardId: "12", boardType: "plant", commands: ["ap;1;1;1;1;1;2;40;70\n", "pt;60\n"],
       notices: ["notice"], moistureIdentities: [{ plant: 1, plantId: "99" }],
       plannedDay: "2026-05-10", staleSchedule: false,
     };
@@ -39,12 +39,8 @@ describe("parser Controller client", () =>
         { ...snapshot, boardType: "window" },
         { ...snapshot, commands: ["ca;1;1;1;o\n"] },
         { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "pe;1;1\n"] },
-        { ...snapshot, commands: ["aw;1;1;1;1\n", "aw;1;2;2;2\n"], moistureIdentities: [] },
-        { ...snapshot, commands: ["aw;-1;1;1;1\n"], moistureIdentities: [] },
-        { ...snapshot, commands: ["aw;1;-1;1;1\n"], moistureIdentities: [] },
-        { ...snapshot, commands: ["aW;7;1;2;5\n", "aW;7;2;3;6\n"], moistureIdentities: [] },
-        { ...snapshot, commands: ["aW;-1;1;2;5\n"], moistureIdentities: [] },
-        { ...snapshot, commands: ["aW;7;1;2;-1\n"], moistureIdentities: [] },
+        { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "aw;1;1;1;1\n"] },
+        { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "aW;1;1;1;1\n"] },
         { ...snapshot, commands: ["pe;1;1\nsp;1\n"] },
         { ...snapshot, moistureIdentities: [] },
         { ...snapshot, moistureIdentities: [{ plant: 1, plantId: "99" }, { plant: 1, plantId: "100" }] },

@@ -13,7 +13,7 @@ import { resetE2eDatabase } from "../scripts/e2e-reset-runner.mjs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { databaseSettings } from "../scripts/database.mjs";
 import { ParserEventStore } from "../src/parser/eventStore.ts";
-import type { ReadingRecord, ReadingSink } from "ezgreen-parser/events";
+import type { ReadingSink } from "ezgreen-parser/events";
 import { messageKey, parseMessage } from "../../ezgreen-parser/src/serial/serialProtocol.js";
 import { formatCommand } from "../../ezgreen-parser/src/serial/commands.js";
 import { Collector } from "../../ezgreen-parser/src/collector.js";
@@ -30,7 +30,6 @@ import type { ParserSnapshot } from "../src/parserDiagnostics.ts";
 import { createServer as createControllerServer } from "../src/server.ts";
 import { loadWindowConfiguration } from "../src/parser/windowConfiguration.ts";
 import { ParserControllerClient } from "../../ezgreen-parser/src/controller/client.js";
-import { ControllerEventSink } from "../../ezgreen-parser/src/controller/eventSink.js";
 import { RecoveryJournal } from "../../ezgreen-parser/src/recovery/journal.js";
 import { RecoveryQueue } from "../../ezgreen-parser/src/recovery/queue.js";
 import type { RecoveryEvent } from "../../ezgreen-parser/src/recovery/record.js";
@@ -359,7 +358,7 @@ describe.skipIf(!enabled)("database migrations", () =>
     }
   }, 30000);
 
-  it("plans sensors and enabled pumps without enabling watering", async () =>
+  it("plans soil-moisture configuration without configuring deferred watering hardware", async () =>
   {
     runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[6] });
     const pool = new pg.Pool({ ...settings, database: databases[6] });
@@ -386,11 +385,8 @@ describe.skipIf(!enabled)("database migrations", () =>
         VALUES ('moisture', 'moisture_sensor', $1, NULL, 1, 2, 3, NULL, 1, 3, $2, true),
                ('valve', 'valve', $1, NULL, 1, 2, NULL, 5, NULL, NULL, $2, true),
                ('pump', 'water_pump', $1, 7, 1, 2, NULL, 6, NULL, NULL, NULL, true),
-               ('disabled pump', 'water_pump', $1, 9, 1, 2, NULL, 7, NULL, NULL, NULL, false),
-               ('unassigned pump', 'water_pump', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true),
                ('water', 'water_level_sensor', $1, 8, 1, 2, 4, NULL, NULL, NULL, NULL, true),
                ('disabled water', 'water_level_sensor', $1, 9, 1, 2, 5, NULL, NULL, NULL, NULL, false),
-               ('unassigned water', 'water_level_sensor', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true),
                ('orphan sensor', 'moisture_sensor', NULL, NULL, 1, 2, 6, NULL, 1, 3, $3, true)
         RETURNING id, name
       `, [boardId, plantId(1), plantId(2)]);
@@ -398,7 +394,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       await pool.query("INSERT INTO plant_water_pumps (plant_id, pump_device_id) VALUES ($1, $2)", [plantId(1), pumpId]);
       const plan = await loadPlantConfiguration(pool, boardId);
       expect(plan.commands).toEqual([
-        "re;1;2;4\n", "pt;60\n", "aw;8;1;2;4\n", "aW;7;1;2;6\n", "ap;1;1;2;3;1;3;40;70\n",
+        "re;1;2;4\n", "pt;60\n", "ap;1;1;2;3;1;3;40;70\n",
       ]);
       expect(plan.moistureIdentities).toEqual([{ plant: 1, plantId: plantId(1) }]);
       expect(plan.notices).toEqual([{ plant: 2, message: expect.stringContaining("No enabled moisture sensor") }]);
@@ -413,8 +409,6 @@ describe.skipIf(!enabled)("database migrations", () =>
         await once(socket, "connect");
         socket.write(plan.commands.join("") + "dn\n");
         await vi.waitFor(() => expect(lines).toContain("cfgok"));
-        socket.write("di;W;7\n");
-        await vi.waitFor(() => expect(lines).toContain("dW;7;1;2;6"));
         expect(lines.some((line) => line.startsWith("U101;"))).toBe(false);
         expect(simulator.boards[0].plantConfiguration()).toEqual({
           intervalSeconds: 60, expanders: [{ serialBus: 1, board: 2, count: 4 }],
@@ -427,75 +421,15 @@ describe.skipIf(!enabled)("database migrations", () =>
         socket.destroy();
         await simulator.stop();
       }
-      const liveSimulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100);
-      await liveSimulator.start();
-      const apiPool = new pg.Pool({ ...settings, database: databases[6] });
-      const cache = new BoardConfigurationCache(apiPool, null, (name, error) => {
-        throw new Error(`Failed to load ${name}: ${String(error)}`);
-      });
-      const parserSecret = "parser-secret-for-controller-tests-012345";
-      let app: Awaited<ReturnType<typeof createControllerServer>> | undefined;
-      let liveCollector: Collector | undefined;
-      try
-      {
-        await cache.warm();
-        app = await createControllerServer(apiPool, "website-secret-for-controller-tests-012345", apiPool, null,
-          parserSecret, apiPool, cache);
-        await app.listen({ host: "127.0.0.1", port: 0 });
-        const address = app.server.address();
-        if(!address || typeof address === "string") throw new Error("Expected TCP address");
-        const controller = new ParserControllerClient(`http://127.0.0.1:${address.port}`, parserSecret);
-        liveCollector = new Collector({
-          simulatorEnabled: true, discoveryIntervalMs: 100000,
-          loadConfiguration: (id, type) => controller.configuration(id, type),
-          configs: [{ name: "plant", boardId, boardType: "plant",
-            port: `sim://127.0.0.1:${liveSimulator.boards[0].port}`, baudRate: 1000000 }],
-        });
-        let waterReading: ReadingRecord | undefined;
-        liveCollector.on("reading", (record) => {
-          if(record.message.kind === "waterLevel" && !waterReading) waterReading = record;
-        });
-        await liveCollector.start();
-        await vi.waitFor(() => expect(liveCollector?.snapshot()[0].initialization).toBe("initialized"));
-        await vi.waitFor(() => expect(waterReading?.message).toMatchObject({ kind: "waterLevel", sensor: 8, value: 7.25 }));
-        if(!waterReading) throw new Error("Missing simulated water-level reading");
-        await new ControllerEventSink(controller).reading(waterReading, randomUUID());
-        expect((await pool.query("SELECT sensor_number, value FROM water_level_readings WHERE board_id = $1", [boardId])).rows)
-          .toEqual([{ sensor_number: 8, value: 7.25 }]);
-        const history = liveSimulator.boards[0].commandHistory().commands.map((entry) => entry.line);
-        expect(history).toContain("aw;8;1;2;4");
-        expect(history).not.toContain("aw;9;1;2;5");
-        expect(history).toContain("aW;7;1;2;6");
-        expect(history).not.toContain("aW;9;1;2;7");
-        expect(history.some((command) => /^(?:pv|pe);/.test(command))).toBe(false);
-        expect(history.at(-1)).toBe("dn");
-      }
-      finally
-      {
-        await liveCollector?.stop();
-        if(app) await app.close();
-        else await apiPool.end();
-        await liveSimulator.stop();
-      }
       await pool.query("UPDATE plants SET moisture_low = 45 WHERE id = $1", [plantId(1)]);
       expect((await loadPlantConfiguration(pool, boardId)).commands).toContain("ap;1;1;2;3;1;3;45;70\n");
       await pool.query("UPDATE devices SET enabled = false WHERE id = $1", [pumpId]);
       const missingPump = await loadPlantConfiguration(pool, boardId);
       expect(missingPump.commands).toContain("ap;1;1;2;3;1;3;45;70\n");
-      expect(missingPump.commands).toContain("aw;8;1;2;4\n");
-      expect(missingPump.commands.some((command) => /^(?:aW|pv|pe);/.test(command))).toBe(false);
+      expect(missingPump.commands.some((command) => /^(?:aW|aw|pv|pe);/.test(command))).toBe(false);
       expect(missingPump.notices).not.toContainEqual({ plant: 1, message: expect.stringContaining("watering") });
       expect(missingPump.moistureIdentities).toEqual([{ plant: 1, plantId: plantId(1) }]);
       await pool.query("UPDATE devices SET enabled = true WHERE id = $1", [pumpId]);
-      await pool.query(`
-        INSERT INTO devices (name, device_type, board_id, device_number, serial_bus, expander_board, relay)
-        VALUES ('duplicate pump', 'water_pump', $1, 7, 1, 2, 8)
-      `, [boardId]);
-      await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("Duplicate water-pump number 7");
-      await pool.query("UPDATE devices SET deleted_at = now() WHERE name = 'duplicate pump'");
-      await pool.query("UPDATE devices SET relay = NULL WHERE id = $1", [pumpId]);
-      await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("pump relay");
-      await pool.query("UPDATE devices SET relay = 6 WHERE id = $1", [pumpId]);
       await pool.query("UPDATE devices SET assigned_plant_id = NULL WHERE name = 'orphan sensor'");
       await pool.query("UPDATE devices SET assigned_plant_id = $1 WHERE name = 'moisture'", [plantId(2)]);
       const reassigned = await loadPlantConfiguration(pool, boardId);
@@ -509,14 +443,9 @@ describe.skipIf(!enabled)("database migrations", () =>
         INSERT INTO devices (name, device_type, board_id, device_number, serial_bus, expander_board, port)
         VALUES ('duplicate water', 'water_level_sensor', $1, 8, 1, 2, 9)
       `, [boardId]);
-      await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("Duplicate water-level sensor number 8");
+      expect((await loadPlantConfiguration(pool, boardId)).commands)
+        .toContain("ap;1;1;2;3;1;3;45;70\n");
       await pool.query("UPDATE devices SET deleted_at = now() WHERE name = 'duplicate water'");
-      await pool.query("UPDATE devices SET port = NULL WHERE name = 'water'");
-      await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("water port");
-      await pool.query("UPDATE devices SET enabled = false WHERE name = 'water'");
-      expect((await loadPlantConfiguration(pool, boardId)).commands.some((command) => command.startsWith("aw;"))).toBe(false);
-      await pool.query("UPDATE devices SET enabled = true WHERE name = 'water'");
-      await pool.query("UPDATE devices SET port = 4 WHERE name = 'water'");
       await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [boardId]);
       await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("unavailable");
       expect((await pool.query("SELECT 1 AS ok")).rows[0].ok).toBe(1);

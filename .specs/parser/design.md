@@ -177,16 +177,14 @@ connection is reopened. Other boards continue reading while one board initialize
 
 The Controller/API builds the plant snapshot from a repeatable-read database
 transaction and formats commands for active plants and their soil-moisture
-sensors, enabled water-level sensors and pumps, relay expanders, and configured reading
-intervals. Plants without an enabled sensor on the board are omitted with notices; invalid required sensor
+sensors, relay expanders, and configured reading intervals. Plants without an
+enabled sensor on the board are omitted with notices; invalid required sensor
 values fail the plan. Confirmed plant identities are captured with subsequent
-moisture readings. Enabled tank sensors are initialized with `aw`, and a
-tank-only board is eligible for the output watchdog. Duplicate or incomplete
-tank-sensor and pump configurations are rejected. Pump registration uses `aW`
-without enabling watering. The target plan must also include
-explicitly configured watering and valve settings; absent configuration
-produces no invented entries. Those settings are not implemented yet, and
-website/mobile configuration controls remain out of scope.
+moisture readings. The target plan must also include explicitly configured
+watering, pump, valve, and tank-level hardware and settings using the documented
+commands; absent configuration produces no invented entries. This part is not
+implemented in the current runtime, and website/mobile configuration controls
+remain out of scope for now.
 
 The environmental planner uses one consistent Controller/API database snapshot
 and plans relay expanders, active zones, settings, schedules, and enabled
