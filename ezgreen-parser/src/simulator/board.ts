@@ -102,6 +102,7 @@ export class SimulatedBoard
   private timer: NodeJS.Timeout | null = null;
   private readonly plants = new Map<number, SimulatedPlant>();
   private readonly relayExpanders = new Map<string, { serialBus: number; board: number; count: number }>();
+  private readonly actuators = new Map<string, { serialBus: number; board: number; relay: number; enabled: boolean }>();
   private plantInterval: number | null = null;
   private readonly waterSensors = new Set<number>();
   private readonly pumps = new Map<number, [number, number, number]>();
@@ -170,6 +171,12 @@ export class SimulatedBoard
   commandHistory(): { commands: RecordedCommand[]; dropped: number }
   {
     return { commands: this.commands.map((command) => ({ ...command })), dropped: this.droppedCommands };
+  }
+
+  actuatorStates(): { serialBus: number; board: number; relay: number; enabled: boolean }[]
+  {
+    if(this.config.type === "window") throw new SimulatorStateError("Board has no direct actuators");
+    return [...this.actuators.values()].map((item) => ({ ...item }));
   }
 
   windowConfiguration(): { zone: number | null; temperatures: Record<string, { open: number; close: number }> }
@@ -241,6 +248,7 @@ export class SimulatedBoard
     this.configured = false;
     this.plants.clear();
     this.relayExpanders.clear();
+    this.actuators.clear();
     this.plantInterval = null;
     this.waterSensors.clear();
     this.pumps.clear();
@@ -394,6 +402,16 @@ export class SimulatedBoard
         const serialBus = numberArg(command, 0);
         const board = numberArg(command, 1);
         this.relayExpanders.set(`${serialBus}:${board}`, { serialBus, board, count: numberArg(command, 2) });
+        break;
+      }
+      case "plant.actuator":
+      case "environment.actuator":
+      {
+        const serialBus = numberArg(command, 0);
+        const board = numberArg(command, 1);
+        const relay = numberArg(command, 2);
+        this.actuators.set(`${serialBus}:${board}:${relay}`,
+          { serialBus, board, relay, enabled: booleanArg(command, 3) });
         break;
       }
       case "plant.interval": this.plantInterval = numberArg(command, 0); break;

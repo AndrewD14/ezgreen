@@ -72,6 +72,9 @@ Set `SIMULATOR_ENABLED=1` and `NODE_ENV=development` or `test` first.
 The default control API is `http://127.0.0.1:17600`. `GET /boards` lists
 boards; `GET /boards/{name}/commands` returns up to the last 1,024 commands,
 their connection numbers, and a count of older dropped entries.
+`GET /boards/{name}/actuators` reports directly commanded relay states for a
+plant or environmental simulator board. This simulated state resets on
+connection and does not model actual hardware or validate relay existence.
 `POST /boards/{name}/action` accepts JSON actions:
 `{"action":"send","line":"P007;1"}`, `{"action":"disconnect"}`,
 `{"action":"silent","enabled":true}`, and

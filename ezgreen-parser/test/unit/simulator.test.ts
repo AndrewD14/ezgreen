@@ -7,6 +7,54 @@ import { Simulator } from "../../src/simulator/simulator.js";
 
 describe("board simulator", () =>
 {
+  it.each([
+    ["plant", "o", "f"],
+    ["environment", "1", "0"],
+  ] as const)("tracks direct %s actuator commands through the control API", async (type, on, off) =>
+  {
+    const simulator = new Simulator([{ name: type, type, port: 0 }, { name: "window", type: "window", port: 0 }], 0, 100000);
+    await simulator.start();
+    const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const lines: string[] = [];
+    const reader = createInterface({ input: socket });
+    reader.on("line", (line) => lines.push(line));
+    let reconnected: Socket | undefined;
+    try
+    {
+      await once(socket, "connect");
+      socket.write(`ca;1;2;3;${on}\nca;1;2;4;${on}\nca;1;2;3;${off}\n`);
+      await vi.waitFor(() => expect(lines).toEqual(["ready", "ok", "ok", "ok"]));
+      const url = `http://127.0.0.1:${simulator.port}/boards/${type}/actuators`;
+      const response = await fetch(url);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual([
+        { serialBus: 1, board: 2, relay: 3, enabled: false },
+        { serialBus: 1, board: 2, relay: 4, enabled: true },
+      ]);
+      const wrongState = type === "plant" ? "1" : "o";
+      socket.write(`ca;1;2;3;${wrongState}\n`);
+      await vi.waitFor(() => expect(lines.at(-1)).toBe(`U101;ca;1;2;3;${wrongState}`));
+      expect(await (await fetch(url)).json()).toEqual([
+        { serialBus: 1, board: 2, relay: 3, enabled: false },
+        { serialBus: 1, board: 2, relay: 4, enabled: true },
+      ]);
+      expect((await fetch(`http://127.0.0.1:${simulator.port}/boards/window/actuators`)).status).toBe(409);
+      const closed = once(socket, "close");
+      socket.destroy();
+      await closed;
+      reconnected = createConnection(simulator.boards[0].port, "127.0.0.1");
+      await once(reconnected, "connect");
+      await vi.waitFor(async () => expect(await (await fetch(url)).json()).toEqual([]));
+    }
+    finally
+    {
+      reader.close();
+      socket.destroy();
+      reconnected?.destroy();
+      await simulator.stop();
+    }
+  });
+
   it("only reports manual environmental control for existing zones", async () =>
   {
     const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 100000);

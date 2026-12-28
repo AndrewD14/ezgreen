@@ -129,6 +129,9 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   receive E022 or E023 without overwriting the saved settings. Duplicate zone
   additions receive E003 without changing the existing zone, and manual
   zone controls reject nonexistent zones rather than emitting false states.
+  Direct plant and environmental relay commands retain simulated states for
+  inspection through the control API, reset on connection. The simulator does
+  not validate relay existence or claim actual hardware state.
   On each simulated connection, the board sends `ready`; successful
   commands receive `ok` before any data response, while failed commands return
   errors. The simulator answers plant/environment `dn` with `ok` then `cfgok`.
