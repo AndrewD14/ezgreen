@@ -144,14 +144,17 @@ outage for each failed write.
 Parser events that cannot be committed are durably staged in Controller-owned
 recovery files and are acknowledged to the parser only after durable staging.
 On recovery, replay uses their stable event IDs and sends client refreshes only
-after commit. Eligible user changes are also durably staged with a pending
-result. Allow staging only for a valid session whose relevant permission was
+after commit. Eligible user configuration changes are also durably staged with a pending
+result. Reject manual physical actions during the outage; do not stage or
+execute them later. Allow staging only for a valid session whose relevant permission was
 verified before the outage; re-check the account, permissions, and current
-constraints after recovery before applying an action. No queued user-initiated
+constraints after recovery before applying a change. No queued user-initiated
 board command is sent during the outage. Replayed configuration is committed
 and its full snapshot reloaded before the parser is asked to apply it; board
-write and confirmation remain distinct. Rejected or conflicting entries must
-have a visible failure outcome.
+write and confirmation remain distinct. Reconcile current alert state after
+the pending work is processed, and synchronize affected board, sensor, and
+environment configurations. Rejected or conflicting entries must have a visible
+failure outcome.
 
 Recovery files contain only required structured operation data rather than
 executable SQL, and must be protected from unauthorized local access.

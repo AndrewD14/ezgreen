@@ -11,17 +11,21 @@
 
 ## Board readiness and acknowledgement
 
-- A board without configuration sends `ready\n` when it is ready to receive it.
+- Every board sends `ready\n` after the serial connection opens when it is ready
+  for configuration. Wait for `ready` before sending the clock or settings.
 - The window board receives its saved settings after `ready`; each configuration
   command receives `ok\n` or an error. No window `dn`/`cfgok` exchange is
   specified.
-- A data request receives `ok\n` followed by its data reply. A failed command
-  returns an error.
+- The board pauses its normal buffer-filling while processing a command. A data
+  request receives `ok\n` followed by its data reply; normal readings do not
+  interleave with that reply. A failed request returns its error instead.
 - For plant and environmental boards, the parser sends `dn\n` after the
-  configuration, and the board sends `cfgok\n` when configuration is complete.
+  configuration, and the board responds with `cfgok\n` only when configuration
+  is complete; it does not also send `ok` for `dn`.
 - An environmental board that starts without configuration may send `dfcfg\n`
-  after a delay when it falls back to defaults. Show an alert and an ADMIN board
-  indicator until `cfgok\n` reports that configuration is in use.
+  after a delay when it falls back to its built-in settings to keep essential
+  equipment operating. Show an alert and an ADMIN board indicator until `cfgok\n`
+  reports that the requested configuration is in use.
 
 ## Plant controller
 

@@ -160,8 +160,8 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
 - [x] **PT-052 Command sequencer.** Per-board queue that writes one command
   at a time in order; different boards run independently; no automatic
   retry unless a command is marked safe to repeat (PAR-009, PAR-020).
-- [ ] **PT-053 Board initialization.** The parser sets `ts` on every serial
-  open (PAR-022). After the board requests configuration with `ready`, request
+- [ ] **PT-053 Board initialization.** After every serial open, wait for
+  `ready`, then set `ts` (PAR-022) and request
   the board's full configuration snapshot from the Controller/API and send it through the
   sequencer (only active plants, and only enabled devices that have a
   board), then for plant and environmental boards send `dn` and wait for
@@ -179,7 +179,8 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   each acknowledgement and `cfgok`, gates readings until completion, and
   reports failures and notices. A failed attempt closes the connection before
   retry. Simulator and Controller/PostgreSQL integration cover this path;
-  physical-board verification and durable status delivery remain.
+  physical-board verification and durable status delivery remain. The initial
+  clock command still needs to move after `ready`.
 - [ ] **PT-054 Window board initialization.** When the window board requests
   configuration with `ready`, resend its saved settings and handle each `ok`
   or error. Its protocol does not specify a `dn`/`cfgok` completion exchange.
@@ -212,6 +213,12 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   port and honors the registry state on each refresh and after restart.
   Commands are rejected while disabled; parser failure after the Controller/API
   update returns an explicit partial failure rather than claiming release.
+- [ ] **PT-058 Board reading watchdog.** For connected, initialized boards
+  with enabled sensors, warn after 30 seconds with no reading or test
+  initiation and raise an alert after another 30 seconds. Suppress the
+  watchdog while a test is pending; a test timeout is visible only to its
+  requester. Reset inactivity after initialization, a reading, or test
+  initiation. Do not monitor boards without enabled sensors (PAR-034).
 
 ## 6. Event submission
 

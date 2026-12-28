@@ -156,8 +156,10 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   events and eligible user changes in Controller-owned files. Acknowledge
   parser events only after commit or durable staging, then replay them once
   after recovery and publish client refreshes only after commit. Report user
-  changes as pending; revalidate identity, permissions, and constraints before
-  applying them. Commit configuration and reload its full board snapshot
+  configuration changes as pending; reject manual physical actions instead of
+  staging them. Revalidate identity, permissions, and constraints before
+  applying changes. After replay, reconcile current alerts and synchronize
+  affected boards. Commit configuration and reload its full board snapshot
   before sending any board command. Survive restarts and uncertain commits
   without duplicates; never silently retry an uncertain board command. Report
   storage and replay failures explicitly, and remove files only after durable
@@ -349,9 +351,11 @@ reports partial failures (API-015, API-019).
 - [ ] **CT-094** Return to automatic fires at the day/night change and
   catches up when the window board reconnects.
 - [ ] **CT-095** Database outage: previously authorized clients receive one
-  emergency notice; queued actions remain pending across restart, never reach
+  emergency notice; manual physical actions are rejected, while queued
+  configuration changes remain pending across restart, never reach
   boards before commit, and database changes replay once. Revoked or conflicting
-  actions fail visibly; full disks and uncertain outcomes do not report success.
+  changes fail visibly; replay reconciles current alerts and synchronizes affected
+  boards. Full disks and uncertain outcomes do not report success.
 
 End-to-end tests through the website and app are in the
 [website tasks](../website/tasks.md) and [mobile tasks](../mobile/tasks.md).

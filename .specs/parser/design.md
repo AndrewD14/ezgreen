@@ -147,9 +147,9 @@ its unused I2C fields. Unsupported information types return `U101`.
 
 ### Board initialization
 
-Every successful serial open starts a fresh initialization generation and
-sends `ts` using server local time. After `ready` and the clock's `ok`, the
-parser requests and validates the Controller/API's cached configuration,
+Every successful serial open starts a fresh initialization generation. After
+`ready`, the parser sends `ts` using server local time. After the clock's `ok`, it
+requests and validates the Controller/API's cached configuration,
 then sends its commands sequentially, awaiting `ok` or an error for each.
 Plant and environmental boards receive `dn` and must return `cfgok`; window
 boards complete after their final `ok`. Normal readings and user commands are
@@ -162,6 +162,8 @@ replaying uncertain commands on the same connection. Readiness and each reply
 have a 30-second timeout. Successful initialization and warnings are reported
 to the Controller. These status notifications are currently best-effort;
 Controller-owned durable outage recovery remains unfinished.
+The current implementation still sends the initial `ts` before `ready`; it must
+be changed to follow this sequence.
 
 A disconnect invalidates outstanding initialization work. A reconnect always
 requests a fresh configuration snapshot from the Controller/API rather than
@@ -249,8 +251,9 @@ Invalid commands return 400; unavailable boards return 409.
 The Controller/API requests a command by stable board name. The parser rejects
 unknown, disconnected, maintenance-disabled, or otherwise unavailable boards
 before writing. Accepted commands enter only that board's ordered sequencer.
-For test requests, wait for `ok` and then the next requested reading; a matching
-board-reported error can return in place of `ok`. Without the preceding `ok`, a
+The board pauses normal buffer-filling while it processes each command. For
+test requests, wait for that request's `ok` and then its data reply; a matching
+board-reported error can be the result. Without the preceding `ok`, a
 reading is ordinary unsolicited data. Allow one outstanding test per board. Return
 `reply` (HTTP 200) or `boardError` (HTTP 422), `timeout` (HTTP 504) after 30
 seconds without a response, and `disconnected` (HTTP 409) if the board drops.
@@ -261,6 +264,12 @@ Request IDs may be added to the firmware later. Inbound messages continue throug
 normal storage and notification handling. The Controller/API forwards these
 operations through ADMIN-only routes; application action-to-command mapping
 remains separate.
+
+For a connected, initialized board with at least one enabled sensor, track
+inactivity from initialization, a reading, or test initiation. If there is no
+reading or test initiation for 30 seconds, report a warning; after another
+30 seconds, raise an alert. Suppress the watchdog while a test is pending and
+stop it when the board is no longer eligible. This watchdog is not implemented.
 
 ## Persistence and availability
 
@@ -321,6 +330,6 @@ API or registry integration, so this state does not survive parser restart.
 
 ## Requirement traceability
 
-Primary coverage: PAR-001–PAR-033. Serial format and command semantics are
+Primary coverage: PAR-001–PAR-034. Serial format and command semantics are
 defined by [GreenhouseCommands.md](../GreenhouseCommands.md), not duplicated
 here.
