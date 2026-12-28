@@ -25,8 +25,55 @@ const fetchSize = 256;
 export const recentHistoryKinds = ["temperature", "humidity", "luminosity", "moisture", "equipment", "window", "alert"] as const;
 export type RecentHistoryKind = typeof recentHistoryKinds[number];
 export const historyWindowPositions = ["front", "side", "top"] as const;
-export type RecentHistorySelection = { plantId: string } |
-  { boardId: string; position?: typeof historyWindowPositions[number] };
+export const historyEquipment = ["fan", "heater", "humidifier", "light"] as const;
+export type RecentHistorySelection = { kind: "moisture"; plantId: string } |
+  { kind: "window"; boardId: string; position?: typeof historyWindowPositions[number] } |
+  { kind: "equipment"; boardId: string; zoneNumber?: string; equipment?: typeof historyEquipment[number] } |
+  { kind: "temperature" | "humidity" | "luminosity"; boardName: string; zoneNumber?: string; sensorNumber?: string };
+
+function validSourceNumber(value: unknown): value is string
+{
+  return typeof value === "string" && /^(0|[1-9]\d{0,9})$/.test(value) && Number(value) <= 2147483647;
+}
+
+function validBoardName(value: unknown): value is string
+{
+  return typeof value === "string" && value.length > 0 && !value.includes("\0");
+}
+
+export function parseRecentHistoryFilter(query: Record<string, unknown>):
+  { kind?: RecentHistoryKind; selection?: RecentHistorySelection } | null
+{
+  if(Object.keys(query).some((key) => !["kind", "plantId", "boardId", "position", "boardName", "zoneNumber", "sensorNumber", "equipment"].includes(key)) ||
+    (query.kind !== undefined && !recentHistoryKinds.some((item) => item === query.kind))) return null;
+  const kind = recentHistoryKinds.find((item) => item === query.kind);
+  const measurement = kind === "temperature" || kind === "humidity" || kind === "luminosity";
+  if(query.plantId !== undefined && (kind !== "moisture" || !validDatabaseId(query.plantId))) return null;
+  if(query.boardId !== undefined && ((kind !== "window" && kind !== "equipment") || !validDatabaseId(query.boardId))) return null;
+  if(query.position !== undefined && (kind !== "window" || !validDatabaseId(query.boardId) ||
+    !historyWindowPositions.some((position) => position === query.position))) return null;
+  if(query.boardName !== undefined && (!measurement || !validBoardName(query.boardName))) return null;
+  if(query.zoneNumber !== undefined && (!validSourceNumber(query.zoneNumber) ||
+    (kind === "equipment" ? !validDatabaseId(query.boardId) :
+      (!measurement || !validBoardName(query.boardName))))) return null;
+  if(query.sensorNumber !== undefined && (!validSourceNumber(query.sensorNumber) ||
+    !measurement || !validBoardName(query.boardName) || query.zoneNumber !== undefined)) return null;
+  if(query.equipment !== undefined && (kind !== "equipment" || !validDatabaseId(query.boardId) ||
+    !historyEquipment.some((item) => item === query.equipment))) return null;
+  if(kind === "moisture" && validDatabaseId(query.plantId))
+    return { kind, selection: { kind, plantId: query.plantId } };
+  if(kind === "window" && validDatabaseId(query.boardId))
+    return { kind, selection: { kind, boardId: query.boardId, position: historyWindowPositions.find((item) => item === query.position) } };
+  if(kind === "equipment" && validDatabaseId(query.boardId))
+    return { kind, selection: { kind, boardId: query.boardId,
+      zoneNumber: validSourceNumber(query.zoneNumber) ? query.zoneNumber : undefined,
+      equipment: historyEquipment.find((item) => item === query.equipment) } };
+  if((kind === "temperature" || kind === "humidity" || kind === "luminosity") && validBoardName(query.boardName))
+    return { kind, selection: { kind, boardName: query.boardName,
+      zoneNumber: validSourceNumber(query.zoneNumber) ? query.zoneNumber : undefined,
+      sensorNumber: validSourceNumber(query.sensorNumber) ? query.sensorNumber : undefined } };
+  return { kind };
+}
 
 function recentRows(table: string, columns: string, keys: string, timestamp: string, filter = "true"): string
 {
@@ -73,10 +120,7 @@ export async function* downloadHistory(
   pool: pg.Pool, mode: "full" | "recent" = "full", kind?: RecentHistoryKind, selection?: RecentHistorySelection,
 ): AsyncGenerator<string>
 {
-  if(selection && (mode !== "recent" || ("plantId" in selection
-    ? kind !== "moisture" || !validDatabaseId(selection.plantId)
-    : kind !== "window" || !validDatabaseId(selection.boardId) ||
-      (selection.position !== undefined && !historyWindowPositions.some((position) => position === selection.position)))))
+  if(selection && (mode !== "recent" || kind !== selection.kind || !parseRecentHistoryFilter(selection)?.selection))
     throw new Error("Invalid resource history filter");
   const client = await pool.connect();
   let transaction = false;
@@ -99,16 +143,52 @@ export async function* downloadHistory(
       if(mode === "recent" && kind && recentSources[source.kind] && source.kind !== kind && source.kind !== "connection") continue;
       let recentSql = mode === "recent" ? recentSources[source.kind] : undefined;
       const parameters = recentSql ? [from.toISOString(), asOf.toISOString()] : [];
-      if(selection && source.kind === "moisture" && "plantId" in selection)
+      if(selection?.kind === "moisture" && source.kind === "moisture")
       {
         recentSql = recentPlantMoisture;
         parameters.push(selection.plantId);
       }
-      if(selection && source.kind === "window" && "boardId" in selection)
+      if(selection?.kind === "window" && source.kind === "window")
       {
         recentSql = selection.position ? recentOneWindow : recentBoardWindows;
         parameters.push(selection.boardId);
         if(selection.position) parameters.push(selection.position);
+      }
+      if(selection?.kind === "equipment" && source.kind === "equipment")
+      {
+        parameters.push(selection.boardId);
+        let filter = "board_id = $3::bigint";
+        if(selection.zoneNumber !== undefined)
+        {
+          parameters.push(selection.zoneNumber);
+          filter += ` AND zone_number = $${parameters.length}::integer`;
+        }
+        if(selection.equipment !== undefined)
+        {
+          parameters.push(selection.equipment);
+          filter += ` AND equipment = $${parameters.length}::text`;
+        }
+        recentSql = recentRows("equipment_state_readings",
+          "id, board_id, zone_number, equipment, state, stage, device_time, received_at",
+          "board_id, zone_number, equipment", "received_at", filter);
+      }
+      if(selection && (selection.kind === "temperature" || selection.kind === "humidity" || selection.kind === "luminosity") &&
+        source.kind === selection.kind)
+      {
+        parameters.push(selection.boardName);
+        let filter = "device = $3::text";
+        if(selection.zoneNumber !== undefined)
+        {
+          parameters.push(selection.zoneNumber);
+          filter += ` AND zone = $${parameters.length}::integer`;
+        }
+        if(selection.sensorNumber !== undefined)
+        {
+          parameters.push(selection.sensorNumber);
+          filter += ` AND sensor = $${parameters.length}::integer`;
+        }
+        recentSql = recentRows(selection.kind, "id, device, sensor, zone, value, device_time, received_at",
+          "device, sensor, zone", "received_at", filter);
       }
       await client.query(`DECLARE history_rows NO SCROLL CURSOR FOR ${recentSql ?? source.sql}`,
         parameters);

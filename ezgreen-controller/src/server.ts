@@ -6,8 +6,7 @@ import websocket from "@fastify/websocket";
 import type pg from "pg";
 import { authorize, hasTrustedSecret, validDatabaseId } from "./authorization.ts";
 import { databaseConnectionFailure, databaseFailure } from "./errors.ts";
-import { downloadHistory, historyWindowPositions, recentHistoryKinds,
-  type RecentHistoryKind, type RecentHistorySelection } from "./history/download.ts";
+import { downloadHistory, parseRecentHistoryFilter } from "./history/download.ts";
 import { readParserDiagnostics, type ParserSnapshot } from "./parserDiagnostics.ts";
 import { ParserRequestError, requestParserTest, sendParserCommand, setParserMaintenance, type ParserTestResult } from "./parserClient.ts";
 import { TopicHub } from "./topics.ts";
@@ -1011,22 +1010,11 @@ export async function createServer(
   for(const mode of ["full", "recent"] as const) app.get<{ Querystring: Record<string, unknown> }>(`/internal/history/${mode}`, async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;
-    let kind: RecentHistoryKind | undefined;
-    if(mode === "recent" && (!request.query || typeof request.query !== "object" ||
-      Array.isArray(request.query) ||
-      Object.keys(request.query).some((key) => !["kind", "plantId", "boardId", "position"].includes(key)) ||
-      (request.query.kind !== undefined && !recentHistoryKinds.some((item) => item === request.query.kind)) ||
-      (request.query.plantId !== undefined && (request.query.kind !== "moisture" || !validDatabaseId(request.query.plantId))) ||
-      (request.query.boardId !== undefined && (request.query.kind !== "window" || !validDatabaseId(request.query.boardId))) ||
-      (request.query.position !== undefined && (!validDatabaseId(request.query.boardId) ||
-        !historyWindowPositions.some((position) => position === request.query.position)))))
+    const filter = mode === "recent" && request.query && typeof request.query === "object" && !Array.isArray(request.query)
+      ? parseRecentHistoryFilter(request.query) : mode === "full" ? {} : null;
+    if(!filter)
       return reply.code(400).send({ error: { code: "validation", message: "Invalid recent history filter" } });
-    if(mode === "recent") kind = recentHistoryKinds.find((item) => item === request.query.kind);
-    let selection: RecentHistorySelection | undefined;
-    if(mode === "recent" && validDatabaseId(request.query.plantId)) selection = { plantId: request.query.plantId };
-    else if(mode === "recent" && validDatabaseId(request.query.boardId))
-      selection = { boardId: request.query.boardId, position: historyWindowPositions.find((position) => position === request.query.position) };
-    const iterator = downloadHistory(historyPool, mode, kind, selection);
+    const iterator = downloadHistory(historyPool, mode, filter.kind, filter.selection);
     let first: IteratorResult<string>;
     try
     {

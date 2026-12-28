@@ -498,9 +498,15 @@ not attributed to a plant. Connection events and metadata remain unfiltered;
 clients must match each reading's recorded board to its connection events.
 With `kind=window`, `boardId` selects a board's window positions and optional
 `position` selects `front`, `side`, or `top`; each selected position retains
-its own predecessor. An unknown resource ID returns an empty reading set.
-These are snapshot reads, not the live relay; other resource-specific
-server-side filters remain open.
+its own predecessor. With `kind=equipment`, `boardId` selects recorded
+equipment sources and optional `zoneNumber` and `equipment` narrow the
+results. With `kind=temperature`, `humidity`, or `luminosity`, `boardName`
+selects the recorded board name and optional `zoneNumber` or `sensorNumber`
+selects the reported source. Source numbers are nonnegative 32-bit integers.
+These source identifiers are not historical device or zone assignments;
+names and numbers can be reused. Every selected source retains its predecessor
+and unknown sources return an empty reading set. These are snapshot reads,
+not the live relay; stable device and zone history filters remain open.
 
 `POST /internal/alerts/{id}/acknowledge` records the trusted user's
 acknowledgement without closing the alert or sending a board command. Either

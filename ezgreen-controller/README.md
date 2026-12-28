@@ -283,9 +283,19 @@ A missing connection event means the state is unknown, not connected; after a
 reconnection a value is not live until a new reading is received. Optionally
 pass `kind=temperature|humidity|luminosity|moisture|equipment|window|alert`
 to include only that history kind alongside metadata and connection events.
-Requests currently have no resource filters; clients can filter the returned
-data. This is a point-in-time read, not a subscription: topic-based live
-refresh and resource-filtered reads remain unimplemented.
+For `kind=moisture`, `plantId` filters captured plant identities. For
+`kind=window`, `boardId` optionally followed by `position=front|side|top`
+filters recorded window sources. For `kind=equipment`, `boardId` optionally
+combined with `zoneNumber` and/or `equipment=fan|heater|humidifier|light`
+filters recorded equipment sources. For `kind=temperature|humidity|luminosity`,
+`boardName` optionally combined with either `zoneNumber` or `sensorNumber`
+filters the recorded board name and source number. Numbers are nonnegative
+32-bit integers; resource IDs are positive PostgreSQL bigint strings.
+Unknown sources return no matching readings. Each selected source retains its
+own predecessor, and metadata and connection events remain unfiltered.
+Board names and zone or sensor numbers can be reused; these filters do not
+establish historical zone or device assignments. This is a point-in-time read,
+not a subscription; topic-based live refresh remains unimplemented.
 
 `POST /internal/alerts/{id}/acknowledge` records the first acknowledgement
 without closing the alert or clearing a board error. `GET` and `PUT` on
