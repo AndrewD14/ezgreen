@@ -65,7 +65,11 @@ async function publishReadingEvent(
     if(!result.stored) throw new Error("Stored plant moisture could not be verified");
     const plantId = validDatabaseId(result.plantId) ? result.plantId : undefined;
     await topics.publish(plantId ? ["plant", `plant/${plantId}`] : ["plant"], plantId);
-    if(await hasReadingAlarm(pool, record)) await topics.publish(["alert", "environment"]);
+    if(record.plantId)
+    {
+      await topics.publish(["alert", "dashboard"]);
+      if(await hasReadingAlarm(pool, record)) await topics.publish(["environment"]);
+    }
     return;
   }
   if(message.kind === "waterLevel")

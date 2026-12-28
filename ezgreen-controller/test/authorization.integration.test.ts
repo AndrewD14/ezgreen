@@ -2535,6 +2535,47 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally { await app.close(); }
   }, 30000);
 
+  it("publishes plant moisture alert and dashboard refreshes after commit", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const app = await createServer(pool, secret, pool, null, parserSecret);
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('plant-range-refresh-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const roles = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const plant = (await pool.query(`INSERT INTO plants (name, device, plant, moisture_low, moisture_high)
+        VALUES ('plant-range-refresh', 'plant-range-refresh-board', 1, 20, 70) RETURNING id`)).rows[0].id;
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`,
+        { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["alert", "dashboard"] }));
+      await subscribed;
+      const messages: object[] = [];
+      socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      const line = "pm;1;280;0;1";
+      const message = parseMessage(line);
+      const response = await app.inject({ method: "POST", url: "/internal/parser/events",
+        headers: { "x-ezgreen-parser-secret": parserSecret }, payload: { eventId: randomUUID(), type: "reading",
+          record: { device: "plant-range-refresh-board", key: messageKey(message), kind: message.kind,
+            line, message, plantId: plant, moistureCalibration: { dry: 3, wet: 1 }, receivedAt: new Date() } } });
+      expect(response.statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toEqual([
+        { type: "refresh", topic: "alert" }, { type: "refresh", topic: "dashboard" },
+      ]));
+      expect((await pool.query("SELECT category FROM alerts WHERE moisture_range_plant_id = $1 AND closed_at IS NULL",
+        [plant])).rows).toEqual([{ category: "plants" }]);
+      socket.terminate();
+    }
+    finally { await app.close(); }
+  }, 30000);
+
   it("returns separate stored zone readings with conservative live status", async () =>
   {
     const pool = createPool({ ...settings, database });

@@ -690,6 +690,15 @@ recheck closes any open one as `superseded_unverified` before evaluating the
 latest reading. Plant-configuration changes invalidate captured provenance
 until reconnection rather than guessing new assignments.
 
+Each active plant with a valid desired moisture range has a separate `plants`
+alert for an out-of-range calibrated reading. It opens once per excursion and
+closes on return in the reading transaction, independent of custom alarms.
+Unknown identity or calibration does not change its state. Future plant range
+mutations and deletion must take the plant moisture advisory lock before the
+plant row lock and recheck or close the alert in the same transaction. Range
+editing and plant deletion are not yet implemented. Identified plant readings
+refresh `alert` and `dashboard` after commit; refreshes are not mobile pings.
+
 ## Board and device management (API-033)
 
 Only developers may call these operations. Disabling or removing a device

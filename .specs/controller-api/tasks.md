@@ -363,9 +363,10 @@ reports partial failures (API-015, API-019).
   distinguish warnings from alerts, show alarms and alerts as in-app banners,
   and apply user-selected notification categories and closed-app preferences.
   Warnings may trigger a live refresh but never a notification.
-  Progress: custom alarms open and close persisted alerts from captured
-  readings and publish refreshes after commit. Plant desired-range alerts,
-  notification delivery, and client banners remain.
+  Progress: custom alarms and plant desired-range checks open and close
+  separate persisted alerts from captured readings and publish refreshes after
+  commit. Plant range editing/deletion reconciliation, notification delivery,
+  and client banners remain.
 - [ ] **CT-052 Assignments when a board is removed.** Preserve all sensor
   settings in maintenance mode. On removal detach sensors from board and port,
   retain their plant or zone assignments, and indicate the missing hardware on

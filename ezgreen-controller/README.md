@@ -330,6 +330,12 @@ the latest stored reading, not live sensor availability. Older moisture alerts
 are flagged unverified; the next calibrated recheck closes any such open alert
 as `superseded_unverified` and evaluates the current value.
 
+Calibrated plant readings also open a separate `plants` alert when outside the
+plant's configured desired moisture range and close it on return. Unidentified
+or uncalibrated readings do not change this alert. A committed identified
+reading refreshes the alert and dashboard topics; these refreshes are not
+notification pings. Range editing, deletion handling, and mobile delivery remain.
+
 `GET /internal/dashboard/zones` returns each active zone's latest stored
 temperature and humidity separately, with board and sensor disabled flags.
 Each reading has `live: true`, `false`, or `null` (unknown). A live reading

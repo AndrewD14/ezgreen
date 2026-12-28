@@ -4,6 +4,7 @@ import { validMoistureCalibration, validPlantId, type ConnectionRecord, type Rea
 import { initializationNotification, storeInitializationStatus } from "../parserInitialization.ts";
 import { dailyScheduleNotification, storeDailyScheduleStatus } from "../parserDailySchedule.ts";
 import { alarmReading, checkReadingAlarms, lockAlarmReading } from "./readingAlarms.ts";
+import { checkPlantMoistureAlert } from "./plantMoistureAlerts.ts";
 
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -83,6 +84,7 @@ export class ParserEventStore implements ReadingSink
         if(alarmTarget) await lockAlarmReading(database, alarmTarget);
         await this.writeReading(database, record);
         if(alarmTarget) await checkReadingAlarms(database, alarmTarget);
+        if(alarmTarget?.measurement === "moisture") await checkPlantMoistureAlert(database, alarmTarget.id);
         return true;
       }, () => {
         if(eventId !== undefined) this.uncertainReading.set(record.device, { id: eventId, record: serialized });
