@@ -2945,6 +2945,10 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         ('moisture-history-board', 1, NULL, 6, 0, 2, now() - interval '1 minute'),
         ('moisture-history-board', 2, $2, 7, 0, 3, now() - interval '1 minute')
         RETURNING id`, [active, deleted]);
+       await pool.query(`UPDATE plant_moisture SET calibration_dry = 3, calibration_wet = 1,
+        moisture_percent = CASE WHEN id = $2 THEN 30 ELSE device_time * 20 END
+        WHERE (plant_id = $1 AND received_at > now() - interval '1 day' AND device_time IN (1, 4))
+          OR id = $2`, [active, extras.rows[0].id]);
       const url = `/internal/plants/${active}/moisture-history`;
       const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
       expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
@@ -2958,7 +2962,16 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         .toBeCloseTo(4965);
       expect(Math.min(...data.daily.map((day: { minimum: number }) => day.minimum))).toBe(0);
       expect(Math.max(...data.daily.map((day: { maximum: number }) => day.maximum))).toBe(99);
-      expect(data.previous).toEqual(expect.objectContaining({ id: extras.rows[0].id, value: 5 }));
+      expect(data.readings.filter((reading: { moisturePercent: number | null }) => reading.moisturePercent !== null)
+        .map((reading: { moisturePercent: number }) => reading.moisturePercent).sort((a: number, b: number) => a - b))
+        .toEqual([20, 80]);
+      expect(data.daily.reduce((sum: number, day: { calibratedReadings: number }) => sum + day.calibratedReadings, 0)).toBe(2);
+      expect(data.daily.reduce((sum: number, day: { calibratedReadings: number; percentAverage: number | null }) =>
+        sum + day.calibratedReadings * (day.percentAverage ?? 0), 0)).toBe(100);
+      const calibratedDays = data.daily.filter((day: { calibratedReadings: number }) => day.calibratedReadings > 0);
+      expect(Math.min(...calibratedDays.map((day: { percentMinimum: number }) => day.percentMinimum))).toBe(20);
+      expect(Math.max(...calibratedDays.map((day: { percentMaximum: number }) => day.percentMaximum))).toBe(80);
+      expect(data.previous).toEqual(expect.objectContaining({ id: extras.rows[0].id, value: 5, moisturePercent: 30 }));
       expect(data.nextBefore).toBe(data.readings[99].id);
       expect(new Date(data.range.to).getTime() - new Date(data.range.from).getTime()).toBe(30 * 24 * 60 * 60 * 1000);
       const second = (await app.inject({ method: "GET", url: `${url}?before=${data.nextBefore}`, headers })).json();
@@ -2978,6 +2991,10 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         headers: { ...headers, "x-ezgreen-user-id": admin } });
       expect(deletedResult.json().plant).toEqual(expect.objectContaining({ id: deleted, deletedAt: expect.any(String) }));
       expect(deletedResult.json().readings).toHaveLength(1);
+      expect(deletedResult.json().readings[0].moisturePercent).toBeNull();
+      expect(deletedResult.json().daily[0]).toEqual(expect.objectContaining({
+        calibratedReadings: 0, percentMinimum: null, percentAverage: null, percentMaximum: null,
+      }));
       expect(deletedResult.json().previous).toBeNull();
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
       expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);

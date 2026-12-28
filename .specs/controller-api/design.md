@@ -659,6 +659,11 @@ the latest reading before the window, if known, and daily minimum, sample
 average, maximum, and count grouped by the Controller host's local calendar
 day. Summaries count stored changes, not all sensor samples or time-weighted
 values. Readings lacking a captured plant ID are not attributed to any plant.
+Each reading's `value` is volts; `moisturePercent` is its captured calibrated
+percentage or null. Daily `minimum`, `average`, and `maximum` are in volts.
+The separate `calibratedReadings`, `percentMinimum`, `percentAverage`, and
+`percentMaximum` fields summarize only readings with captured percentages;
+the three percentage statistics are null when no such readings exist.
 The response does not claim that a reading is live or count watering events.
 
 ## Alarms (API-031)

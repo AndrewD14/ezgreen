@@ -388,6 +388,10 @@ full plant detail, restore, and live refresh are not implemented.
 `GET /internal/plants/{id}/moisture-history` returns a rolling 30-day history
 for an active or deleted plant. Readings are paged newest-first, 100 per
 request, with `before=<nextBefore>`; each request is a separate snapshot.
+Each reading includes raw `value` in volts and nullable `moisturePercent`
+captured with its calibration. Daily summaries retain voltage statistics and
+also report `calibratedReadings`, `percentMinimum`, `percentAverage`, and
+`percentMaximum`; percentage statistics are null without calibrated samples.
 The response includes the latest reading preceding the window and daily
 minimum, sample average, maximum, and count of stored readings, grouped by the
 Controller host's local day. Older readings without a captured plant ID are
