@@ -132,10 +132,14 @@ describe("authorized topic subscriptions", () =>
           record: { device: "board", path: "port", event: "connected", at: "2026-01-01T00:00:00.000Z" } },
       });
       connect.mockRejectedValue(Object.assign(new Error("constraint failure"), { code: "23514" }));
-      expect((await submit()).statusCode).toBe(503);
+      const failed = await submit();
+      expect(failed.statusCode).toBe(503);
+      expect(failed.json().error.code).toBe("event_processing_failed");
       expect(messages).toEqual([]);
       connect.mockRejectedValue(Object.assign(new Error("offline"), { code: "ECONNREFUSED" }));
-      expect((await submit()).statusCode).toBe(503);
+      const unavailable = await submit();
+      expect(unavailable.statusCode).toBe(503);
+      expect(unavailable.json().error.code).toBe("database_unavailable");
       await vi.waitFor(() => expect(messages).toEqual([{ type: "database_unavailable" }]));
       expect((await submit()).statusCode).toBe(503);
       await new Promise((resolve) => setTimeout(resolve, 30));
@@ -144,6 +148,37 @@ describe("authorized topic subscriptions", () =>
       expect((await submit()).statusCode).toBe(503);
       await vi.waitFor(() => expect(messages).toHaveLength(2));
       expect(messages[1]).toEqual({ type: "database_unavailable" });
+    }
+    finally { await app.close(); }
+  });
+
+  it("restricts transient persistence errors to currently authorized alert subscribers", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const query = vi.spyOn(pool, "query").mockResolvedValue({ rows: [{ allowed: true }] });
+    const app = await createServer(pool, secret);
+    try
+    {
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const alert = new WebSocket(`${address}/internal/subscriptions`, { headers });
+      const plant = new WebSocket(`${address}/internal/subscriptions`,
+        { headers: { ...headers, "x-ezgreen-user-id": "2" } });
+      await Promise.all([once(alert, "open"), once(plant, "open")]);
+      await Promise.all([exchange(alert, { type: "subscribe", topics: ["alert"] }),
+        exchange(plant, { type: "subscribe", topics: ["plant"] })]);
+      const otherMessages = vi.fn();
+      plant.on("message", otherMessages);
+      const eventId = randomUUID();
+      const received = once(alert, "message");
+      await app.topicHub.reportParserPersistenceFailure("board", eventId);
+      expect(JSON.parse((await received)[0].toString()))
+        .toEqual({ type: "parser_persistence_failed", board: "board", eventId });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(otherMessages).not.toHaveBeenCalled();
+      query.mockResolvedValue({ rows: [{ allowed: false }] });
+      const closed = once(alert, "close");
+      await app.topicHub.reportParserPersistenceFailure("board", eventId);
+      expect((await closed)[0]).toBe(1008);
     }
     finally { await app.close(); }
   });

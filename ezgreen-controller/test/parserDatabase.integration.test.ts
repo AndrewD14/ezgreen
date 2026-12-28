@@ -122,7 +122,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }]);
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP2MCU', 1000000)")).rejects.toThrow();
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-2', 'plant', '/dev/ttyP1MCU', 1000000)")).rejects.toThrow();

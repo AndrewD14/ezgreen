@@ -54,4 +54,28 @@ describe("parser event processing", () =>
     expect(publish).toHaveBeenCalledWith(next, true);
     await processor.flush();
   });
+
+  it("reports write failures but never mistakes post-commit failures for failed writes", async () =>
+  {
+    const event = connection("board");
+    const writeError = new Error("write failed");
+    const publishError = new Error("refresh failed");
+    const store = { reading: vi.fn(), unparsed: vi.fn(), status: vi.fn(),
+      connection: vi.fn().mockRejectedValueOnce(writeError).mockResolvedValue(undefined) };
+    const alerts = { failed: vi.fn().mockResolvedValue(undefined), committed: vi.fn().mockResolvedValue(undefined) };
+    const publish = vi.fn().mockRejectedValue(publishError);
+    const processor = new ParserEventProcessor(store, publish, alerts);
+    await expect(processor.process(event)).rejects.toBe(writeError);
+    expect(alerts.failed).toHaveBeenCalledExactlyOnceWith(event, writeError);
+    expect(alerts.committed).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    await expect(processor.process(event)).rejects.toBe(publishError);
+    expect(alerts.committed).toHaveBeenCalledExactlyOnceWith(event);
+    expect(alerts.failed).toHaveBeenCalledOnce();
+    const closeError = new Error("alert close failed");
+    alerts.committed.mockRejectedValueOnce(closeError);
+    await expect(processor.process(event)).rejects.toBe(closeError);
+    expect(alerts.failed).toHaveBeenCalledOnce();
+    expect(publish).toHaveBeenCalledOnce();
+  });
 });

@@ -181,6 +181,12 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   parser-event write failures to clients without signaling a successful data
   refresh. Automatically close an event's failure alert only after that same
   event is successfully committed (PAR-017).
+  Progress: non-connection PostgreSQL write errors now produce a deduplicated
+  alert, closed only by a matching event commit, including after staged-event
+  replay. If alert storage fails, authorized alert subscribers receive a
+  best-effort transient error. Other unclassified processing failures remain
+  logged and rejected without an alert; deployment and throughput validation
+  remain.
 - [ ] **CT-026 Parser database gateway.** Authenticate parser requests to
   Controller endpoints for board-registry/configuration snapshots, event
   submission, and command outcomes. The Controller owns all database

@@ -99,6 +99,14 @@ export class TopicHub
     for(const subscriber of this.subscribers) this.notifyOutage(subscriber);
   }
 
+  async reportParserPersistenceFailure(board: string, eventId: string): Promise<void>
+  {
+    await Promise.all([...this.subscribers].map(async (subscriber) => {
+      if(!subscriber.topics.has("alert") || !await this.authorized(subscriber)) return;
+      this.send(subscriber, { type: "parser_persistence_failed", board, eventId });
+    }));
+  }
+
   close(): void
   {
     clearInterval(this.timer);

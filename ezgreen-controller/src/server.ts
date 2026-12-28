@@ -19,6 +19,7 @@ import { ParserEventStore } from "./parser/eventStore.ts";
 import { publishParserEvent } from "./parser/eventNotifications.ts";
 import { ParserEventProcessor } from "./parser/eventProcessor.ts";
 import { ParserEventRecovery } from "./parser/eventRecovery.ts";
+import { ParserPersistenceAlerts } from "./parser/persistenceAlerts.ts";
 import { loadBoardRegistry } from "./parser/boardRegistry.ts";
 import type { BoardConfigurationCache } from "./parser/configurationCache.ts";
 import { environmentReadingChange, environmentReadingTopics, isEnvironmentReadingKind, isStateKind,
@@ -150,6 +151,15 @@ function parserRequestFailure(request: FastifyRequest, reply: FastifyReply, erro
   return reply.code(503).send({ error: { code: "parser", message: `Parser ${action} is unavailable` } });
 }
 
+async function parserEventFailure(request: FastifyRequest, reply: FastifyReply, error: unknown): Promise<void>
+{
+  if(databaseConnectionFailure(error)) return databaseFailure(request, reply, error);
+  const code = error instanceof Error && "code" in error && typeof error.code === "string" &&
+    /^[A-Z0-9_]{1,32}$/.test(error.code) ? error.code : "UNKNOWN";
+  request.log.error({ code }, "Parser event processing failed");
+  await reply.code(503).send({ error: { code: "event_processing_failed", message: "Parser event processing failed" } });
+}
+
 export async function createServer(
   pool: pg.Pool, websiteSecret: string, historyPool: pg.Pool = pool,
   parserDiagnostics: { url: URL; secret: string } | null = null,
@@ -167,8 +177,15 @@ export async function createServer(
   const parserEventStore = new ParserEventStore(pool);
   await app.register(websocket, { options: { maxPayload: 8192 } });
   const topicHub = new TopicHub(subscriptionPool, (message) => app.log.warn(message));
+  const reportAlertFailure = (error: unknown): void => {
+    topicHub.reportDatabaseFailure(error);
+    const code = error instanceof Error && "code" in error && typeof error.code === "string" &&
+      /^[A-Z0-9_]{1,32}$/.test(error.code) ? error.code : error instanceof Error ? error.name : "UNKNOWN";
+    app.log.error({ code }, "Parser persistence alert failed");
+  };
+  const persistenceAlerts = new ParserPersistenceAlerts(pool, topicHub, reportAlertFailure);
   const parserEventProcessor = new ParserEventProcessor(parserEventStore,
-    (event, changed) => publishParserEvent(pool, topicHub, event, changed));
+    (event, changed) => publishParserEvent(pool, topicHub, event, changed), persistenceAlerts, reportAlertFailure);
   const recovery = recoveryJournal ? new ParserEventRecovery(parserEventProcessor, recoveryJournal, databaseConnectionFailure, (error) => {
     topicHub.reportDatabaseFailure(error);
     const code = error instanceof Error && "code" in error && typeof error.code === "string" &&
@@ -307,7 +324,7 @@ export async function createServer(
       catch(error)
       {
         topicHub.reportDatabaseFailure(error);
-        await databaseFailure(request, reply, error);
+        await parserEventFailure(request, reply, error);
         return reply;
       }
     }
@@ -435,7 +452,7 @@ export async function createServer(
           error instanceof NotificationConflict)
           return reply.code(409).send({ error: { code: "conflict", message: "Parser status cannot be applied" } });
         topicHub.reportDatabaseFailure(error);
-        await databaseFailure(request, reply, error);
+        await parserEventFailure(request, reply, error);
         return reply;
       }
     }

@@ -24,6 +24,7 @@ import { NotificationClient, type ParserNotification } from "../../ezgreen-parse
 import { ParserEventStore } from "../src/parser/eventStore.ts";
 import { ParserEventProcessor } from "../src/parser/eventProcessor.ts";
 import { ParserEventRecovery } from "../src/parser/eventRecovery.ts";
+import { ParserPersistenceAlerts } from "../src/parser/persistenceAlerts.ts";
 import { publishParserEvent } from "../src/parser/eventNotifications.ts";
 import type { ReadingRecord } from "ezgreen-parser/events";
 import { messageKey, parseMessage } from "../../ezgreen-parser/src/serial/serialProtocol.ts";
@@ -939,6 +940,178 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await pool.query("SELECT count(*)::integer AS count FROM parser_notification_receipts WHERE event_id = $1", [eventId])).rows[0].count).toBe(1);
     }
     finally { await app.close(); }
+  }, 30000);
+
+  it("reports parser write errors and closes only the matching committed event's alert", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const app = await createServer(pool, secret, pool, null, parserSecret);
+    let constraint = false;
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('persistence-alert-admin', true, 'F', false) RETURNING id`)).rows[0].id;
+      const roles = await pool.query("SELECT id FROM roles WHERE code = 'ADMIN' AND deleted_at IS NULL");
+      const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('ADMIN') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('persistence-alert-board', 'plant', 'persistence-alert-port', 1000000) RETURNING id`)).rows[0].id;
+      await pool.query(`ALTER TABLE plant_moisture ADD CONSTRAINT persistence_alert_test_check
+        CHECK (device <> 'persistence-alert-board')`);
+      constraint = true;
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`,
+        { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["alert", "plant"] }));
+      await subscribed;
+      const messages: object[] = [];
+      socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      const id = randomUUID();
+      const makeEvent = (line: string) => {
+        const message = parseMessage(line);
+        return { eventId: id, type: "reading", record: {
+          device: "persistence-alert-board", key: messageKey(message), kind: message.kind,
+          line, message, receivedAt: "2026-01-02T03:04:05.000Z",
+        } };
+      };
+      const first = makeEvent("pm;1;4200;0;123");
+      const second = makeEvent("pm;1;4300;0;123");
+      const send = (payload: object) => app.inject({
+        method: "POST", url: "/internal/parser/events", headers: { "x-ezgreen-parser-secret": parserSecret }, payload,
+      });
+      const failed = await send(first);
+      expect(failed.statusCode).toBe(503);
+      expect(failed.json().error.code).toBe("event_processing_failed");
+      expect((await send(first)).statusCode).toBe(503);
+      let alerts = await pool.query(`SELECT id, closed_at FROM alerts
+        WHERE kind = 'parser_persistence' AND board_id = $1 ORDER BY id`, [board]);
+      expect(alerts.rows).toHaveLength(1);
+      const firstAlert = alerts.rows[0].id;
+      await vi.waitFor(() => expect(messages).toEqual([{ type: "refresh", topic: "alert", resourceId: firstAlert }]));
+      expect((await pool.query("SELECT count(*)::int AS count FROM plant_moisture WHERE device = $1", [first.record.device]))
+        .rows[0].count).toBe(0);
+
+      expect((await send(second)).statusCode).toBe(503);
+      alerts = await pool.query(`SELECT id, closed_at FROM alerts
+        WHERE kind = 'parser_persistence' AND board_id = $1 ORDER BY id`, [board]);
+      expect(alerts.rows).toHaveLength(2);
+      const secondAlert = alerts.rows[1].id;
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect(messages[1]).toEqual({ type: "refresh", topic: "alert", resourceId: secondAlert });
+
+      const originalQuery = pool.query.bind(pool);
+      const query = vi.spyOn(pool, "query").mockImplementation((...args) => {
+        if(typeof args[0] === "string" && args[0].includes("INSERT INTO alerts"))
+          return Promise.reject(new Error("alert storage failed"));
+        return originalQuery(...args);
+      });
+      const third = { ...first, eventId: randomUUID() };
+      expect((await send(third)).statusCode).toBe(503);
+      await vi.waitFor(() => expect(messages).toHaveLength(3));
+      expect(messages[2]).toEqual({ type: "parser_persistence_failed", board: first.record.device, eventId: third.eventId });
+      query.mockRestore();
+
+      await pool.query("ALTER TABLE plant_moisture DROP CONSTRAINT persistence_alert_test_check");
+      constraint = false;
+      expect((await send(first)).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toHaveLength(5));
+      expect(messages.slice(3)).toEqual([
+        { type: "refresh", topic: "alert", resourceId: firstAlert }, { type: "refresh", topic: "plant" },
+      ]);
+      alerts = await pool.query(`SELECT id, closed_at, closing_reason FROM alerts
+        WHERE kind = 'parser_persistence' AND board_id = $1 ORDER BY id`, [board]);
+      expect(alerts.rows[0]).toEqual({ id: firstAlert, closed_at: expect.any(Date), closing_reason: "parser_event_committed" });
+      expect(alerts.rows[1]).toEqual({ id: secondAlert, closed_at: null, closing_reason: null });
+      expect((await pool.query("SELECT count(*)::int AS count FROM plant_moisture WHERE device = $1", [first.record.device]))
+        .rows[0].count).toBe(1);
+    }
+    finally
+    {
+      vi.restoreAllMocks();
+      if(constraint) await pool.query("ALTER TABLE plant_moisture DROP CONSTRAINT persistence_alert_test_check");
+      await app.close();
+    }
+  }, 30000);
+
+  it("retains a staged event through a replay write error and resolves its alert after commit", async () =>
+  {
+    const directory = await mkdtemp(join(tmpdir(), "ezgreen-persistence-replay-test-"));
+    const pool = createPool({ ...settings, database });
+    const app = await createServer(pool, "x".repeat(32));
+    const journal = await RecoveryJournal.open(directory, async () => {});
+    const sink = new ParserEventStore(pool);
+    const offline = Object.assign(new Error("offline"), { code: "ECONNREFUSED" });
+    let online = false;
+    let constraint = false;
+    const store = {
+      reading: async (...args: Parameters<typeof sink.reading>) => {
+        if(!online) throw offline;
+        return sink.reading(...args);
+      },
+      unparsed: sink.unparsed.bind(sink), connection: sink.connection.bind(sink), status: sink.status.bind(sink),
+    };
+    const alerts = new ParserPersistenceAlerts(pool, app.topicHub, vi.fn());
+    const processor = new ParserEventProcessor(store, (event, changed) => publishParserEvent(pool, app.topicHub, event, changed), alerts);
+    const report = vi.fn();
+    const recovery = new ParserEventRecovery(processor, journal, (error) => error === offline, report, 60000);
+    try
+    {
+      await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('persistence-replay-board', 'plant', 'persistence-replay-port', 1000000)`);
+      await pool.query(`ALTER TABLE plant_moisture ADD CONSTRAINT persistence_replay_test_check
+        CHECK (device <> 'persistence-replay-board')`);
+      constraint = true;
+      const line = "pm;1;4200;0;123";
+      const message = parseMessage(line);
+      const event = { id: randomUUID(), type: "reading" as const, record: {
+        device: "persistence-replay-board", key: messageKey(message), kind: message.kind,
+        line, message, receivedAt: new Date("2026-01-02T03:04:05.000Z"),
+      } };
+      await recovery.start();
+      expect(await recovery.submit(event)).toEqual({ changed: false, persistence: "staged" });
+      online = true;
+      recovery.retry();
+      await vi.waitFor(async () => {
+        const result = await pool.query(`SELECT closed_at FROM alerts WHERE parser_persistence_event_id = $1`, [event.id]);
+        expect(result.rows).toEqual([{ closed_at: null }]);
+      });
+      await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(2));
+      expect(await journal.entries()).toHaveLength(1);
+      expect((await pool.query("SELECT count(*)::int AS count FROM plant_moisture WHERE device = $1", [event.record.device]))
+        .rows[0].count).toBe(0);
+      await pool.query("ALTER TABLE plant_moisture DROP CONSTRAINT persistence_replay_test_check");
+      constraint = false;
+      const originalQuery = pool.query.bind(pool);
+      const query = vi.spyOn(pool, "query").mockImplementation((...args) => {
+        if(typeof args[0] === "string" && args[0].includes("UPDATE alerts SET closed_at"))
+          return Promise.reject(offline);
+        return originalQuery(...args);
+      });
+      recovery.retry();
+      await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(3));
+      expect(await journal.entries()).toHaveLength(1);
+      expect((await pool.query("SELECT count(*)::int AS count FROM plant_moisture WHERE device = $1", [event.record.device]))
+        .rows[0].count).toBe(1);
+      query.mockRestore();
+      recovery.retry();
+      await vi.waitFor(async () => expect(await journal.entries()).toHaveLength(0));
+      const status = await pool.query(`SELECT closed_at, closing_reason FROM alerts WHERE parser_persistence_event_id = $1`, [event.id]);
+      expect(status.rows).toEqual([{ closed_at: expect.any(Date), closing_reason: "parser_event_committed" }]);
+      expect((await pool.query("SELECT count(*)::int AS count FROM plant_moisture WHERE device = $1", [event.record.device]))
+        .rows[0].count).toBe(1);
+    }
+    finally
+    {
+      await recovery.close();
+      vi.restoreAllMocks();
+      if(constraint) await pool.query("ALTER TABLE plant_moisture DROP CONSTRAINT persistence_replay_test_check");
+      await app.close();
+      await rm(directory, { recursive: true, force: true });
+    }
   }, 30000);
 
   it("acknowledges staged parser events and replays them after a Controller restart", async () =>

@@ -27,6 +27,17 @@ about every five seconds, independently of parser diagnostics. It skips cleared
 reports, records malformed reports for ADMIN diagnostics and logs them, and
 retries database failures. Refresh delivery is best-effort; error clearing is
 not implemented.
+
+Non-connection PostgreSQL errors while storing a parser event create an alert
+without a reading refresh. The alert is deduplicated by event ID and payload
+and closes when that same event is later committed. If the alert itself cannot
+be stored, the failure is logged and currently authorized alert subscribers
+receive a best-effort `parser_persistence_failed` message with the board and
+event ID; this message is not a stored alert. Other unclassified processing
+errors are logged and rejected but do not yet create a persistence alert.
+Alert closure after an interruption depends on the event being retried. Apply
+the Controller migrations before deploying this behavior.
+
 Set `CONTROLLER_RECOVERY_DIR` to an absolute path to a pre-created, private
 Linux directory owned by the Controller service account (mode `0700`). Use it
 for one Controller process only; never share it with the parser's journal or
@@ -41,8 +52,7 @@ blocks later events for that board. With the directory unset, database failures
 are rejected instead. Existing authorized WebSocket connections receive a
 database-outage notice. The parser's separate journal is still needed for
 Controller outages. Linux storage and sustained throughput require deployment
-testing; user configuration staging, board synchronization, and non-connection
-write-failure alerts remain unfinished.
+testing; user configuration staging and board synchronization remain unfinished.
 
 The Controller warms an in-memory board configuration cache at startup.
 The authenticated parser route `GET /internal/parser/boards/{id}/configuration`
