@@ -78,6 +78,7 @@ export interface DeviceSnapshot
   path: string;
   status: SerialDeviceStatus;
   wasConnected: boolean;
+  connectedAt?: Date | null;
   maintenanceDisabled: boolean;
   initialization: "waiting" | "initializing" | "initialized" | "failed" | null;
   outputStatus: "normal" | "warning" | "alert" | null;
@@ -154,6 +155,7 @@ export class Collector extends EventEmitter<CollectorEvents>
   }>();
   private readonly everConnected = new Set<string>();
   private readonly connectedNow = new Set<string>();
+  private readonly connectedAt = new Map<string, Date>();
   private discoveryTimer: NodeJS.Timeout | null = null;
   private syncing: Promise<void> | null = null;
   private running = false;
@@ -501,6 +503,7 @@ export class Collector extends EventEmitter<CollectorEvents>
         path: device?.path ?? config.port,
         status: device?.status ?? "disconnected",
         wasConnected: this.everConnected.has(config.name),
+        connectedAt: this.connectedAt.get(config.name) ?? null,
         maintenanceDisabled: this.maintenanceDisabled.has(config.name),
         initialization: this.initialization.get(config.name)?.status ?? null,
         outputStatus: this.outputWatchdogs.get(config.name)?.state ?? null,
@@ -644,6 +647,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     this.errorsByDevice.delete(name);
     this.everConnected.delete(name);
     this.connectedNow.delete(name);
+    this.connectedAt.delete(name);
     this.maintenanceDisabled.delete(name);
     this.initialization.delete(name);
     this.stopOutputWatchdog(name);
@@ -1107,15 +1111,18 @@ export class Collector extends EventEmitter<CollectorEvents>
   private recordConnection(name: string, path: string, status: SerialDeviceStatus): void
   {
     let event: ConnectionEventKind;
+    const at = new Date();
 
     if(status === "connected" && !this.connectedNow.has(name))
     {
       this.connectedNow.add(name);
+      this.connectedAt.set(name, at);
       event = "connected";
     }
     else if((status === "disconnected" || status === "error") && this.connectedNow.has(name))
     {
       this.connectedNow.delete(name);
+      this.connectedAt.delete(name);
       // Forget last values so the first reading after a reconnect is always sent.
       this.latestByDevice.delete(name);
       event = "disconnected";
@@ -1125,7 +1132,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       return;
     }
 
-    this.emit("connection", { device: name, path, event, at: new Date() });
+    this.emit("connection", { device: name, path, event, at });
   }
 
   private async tryOpen(device: SerialDevice): Promise<void>

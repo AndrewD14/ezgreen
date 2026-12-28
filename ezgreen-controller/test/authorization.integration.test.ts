@@ -2298,6 +2298,111 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally { await app.close(); }
   }, 30000);
 
+  it("returns separate stored zone readings with conservative live status", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const boards: DeviceSnapshot[] = [];
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards, controllerState: null }));
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const app = await createServer(pool, secret, pool, { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret });
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('dashboard-zone-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const roles = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('dashboard-zone-board', 'environment', 'dashboard-zone-port', 1000000) RETURNING id`)).rows[0].id;
+      const zones = await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('dashboard-first', $1, 1), ('dashboard-second', $1, 2) RETURNING id, name`, [board]);
+      const zone: string = zones.rows.find((row) => row.name === "dashboard-first").id;
+      const second: string = zones.rows.find((row) => row.name === "dashboard-second").id;
+      await pool.query(`INSERT INTO devices
+        (name, device_type, board_id, assigned_zone_id, device_number, serial_bus, expander_board, port, enabled)
+        VALUES ('dashboard-sensor', 'humidity_temperature_sensor', $1, $2, 1, 1, 1, 1, true)`, [board, zone]);
+      const connectedAt = new Date(Date.now() - 15000);
+      const receivedAt = new Date(Date.now() - 10000);
+      await pool.query(`INSERT INTO temperature (device, zone, zone_id, value, device_time, received_at)
+        VALUES ('dashboard-zone-board', 1, $1, 72.12, 1, $3),
+          ('dashboard-zone-board', 2, $2, 90, 2, $3),
+          ('dashboard-zone-board', 1, NULL, 100, 3, $3)`, [zone, second, receivedAt]);
+      await pool.query(`INSERT INTO humidity (device, zone, zone_id, value, device_time, received_at)
+        VALUES ('dashboard-zone-board', 1, $1, 45, 1, $2)`, [zone, receivedAt]);
+      const reading = (line: string): ReadingRecord => {
+        const message = parseMessage(line);
+        return { device: "dashboard-zone-board", key: messageKey(message), kind: message.kind,
+          line, message, zoneId: zone, receivedAt };
+      };
+      boards.push({ device: "dashboard-zone-board", boardId: board, path: "dashboard-zone-port",
+        status: "connected", wasConnected: true, connectedAt, maintenanceDisabled: false,
+        initialization: "initialized", outputStatus: "normal",
+        readings: [reading("gZ;1;7212;1"), reading("gH;1;4500;1")], errors: [] });
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const url = "/internal/dashboard/zones";
+      expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+      const get = async () => {
+        const response = await app.inject({ method: "GET", url, headers });
+        expect(response.statusCode).toBe(200);
+        return response.json();
+      };
+      let result = await get();
+      const first = () => result.zones.find((item: { id: string }) => item.id === zone);
+      expect(result.diagnosticsState).toBe("available");
+      expect(first()).toEqual(expect.objectContaining({
+        name: "dashboard-first", boardDisabled: false, sensorDisabled: false,
+        temperature: expect.objectContaining({ value: 72.12, live: true }),
+        humidity: expect.objectContaining({ value: 45, live: true }),
+      }));
+      expect(result.zones.find((item: { id: string }) => item.id === second)).toEqual(expect.objectContaining({
+        sensorDisabled: true, temperature: expect.objectContaining({ value: 90, live: false }), humidity: null,
+      }));
+      boards[0].readings[0] = { ...reading("gZ;1;7212;2"), receivedAt: new Date(Date.now() - 5000) };
+      result = await get();
+      expect(first().temperature.live).toBe(true);
+      boards[0].readings[0] = { ...reading("gZ;1;7300;2"), receivedAt: new Date(Date.now() - 5000) };
+      result = await get();
+      expect(first().temperature.live).toBeNull();
+      boards[0].connectedAt = new Date(Date.now() - 5000);
+      result = await get();
+      expect(first().temperature.live).toBe(false);
+      boards[0].connectedAt = connectedAt;
+      boards[0].outputStatus = "warning";
+      result = await get();
+      expect(first().humidity.live).toBe(false);
+      boards[0].outputStatus = "normal";
+      boards[0].status = "disconnected";
+      result = await get();
+      expect(first().humidity.live).toBe(false);
+      boards[0].status = "connected";
+      await pool.query("UPDATE devices SET enabled = false WHERE name = 'dashboard-sensor'");
+      result = await get();
+      expect(first()).toEqual(expect.objectContaining({ sensorDisabled: true, humidity: expect.objectContaining({ live: false }) }));
+      await pool.query("UPDATE devices SET enabled = true WHERE name = 'dashboard-sensor'");
+      parser.closeAllConnections();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      result = await get();
+      expect(result.diagnosticsState).toBe("unavailable");
+      expect(first().humidity.live).toBeNull();
+      await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
+      expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);
+    }
+    finally
+    {
+      await app.close();
+      if(parser.listening)
+      {
+        parser.closeAllConnections();
+        await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      }
+    }
+  }, 30000);
+
   it("returns separate daily climate samples with sun-time and fallback boundaries", async () =>
   {
     const pool = createPool({ ...settings, database });

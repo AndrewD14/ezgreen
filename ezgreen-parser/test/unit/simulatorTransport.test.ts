@@ -227,6 +227,7 @@ describe("simulator transport", () =>
     {
       await collector.start();
       await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+      expect(collector.snapshot()[0].connectedAt).toBeInstanceOf(Date);
       let history = simulator.boards[0].commandHistory().commands;
       expect(history.map((command) => command.line)).toEqual([
         expect.stringMatching(/^ts;/), "ap;1;1;2;3;1;2;40;70", "pt;60", "dn",
@@ -236,8 +237,10 @@ describe("simulator transport", () =>
         .toContainEqual(expect.objectContaining({ kind: "plantMoisture", plantId: "42" })));
       simulator.boards[0].disconnect();
       await vi.waitFor(() => expect(collector.snapshot()[0].status).toBe("disconnected"));
+      expect(collector.snapshot()[0].connectedAt).toBeNull();
       await collector.sync();
       await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+      expect(collector.snapshot()[0].connectedAt).toBeInstanceOf(Date);
       history = simulator.boards[0].commandHistory().commands;
       expect(history.filter((command) => command.line === "dn")).toHaveLength(2);
       expect(history.filter((command) => command.line.startsWith("ts;"))).toHaveLength(2);

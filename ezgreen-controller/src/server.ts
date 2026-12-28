@@ -61,6 +61,56 @@ interface AlertHistory extends OpenAlert
   acknowledgedBy: string | null;
 }
 
+interface ZoneCurrentReading
+{
+  value: number;
+  device: string;
+  zone: number;
+  receivedAt: string;
+  deviceTime: string;
+}
+
+interface ZoneCurrentRow
+{
+  id: string;
+  name: string;
+  number: number;
+  boardId: string | null;
+  boardName: string | null;
+  boardDisabled: boolean;
+  sensorDisabled: boolean;
+  temperature: ZoneCurrentReading | null;
+  humidity: ZoneCurrentReading | null;
+}
+
+function zoneReadingLive(
+  row: ZoneCurrentRow, reading: ZoneCurrentReading | null, kind: "zoneTemperature" | "zoneHumidity",
+  boards: ParserSnapshot["boards"] | null,
+): boolean | null
+{
+  if(!reading) return null;
+  if(row.boardDisabled || row.sensorDisabled) return false;
+  if(!boards) return null;
+  const board = boards.find((candidate) => candidate.boardId === row.boardId && candidate.device === row.boardName);
+  if(!board) return null;
+  if(board.status !== "connected" || board.maintenanceDisabled ||
+    board.initialization === "waiting" || board.initialization === "initializing" || board.initialization === "failed" ||
+    board.outputStatus === "warning" || board.outputStatus === "alert") return false;
+  if(board.initialization !== "initialized" || board.outputStatus !== "normal" || !board.connectedAt) return null;
+  const connectedAt = Date.parse(board.connectedAt);
+  const storedAt = Date.parse(reading.receivedAt);
+  if(!Number.isFinite(connectedAt) || !Number.isFinite(storedAt) || storedAt <= connectedAt ||
+    reading.device !== board.device || reading.zone !== row.number) return false;
+  const current = board.readings.find((item) => isRecord(item) && item.kind === kind && item.zoneId === row.id);
+  if(!isRecord(current) || !isRecord(current.message) || current.message.zone !== row.number ||
+    typeof current.message.value !== "number" || !Number.isFinite(current.message.value) ||
+    typeof current.receivedAt !== "string") return false;
+  const observedAt = Date.parse(current.receivedAt);
+  if(!Number.isFinite(observedAt) || observedAt < storedAt ||
+    Math.fround(current.message.value) !== Math.fround(reading.value)) return null;
+  return true;
+}
+
 const alertColumns = `a.id, a.kind, a.category, a.message, a.alarm_id AS "alarmId",
   a.board_id AS "boardId", a.device_id AS "deviceId", a.plant_id AS "plantId",
   a.zone_id AS "zoneId", alarms.measurement, a.reading_value AS "readingValue",
@@ -870,6 +920,62 @@ export async function createServer(
         zones: rows.filter((row) => row.kind === "zone").map((row) => row.item),
         windows: rows.filter((row) => row.kind === "window").map((row) => row.item),
         alarms: rows.filter((row) => row.kind === "alarm").map((row) => row.item),
+      };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
+  app.get("/internal/dashboard/zones", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    try
+    {
+      const { rows } = await pool.query<ZoneCurrentRow>(`
+        SELECT z.id, z.name, z.zone_number AS number, z.board_id AS "boardId", b.name AS "boardName",
+          (b.id IS NULL OR b.deleted_at IS NOT NULL OR NOT COALESCE(b.enabled, false)
+            OR COALESCE(b.maintenance_disabled, false)) AS "boardDisabled",
+          NOT EXISTS (SELECT 1 FROM devices d
+            WHERE d.assigned_zone_id = z.id AND d.board_id = z.board_id
+              AND d.device_type = 'humidity_temperature_sensor' AND d.deleted_at IS NULL AND d.enabled
+              AND d.device_number IS NOT NULL AND d.serial_bus IS NOT NULL
+              AND d.expander_board IS NOT NULL AND d.port IS NOT NULL) AS "sensorDisabled",
+          (SELECT json_build_object('value', t.value, 'device', t.device, 'zone', t.zone,
+            'receivedAt', t.received_at, 'deviceTime', t.device_time::text)
+            FROM temperature t WHERE t.zone_id = z.id AND t.received_at <= transaction_timestamp()
+            ORDER BY t.received_at DESC, t.id DESC LIMIT 1) AS temperature,
+          (SELECT json_build_object('value', h.value, 'device', h.device, 'zone', h.zone,
+            'receivedAt', h.received_at, 'deviceTime', h.device_time::text)
+            FROM humidity h WHERE h.zone_id = z.id AND h.received_at <= transaction_timestamp()
+            ORDER BY h.received_at DESC, h.id DESC LIMIT 1) AS humidity
+        FROM zones z LEFT JOIN boards b ON b.id = z.board_id
+        WHERE z.deleted_at IS NULL ORDER BY z.id
+      `);
+      let diagnosticsState: "available" | "unavailable" | "not_configured" = "not_configured";
+      let boards: ParserSnapshot["boards"] | null = null;
+      if(parserDiagnostics)
+      {
+        try
+        {
+          boards = (await readParserDiagnostics(parserDiagnostics.url, parserDiagnostics.secret)).boards;
+          diagnosticsState = "available";
+        }
+        catch(error)
+        {
+          diagnosticsState = "unavailable";
+          request.log.warn({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Dashboard parser diagnostics unavailable");
+        }
+      }
+      return {
+        diagnosticsState,
+        zones: rows.map((row) => ({
+          id: row.id, name: row.name, number: row.number, boardId: row.boardId, boardName: row.boardName,
+          boardDisabled: row.boardDisabled, sensorDisabled: row.sensorDisabled,
+          temperature: row.temperature ? { ...row.temperature, live: zoneReadingLive(row, row.temperature, "zoneTemperature", boards) } : null,
+          humidity: row.humidity ? { ...row.humidity, live: zoneReadingLive(row, row.humidity, "zoneHumidity", boards) } : null,
+        })),
       };
     }
     catch(error)

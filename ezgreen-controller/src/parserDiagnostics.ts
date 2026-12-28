@@ -9,6 +9,7 @@ export interface ParserSnapshot
     boardId?: string | null;
     path: string;
     wasConnected: boolean;
+    connectedAt?: string | null;
     maintenanceDisabled: boolean;
     status: "disconnected" | "connecting" | "connected" | "error";
     initialization?: "waiting" | "initializing" | "initialized" | "failed" | null;
@@ -51,6 +52,8 @@ function validSnapshot(value: unknown): value is ParserSnapshot
     if(board.initialization !== undefined && board.initialization !== null &&
       board.initialization !== "waiting" && board.initialization !== "initializing" &&
       board.initialization !== "initialized" && board.initialization !== "failed") return false;
+    if(board.connectedAt !== undefined && board.connectedAt !== null &&
+      (typeof board.connectedAt !== "string" || !Number.isFinite(Date.parse(board.connectedAt)))) return false;
     if(board.outputStatus !== undefined && board.outputStatus !== null &&
       board.outputStatus !== "normal" && board.outputStatus !== "warning" && board.outputStatus !== "alert") return false;
     const device = board.device;

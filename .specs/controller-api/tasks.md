@@ -213,8 +213,9 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   today's sun times, and the attention summary (WEB-020–023). The dashboard
   read is not implemented; CT-039 specifies separate zones. Per-zone climate
   history now provides separate daily stored-reading averages and sun-time
-  boundaries for 30 local calendar days. Current/live values, today's
-  dashboard summary, attention, and client presentation remain.
+  boundaries for 30 local calendar days. Latest stored readings and conservative
+  live status are returned separately per active zone. Today's dashboard
+  summary, attention, and client presentation remain.
 - [ ] **CT-031 Plants.** Active plant list, plant history list with
   filters, plant detail with 30-day moisture and daily summary, and the
   plant flags in WEB-031 (WEB-030–036).
@@ -283,8 +284,8 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   average. Clients label each zone's line and can expand or collapse its
   history section.
   Progress: captured zone identities allow history to remain distinct when
-  board names or zone numbers are reused. Each zone has a climate-history
-  read; the dashboard read and client presentation remain.
+  board names or zone numbers are reused. Separate current-reading and
+  climate-history reads are available; client presentation remains.
 
 ## 5. Actions
 

@@ -314,6 +314,16 @@ null averages. These are averages of stored changes, not time-weighted
 averages; rows without a captured zone ID are excluded. The response is a
 snapshot and does not indicate whether a board or reading is live.
 
+`GET /internal/dashboard/zones` returns each active zone's latest stored
+temperature and humidity separately, with board and sensor disabled flags.
+Each reading has `live: true`, `false`, or `null` (unknown). A live reading
+must have been stored after the parser's current connection and match its
+latest observed value; disconnected, uninitialized, inactive, or disabled
+sources are not live. An unavailable or incompatible diagnostics snapshot,
+or a newer unmatched value, makes live status unknown. The parser API must be
+configured for live status; the endpoint does not expose parser cache data.
+History, today's sun times, and attention details are separate reads.
+
 `POST /internal/alerts/{id}/acknowledge` records the first acknowledgement
 without closing the alert or clearing a board error. `GET` and `PUT` on
 `/internal/me/notifications-enabled` read and change the signed-in user's

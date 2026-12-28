@@ -102,7 +102,8 @@ secret. It binds only to `127.0.0.1`. The trusted controller can use
 authorize its own callers before forwarding this information. Board status
 does not imply initialization; a separate field reports its initialization
 phase. Snapshots include the configured database board ID, or null when it is
-not configured. Error reports may have cleared. The
+not configured, and the current connection's start time, or null when
+disconnected. Error reports may have cleared. The
 Controller/API's ADMIN diagnostics route can fetch this snapshot using the
 same API secret. Its command and test routes are also available to the
 Controller/API. A test is rejected as busy while an earlier command reply is

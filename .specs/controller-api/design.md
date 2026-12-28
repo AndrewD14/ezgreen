@@ -431,7 +431,15 @@ implemented.
 The dashboard read must provide each zone's current measurements and history
 separately, with its identity and name; it must not combine them into a
 greenhouse-wide average. Clients label each zone's line and can expand or
-collapse history. This read is not implemented yet.
+collapse history. The combined dashboard read and client presentation remain.
+
+`GET /internal/dashboard/zones` returns each active zone's latest stored
+temperature and humidity with board and sensor disabled flags. `live` is
+true only when parser diagnostics confirm an initialized active connection,
+the stored value arrived after that connection began, and the parser's latest
+observed value matches. It is false for unavailable sources and null when
+diagnostics or the value cannot establish live status. It exposes neither the
+parser cache nor uncommitted values.
 
 `GET /internal/zones/{id}/climate-history` provides one zone's 30 local
 calendar days of temperature and humidity stored-reading sample averages.
