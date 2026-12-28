@@ -242,6 +242,9 @@ unknown. `legacySensorId` is a separate legacy assignment; a null registry
 sensor does not establish that no legacy sensor exists. `imageUrl` is only a
 stored reference, not an image-serving endpoint. Current moisture, error and
 staleness flags, board confirmation, and live refresh are not provided.
+New plants default to watering disabled. Migration 023 changes the default
+without changing any existing plant's saved setting; review existing settings
+before enabling watering support on a non-fresh deployment.
 
 `GET /internal/history/full` requires the trusted identity headers and permits
 both ADMIN and USER. It streams one consistent PostgreSQL snapshot as UTF-8

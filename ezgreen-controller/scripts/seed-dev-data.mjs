@@ -56,8 +56,8 @@ async function main()
     `, [zoneId]);
 
     const plant = await client.query(`
-      INSERT INTO plants (name, device, plant, board_id, moisture_low, moisture_high, watering_enabled, pot_size, plant_type)
-      VALUES ('Seed basil', 'seed:plant', 1, $1, 40, 70, true, 1, 1) RETURNING id
+      INSERT INTO plants (name, device, plant, board_id, moisture_low, moisture_high, pot_size, plant_type)
+      VALUES ('Seed basil', 'seed:plant', 1, $1, 40, 70, 1, 1) RETURNING id
     `, [plantBoard]);
     const plantId = plant.rows[0].id;
     await client.query(`

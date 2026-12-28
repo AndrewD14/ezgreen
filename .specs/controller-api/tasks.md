@@ -292,7 +292,8 @@ reports partial failures (API-015, API-019).
   documented board configuration for explicitly configured pumps, valves,
   watering settings, and tank-level sensors. Do not invent or enable settings or
   hardware when none is configured. The website and mobile app do not expose
-  controls to populate these settings yet. Current plans omit this hardware;
+  controls to populate these settings yet. New plants default to watering
+  disabled; existing values are preserved. Current plans omit this hardware;
   implementation and simulator/physical-board validation remain.
 - [B] **CT-041 Plant pictures.** Upload and serve plant pictures. Blocked on
   the "Plant images" decision (storage, file types, size, smaller copy for

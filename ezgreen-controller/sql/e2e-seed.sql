@@ -13,8 +13,8 @@ SELECT z.id, s.schedule_type, 'automatic', '2026-01-01T00:00:00Z'
 FROM zones z CROSS JOIN (VALUES ('temperature'), ('humidity'), ('light')) AS s(schedule_type)
 WHERE z.name = 'E2E zone';
 
-INSERT INTO plants (name, device, plant, board_id, moisture_low, moisture_high, watering_enabled, created_at, updated_at)
-SELECT 'E2E plant', name, 1, id, 40, 70, true, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
+INSERT INTO plants (name, device, plant, board_id, moisture_low, moisture_high, created_at, updated_at)
+SELECT 'E2E plant', name, 1, id, 40, 70, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
 FROM boards WHERE name = 'e2e:plant';
 
 INSERT INTO devices (name, device_type, board_id, serial_bus, expander_board, port, calibration_low, calibration_high, assigned_plant_id, created_at, updated_at)
