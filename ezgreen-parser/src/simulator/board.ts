@@ -73,6 +73,7 @@ export class SimulatedBoard
   private connections = 0;
   private droppedCommands = 0;
   private socket: Socket | null = null;
+  private commandResponses: string[] | null = null;
   private reader: Interface | null = null;
   private timer: NodeJS.Timeout | null = null;
   private readonly plants = new Map<number, SimulatedPlant>();
@@ -216,10 +217,16 @@ export class SimulatedBoard
         this.socket = null;
       }
     });
+    this.output("ready");
   }
 
   private output(line: string): void
   {
+    if(this.commandResponses)
+    {
+      this.commandResponses.push(line);
+      return;
+    }
     if(!this.silent && this.socket && !this.socket.destroyed) this.socket.write(`${line}\n`);
   }
 
@@ -241,9 +248,13 @@ export class SimulatedBoard
       return;
     }
     const time = this.timestamp();
+    const responses: string[] = [];
+    this.commandResponses = responses;
 
-    switch(command.name)
+    try
     {
+      switch(command.name)
+      {
       case "plant.clock":
       case "environment.clock":
       case "window.clock":
@@ -513,7 +524,15 @@ export class SimulatedBoard
       default:
         console.warn(`[sim:${this.config.name}] unsupported command ${command.name}`);
         this.output(`U101;${line}`);
+      }
     }
+    finally
+    {
+      this.commandResponses = null;
+    }
+    if(!responses.some((response) => /^[PEWU]\d{3}(?:;|$)/.test(response)) &&
+      command.name !== "plant.done" && command.name !== "environment.done") this.output("ok");
+    for(const response of responses) this.output(response);
   }
 
   private plantConfig(command: ParsedCommand): Omit<SimulatedPlant, "watering" | "valve">

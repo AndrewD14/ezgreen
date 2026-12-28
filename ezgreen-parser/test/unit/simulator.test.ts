@@ -7,6 +7,53 @@ import { Simulator } from "../../src/simulator/simulator.js";
 
 describe("board simulator", () =>
 {
+  it("requests configuration and acknowledges successful commands before their responses", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100000);
+    await simulator.start();
+    const sockets: Socket[] = [];
+    const readers: Interface[] = [];
+    const connect = async () =>
+    {
+      const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+      const lines: string[] = [];
+      const reader = createInterface({ input: socket });
+      sockets.push(socket);
+      readers.push(reader);
+      reader.on("line", (line) => lines.push(line));
+      await once(socket, "connect");
+      await vi.waitFor(() => expect(lines).toEqual(["ready"]));
+      return { socket, lines };
+    };
+
+    try
+    {
+      const first = await connect();
+      first.socket.write("ap;1;1;1;1;1.2;3.1;40;70\nsp;1\nap;1;1;1;1;1.2;3.1;40;70\ninvalid\ndn\n");
+      await vi.waitFor(() => expect(first.lines).toHaveLength(7));
+      expect(first.lines).toEqual([
+        "ready", "ok", "ok", expect.stringMatching(/^pm;1;225;0;\d+$/),
+        "P012;1", "U101;invalid", "cfgok",
+      ]);
+
+      const closed = once(first.socket, "close");
+      first.socket.destroy();
+      await closed;
+      const second = await connect();
+      second.socket.write("sp;1\n");
+      await vi.waitFor(() => expect(second.lines).toEqual(["ready", "P001;1"]));
+      second.socket.write("ap;1;1;1;1;1.2;3.1;40;70\nsp;1\n");
+      await vi.waitFor(() => expect(second.lines).toHaveLength(5));
+      expect(second.lines.slice(2)).toEqual(["ok", "ok", expect.stringMatching(/^pm;1;225;0;\d+$/)]);
+    }
+    finally
+    {
+      for(const reader of readers) reader.close();
+      for(const socket of sockets) socket.destroy();
+      await simulator.stop();
+    }
+  });
+
   it("supports readings, control actions, disconnects, and missing cfgok", async () =>
   {
     const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 25);
@@ -121,6 +168,10 @@ describe("board simulator", () =>
         expect(lines.some((line) => line.startsWith("wc;1;0;0;0;0;0;"))).toBe(true);
         expect(lines.filter((line) => line === "W001")).toHaveLength(2);
       });
+      expect(lines.slice(0, 9)).toEqual([
+        "ready", "ok", "ok", "ok", "ok", "W001", "W001", "ok",
+        expect.stringMatching(/^wc;1;0;0;0;0;0;\d+$/),
+      ]);
       expect(lines.some((line) => line.startsWith("U101;"))).toBe(false);
       const state = simulator.boards[0].windowConfiguration();
       expect(state).toEqual({ zone: 3, temperatures: { f: { open: 80, close: 70 }, s: { open: 90.5, close: 68.5 } } });

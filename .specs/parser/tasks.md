@@ -178,6 +178,9 @@ then the [website tasks](../website/tasks.md) and
   are stored and invalid thresholds return W001; automatic motion is not modeled.
   Plant relay expander counts, read interval, watering flags, and valve/pump
   assignments from the current initialization plan are retained by the simulator.
+  On each simulated connection, an unconfigured board sends `ready`; successful
+  commands receive `ok` before any data response, while failed commands return
+  errors. The simulator answers plant/environment `dn` with `cfgok`.
   Remaining commands and device-information types explicitly report unsupported;
   full configuration handling remains.
 
