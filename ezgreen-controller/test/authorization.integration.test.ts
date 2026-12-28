@@ -1813,6 +1813,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         RETURNING id, name`, [boardId("inventory-board"), boardId("inventory-disabled-board"),
         boardId("inventory-removed-board"), plantId("inventory-plant-one")]);
       const pump = devices.rows.find((row) => row.name === "inventory-pump").id;
+      await pool.query(`INSERT INTO devices (name, device_type, assigned_plant_id, enabled)
+        VALUES ('inventory-detached-sensor', 'moisture_sensor', $1, true)`, [plantId("inventory-plant-two")]);
       await pool.query(`INSERT INTO devices (name, device_type, board_id, assigned_zone_id)
         VALUES ('inventory-maintenance-fan', 'fan', $1, $2)`, [boardId("inventory-maintenance-board"), zone]);
       await pool.query(`INSERT INTO plant_water_pumps (plant_id, pump_device_id)
@@ -1844,8 +1846,12 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const find = (name: string) => inventory.devices.find((item) => item.name === name);
       expect(find("inventory-sensor")).toEqual(expect.objectContaining({
         plantId: plantId("inventory-plant-one"), plantName: "inventory-plant-one",
-        noBoard: false, disabled: false, serialBus: 1, expanderBoard: 2, port: 3,
+        noBoard: false, disabled: false, hardwareUnassigned: false, serialBus: 1, expanderBoard: 2, port: 3,
       }));
+      expect(find("inventory-detached-sensor")).toEqual(expect.objectContaining({
+        plantId: plantId("inventory-plant-two"), noBoard: true, hardwareUnassigned: true,
+      }));
+      expect(find("inventory-pump").hardwareUnassigned).toBeNull();
       expect(find("inventory-pump").pumpPlants).toEqual([
         expect.objectContaining({ id: plantId("inventory-plant-one") }),
         expect.objectContaining({ id: plantId("inventory-plant-two") }),
@@ -2377,7 +2383,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         lastStoredMoisture: { value: 2, moisturePercent: 50, device: "old-board", plantNumber: 4,
           wateringAttempt: 0, deviceTime: "100", receivedAt: expect.any(String) },
         sensor: { id: device("plant-config-sensor"), name: "plant-config-sensor", boardId: board,
-          enabled: false, calibrationLow: 1, calibrationHigh: 2 },
+          enabled: false, serialBus: null, expanderBoard: null, port: null, hardwareUnassigned: true,
+          calibrationLow: 1, calibrationHigh: 2 },
         valve: { id: device("plant-config-valve"), name: "plant-config-valve", boardId: board, enabled: true },
         pump: { id: device("plant-config-pump"), name: "plant-config-pump", boardId: board, enabled: true },
       }));
@@ -2391,6 +2398,11 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const uncalibrated = await app.inject({ method: "GET", url, headers });
       expect(uncalibrated.json().items.find((item) => item.id === plant("plant-config-without-board")).lastStoredMoisture)
         .toEqual(expect.objectContaining({ value: 1.5, moisturePercent: null }));
+      await pool.query(`UPDATE devices SET serial_bus = 1, expander_board = 2, port = 3 WHERE id = $1`,
+        [device("plant-config-sensor")]);
+      const assigned = await app.inject({ method: "GET", url, headers });
+      expect(assigned.json().items.find((item) => item.id === plant("plant-config-active")).sensor)
+        .toEqual(expect.objectContaining({ enabled: false, hardwareUnassigned: false }));
       expect((await app.inject({ method: "GET", url, headers: { ...headers, "x-ezgreen-user-id": admin } })).statusCode).toBe(200);
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
       expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);
@@ -3044,6 +3056,12 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         (name, board_id, zone_number, day_cool_on, day_cool_off, automatic_cooling, light_interval_ms)
         VALUES ('environment-config-zone', $1, 1, 80, 75, true, 4294967296) RETURNING id`,
       [boardId("environment-config-board")])).rows[0].id;
+      const sensors = await pool.query(`INSERT INTO devices
+        (name, device_type, board_id, assigned_zone_id, serial_bus, expander_board, port, enabled, deleted_at)
+        VALUES ('environment-sensor-configured', 'humidity_temperature_sensor', $1, $2, 1, 2, 3, true, NULL),
+          ('environment-sensor-detached', 'luminosity_sensor', NULL, $2, NULL, NULL, NULL, true, NULL),
+          ('environment-sensor-removed', 'luminosity_sensor', NULL, $2, NULL, NULL, NULL, true, now())
+        RETURNING id, name`, [boardId("environment-config-board"), zone]);
       await pool.query(`INSERT INTO zones (name, board_id, zone_number, deleted_at)
         VALUES ('environment-deleted-zone', $1, 2, now())`, [boardId("environment-config-board")]);
       await pool.query(`INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start)
@@ -3073,6 +3091,16 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         { type: "humidity", mode: "automatic", manualDayStart: "08:00:00", manualNightStart: "21:00:00" },
         { type: "temperature", mode: "manual", manualDayStart: "07:15:00", manualNightStart: "20:45:00" },
       ]);
+      expect(configuredZone.sensors).toEqual([
+        { id: sensors.rows[0].id, name: "environment-sensor-configured", type: "humidity_temperature_sensor",
+          enabled: true, boardId: boardId("environment-config-board"), serialBus: 1, expanderBoard: 2, port: 3, hardwareUnassigned: false },
+        { id: sensors.rows[1].id, name: "environment-sensor-detached", type: "luminosity_sensor",
+          enabled: true, boardId: null, serialBus: null, expanderBoard: null, port: null, hardwareUnassigned: true },
+      ]);
+      await pool.query("UPDATE devices SET board_id = $1 WHERE id = $2",
+        [boardId("environment-window-board"), sensors.rows[0].id]);
+      const mismatched = await app.inject({ method: "GET", url, headers });
+      expect(mismatched.json().zones.find((item) => item.id === zone).sensors[0].hardwareUnassigned).toBe(true);
       expect(data.zones.some((item) => item.name === "environment-deleted-zone")).toBe(false);
       expect(data.windows).toContainEqual(expect.objectContaining({
         boardId: boardId("environment-window-board"), zoneId: zone, returnToAutomatic: true,

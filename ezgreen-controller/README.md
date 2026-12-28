@@ -228,8 +228,9 @@ zones, window-board settings, and alarms in one database snapshot. Zone
 settings include saved schedule modes and manual times; they do not establish
 which times are currently in effect on a board. Window automatic flags and
 return-to-automatic settings are configured values, not confirmed board
-state. Alarm `hasOpenAlert` means a stored alert is open, not that the
-unimplemented alarm engine has checked the current reading. Disabled or
+state. Alarm `hasOpenAlert` means a stored alert is open, not that a live
+reading is available. Assigned zone sensors include `hardwareUnassigned` for
+missing or mismatched board and port configuration. Disabled or
 missing boards are flagged and `connectionState` is null (unknown). Current
 readings, reported equipment/window states, scheduled actions, and live
 refresh are not implemented by this route.
@@ -241,6 +242,8 @@ state. `boardDisabled` reflects board configuration and `connectionState` is
 unknown. `lastStoredMoisture` includes the most recent stored voltage and nullable
 captured percentage, its recorded source and timestamps; it may be from an old
 assignment and does not establish a live or recently sampled sensor.
+The registry sensor's `hardwareUnassigned` flags missing or mismatched board
+and port configuration independently of its enabled or maintenance state.
 `legacySensorId` is a separate legacy assignment; a null registry sensor does
 not establish that no legacy sensor exists. `imageUrl` is only a
 stored reference, not an image-serving endpoint. Current moisture, error and

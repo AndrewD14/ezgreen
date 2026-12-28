@@ -377,6 +377,9 @@ reports partial failures (API-015, API-019).
   retain their plant or zone assignments, and indicate the missing hardware on
   Config and relevant plant or environment pages. Implement atomically with
   CT-048 without deleting sensor records or history.
+  Progress: inventory and plant/environment configuration expose missing or
+  mismatched sensor hardware without treating maintenance as detachment.
+  Board-removal mutation and client indicators remain.
 
 ## 6. Mobile background notifications
 

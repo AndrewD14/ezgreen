@@ -818,6 +818,12 @@ export async function createServer(
           json_build_object(
             'id', d.id::text, 'name', d.name, 'type', d.device_type, 'boardId', d.board_id::text,
             'boardName', b.name, 'noBoard', b.id IS NULL OR b.deleted_at IS NOT NULL,
+            'hardwareUnassigned', CASE WHEN d.device_type IN
+              ('moisture_sensor', 'water_level_sensor', 'humidity_temperature_sensor', 'luminosity_sensor')
+              THEN b.id IS NULL OR b.deleted_at IS NOT NULL OR d.serial_bus IS NULL
+                OR d.expander_board IS NULL OR d.port IS NULL
+                OR (d.assigned_plant_id IS NOT NULL AND (p.board_id IS NULL OR d.board_id IS DISTINCT FROM p.board_id))
+                OR (d.assigned_zone_id IS NOT NULL AND (z.board_id IS NULL OR d.board_id IS DISTINCT FROM z.board_id)) END,
             'enabled', d.enabled, 'disabled', NOT d.enabled OR b.id IS NULL OR b.deleted_at IS NOT NULL
               OR NOT COALESCE(b.enabled, false) OR COALESCE(b.maintenance_disabled, false),
             'deviceNumber', d.device_number, 'serialBus', d.serial_bus, 'expanderBoard', d.expander_board,
@@ -884,6 +890,15 @@ export async function createServer(
           'boardId', z.board_id::text, 'boardName', b.name,
           'disabled', b.id IS NULL OR b.deleted_at IS NOT NULL OR NOT COALESCE(b.enabled, false)
             OR COALESCE(b.maintenance_disabled, false), 'connectionState', NULL,
+          'sensors', COALESCE((SELECT json_agg(json_build_object(
+            'id', d.id::text, 'name', d.name, 'type', d.device_type, 'enabled', d.enabled,
+            'boardId', d.board_id::text, 'serialBus', d.serial_bus, 'expanderBoard', d.expander_board, 'port', d.port,
+            'hardwareUnassigned', sb.id IS NULL OR sb.deleted_at IS NOT NULL OR z.board_id IS NULL
+              OR d.board_id IS DISTINCT FROM z.board_id OR d.serial_bus IS NULL
+              OR d.expander_board IS NULL OR d.port IS NULL
+          ) ORDER BY d.id) FROM devices d LEFT JOIN boards sb ON sb.id = d.board_id
+            WHERE d.assigned_zone_id = z.id AND d.deleted_at IS NULL
+              AND d.device_type IN ('humidity_temperature_sensor', 'luminosity_sensor')), '[]'::json),
           'settings', json_build_object(
             'dayCoolOn', z.day_cool_on, 'dayCoolOff', z.day_cool_off,
             'nightCoolOn', z.night_cool_on, 'nightCoolOff', z.night_cool_off,
@@ -1272,6 +1287,10 @@ export async function createServer(
             ORDER BY m.received_at DESC, m.id DESC LIMIT 1) AS "lastStoredMoisture",
           CASE WHEN s.id IS NULL THEN NULL ELSE json_build_object(
             'id', s.id::text, 'name', s.name, 'boardId', s.board_id::text, 'enabled', s.enabled,
+            'serialBus', s.serial_bus, 'expanderBoard', s.expander_board, 'port', s.port,
+            'hardwareUnassigned', b.id IS NULL OR b.deleted_at IS NOT NULL OR p.board_id IS NULL
+              OR s.board_id IS DISTINCT FROM p.board_id OR s.serial_bus IS NULL
+              OR s.expander_board IS NULL OR s.port IS NULL,
             'calibrationLow', s.calibration_low, 'calibrationHigh', s.calibration_high
           ) END AS sensor,
           CASE WHEN v.id IS NULL THEN NULL ELSE json_build_object(

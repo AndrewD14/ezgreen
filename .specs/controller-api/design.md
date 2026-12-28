@@ -412,7 +412,10 @@ unimplemented.
 database read, with hardware details, direct plant or zone assignments, and
 all active shared-pump assignments. A deleted or missing board sets `noBoard`
 and `disabled`; device, board, and maintenance disablement also set
-`disabled`. At request time, the Controller also fetches parser diagnostics;
+`disabled`. Sensors expose `hardwareUnassigned` when the board or sensor
+location is missing, the board was deleted, or it disagrees with the assigned
+plant or zone. Other devices return null for this flag. At request time, the
+Controller also fetches parser diagnostics;
 `parserDiagnosticsState` is `available`, `unavailable`, or `not_configured`.
 Live board connection, initialization, output, previous-connection, and
 parser-maintenance fields are populated only when the parser's stable board
@@ -474,7 +477,11 @@ refreshes.
 
 `GET /internal/environment/config` returns stored active zone settings and
 schedules, window-board settings, and alarms in one database read to ADMIN
-and USER. Connection state is null until available from the parser. Schedule
+and USER. Zones include active assigned sensors and their `hardwareUnassigned`
+flags; plant configuration exposes the same flag for its registry moisture
+sensor. This flag concerns assignment, not enabled state or live operation;
+maintenance alone does not clear an assignment. Connection state is null until
+available from the parser. Schedule
 mode and retained manual times describe configuration, not the times confirmed
 in effect. Window flags describe desired configuration, not reported state;
 `hasOpenAlert` reports stored open alerts rather than an evaluated current
