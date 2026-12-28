@@ -823,6 +823,41 @@ export async function createServer(
       return reply;
     }
   });
+  async function closeAlarm(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply, action: "delete" | "disable")
+  {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid alarm ID" } });
+    try
+    {
+      const update = action === "delete" ? "deleted_at = now(), updated_at = now()" : "enabled = false, updated_at = now()";
+      const { rows } = await pool.query<{ id: string; closedAlert: boolean }>(`
+        WITH changed AS (
+          UPDATE alarms SET ${update}
+          WHERE id = $1::bigint AND deleted_at IS NULL
+          RETURNING id
+        ), closed AS (
+          UPDATE alerts SET closed_at = now(), closing_reason = $2
+          FROM changed WHERE alerts.alarm_id = changed.id AND alerts.closed_at IS NULL
+          RETURNING alerts.id
+        )
+        SELECT changed.id, EXISTS (SELECT 1 FROM closed) AS "closedAlert" FROM changed
+      `, [request.params.id, action === "delete" ? "alarm_deleted" : "alarm_disabled"]);
+      if(!rows[0]) return reply.code(404).send({ error: { code: "not_found", message: "Active alarm not found" } });
+      void topicHub.publish(rows[0].closedAlert ? ["environment", "alert"] : ["environment"]).catch((error: unknown) => {
+        request.log.error({ err: error }, "Failed to publish alarm change refresh");
+      });
+      return action === "delete" ? { id: rows[0].id, deleted: true } : { id: rows[0].id, enabled: false };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  }
+  app.delete<{ Params: { id: string } }>("/internal/alarms/:id", (request, reply) => closeAlarm(request, reply, "delete"));
+  app.post<{ Params: { id: string } }>("/internal/alarms/:id/disable", (request, reply) => closeAlarm(request, reply, "disable"));
   app.get("/internal/plants/config", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;

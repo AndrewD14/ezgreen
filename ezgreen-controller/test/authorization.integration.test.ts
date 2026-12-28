@@ -1927,6 +1927,108 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
+  it("atomically disables or soft-deletes an alarm and closes its open alert", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    let constraint = false;
+    try
+    {
+      const users = await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('alarm-delete-user', true, 'F', false), ('alarm-delete-admin', true, 'F', false) RETURNING id, display_name`);
+      const user = users.rows.find((row) => row.display_name === "alarm-delete-user").id;
+      const adminUser = users.rows.find((row) => row.display_name === "alarm-delete-admin").id;
+      for(const [id, code] of [[user, "USER"], [adminUser, "ADMIN"]])
+      {
+        const found = await pool.query("SELECT id FROM roles WHERE code = $1 AND deleted_at IS NULL", [code]);
+        const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ($1) RETURNING id", [code])).rows[0].id;
+        await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [id, role]);
+      }
+      const zone = (await pool.query("INSERT INTO zones (name, zone_number) VALUES ('alarm-delete-zone', 1) RETURNING id")).rows[0].id;
+      const alarms = await pool.query(`INSERT INTO alarms (name, measurement, zone_id, low_value, high_value, enabled)
+        VALUES ('alarm-delete-open', 'temperature', $1, 50, 90, true),
+          ('alarm-delete-clear', 'temperature', $1, 50, 90, true),
+          ('alarm-disable-open', 'humidity', $1, 20, 80, true) RETURNING id, name`, [zone]);
+      const alarm = alarms.rows.find((row) => row.name === "alarm-delete-open").id;
+      const clearAlarm = alarms.rows.find((row) => row.name === "alarm-delete-clear").id;
+      const disableAlarm = alarms.rows.find((row) => row.name === "alarm-disable-open").id;
+      const alerts = await pool.query(`INSERT INTO alerts (kind, message, alarm_id, closed_at, closing_reason)
+        VALUES ('alarm', 'open', $1, NULL, NULL), ('alarm', 'closed', $1, now() - interval '1 day', 'in_range')
+        RETURNING id, message, closed_at`, [alarm]);
+      const openAlert = alerts.rows.find((row) => row.message === "open").id;
+      const closedAlert = alerts.rows.find((row) => row.message === "closed");
+      const disableAlert = (await pool.query(`INSERT INTO alerts (kind, message, alarm_id)
+        VALUES ('alarm', 'disable-open', $1) RETURNING id`, [disableAlarm])).rows[0].id;
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const socket = new WebSocket(`${address}/internal/subscriptions`, { headers });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["environment", "alert"] }));
+      await subscribed;
+      const messages: object[] = [];
+      socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      const send = (id: string, requestHeaders: Record<string, string> = headers) =>
+        app.inject({ method: "DELETE", url: `/internal/alarms/${id}`, headers: requestHeaders });
+      const disable = (id: string) =>
+        app.inject({ method: "POST", url: `/internal/alarms/${id}/disable`, headers });
+      expect((await app.inject({ method: "DELETE", url: `/internal/alarms/${alarm}` })).statusCode).toBe(401);
+      expect((await send("0")).statusCode).toBe(400);
+      expect((await send("9223372036854775807")).statusCode).toBe(404);
+      await pool.query(`ALTER TABLE alerts ADD CONSTRAINT alarm_delete_test_check
+        CHECK (closing_reason IS NULL OR closing_reason NOT IN ('alarm_deleted', 'alarm_disabled')
+          OR alarm_id NOT IN (${alarm}, ${disableAlarm}))`);
+      constraint = true;
+      expect((await send(alarm)).statusCode).toBe(503);
+      expect((await disable(disableAlarm)).statusCode).toBe(503);
+      expect((await pool.query("SELECT deleted_at FROM alarms WHERE id = $1", [alarm])).rows[0].deleted_at).toBeNull();
+      expect((await pool.query("SELECT closed_at FROM alerts WHERE id = $1", [openAlert])).rows[0].closed_at).toBeNull();
+      expect((await pool.query("SELECT enabled FROM alarms WHERE id = $1", [disableAlarm])).rows[0].enabled).toBe(true);
+      expect((await pool.query("SELECT closed_at FROM alerts WHERE id = $1", [disableAlert])).rows[0].closed_at).toBeNull();
+      expect(messages).toEqual([]);
+      await pool.query("ALTER TABLE alerts DROP CONSTRAINT alarm_delete_test_check");
+      constraint = false;
+      const result = await send(alarm);
+      expect(result.statusCode).toBe(200);
+      expect(result.json()).toEqual({ id: alarm, deleted: true });
+      const saved = await pool.query(`SELECT alarms.deleted_at, alerts.closed_at, alerts.closing_reason
+        FROM alarms JOIN alerts ON alerts.alarm_id = alarms.id WHERE alarms.id = $1 AND alerts.id = $2`, [alarm, openAlert]);
+      expect(saved.rows[0]).toEqual({
+        deleted_at: expect.any(Date), closed_at: saved.rows[0].deleted_at, closing_reason: "alarm_deleted",
+      });
+      expect((await pool.query("SELECT closed_at, closing_reason FROM alerts WHERE id = $1", [closedAlert.id])).rows[0])
+        .toEqual({ closed_at: closedAlert.closed_at, closing_reason: "in_range" });
+      await vi.waitFor(() => expect(messages).toEqual([
+        { type: "refresh", topic: "environment" }, { type: "refresh", topic: "alert" },
+      ]));
+      expect((await send(alarm)).statusCode).toBe(404);
+      expect((await send(clearAlarm, { ...headers, "x-ezgreen-user-id": adminUser })).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toHaveLength(3));
+      expect(messages[2]).toEqual({ type: "refresh", topic: "environment" });
+      const disabled = await disable(disableAlarm);
+      expect(disabled.statusCode).toBe(200);
+      expect(disabled.json()).toEqual({ id: disableAlarm, enabled: false });
+      expect((await pool.query("SELECT enabled, deleted_at FROM alarms WHERE id = $1", [disableAlarm])).rows[0])
+        .toEqual({ enabled: false, deleted_at: null });
+      expect((await pool.query("SELECT closed_at, closing_reason FROM alerts WHERE id = $1", [disableAlert])).rows[0])
+        .toEqual({ closed_at: expect.any(Date), closing_reason: "alarm_disabled" });
+      await vi.waitFor(() => expect(messages).toHaveLength(5));
+      expect(messages.slice(3)).toEqual([{ type: "refresh", topic: "environment" }, { type: "refresh", topic: "alert" }]);
+      expect((await disable(alarm)).statusCode).toBe(404);
+      const config = await app.inject({ method: "GET", url: "/internal/environment/config", headers });
+      expect(config.json().alarms.some((item) => item.id === alarm || item.id === clearAlarm)).toBe(false);
+      expect(config.json().alarms.find((item) => item.id === disableAlarm))
+        .toEqual(expect.objectContaining({ enabled: false, hasOpenAlert: false }));
+      socket.terminate();
+    }
+    finally
+    {
+      if(constraint) await pool.query("ALTER TABLE alerts DROP CONSTRAINT alarm_delete_test_check");
+      await app.close();
+    }
+  }, 30000);
+
   it("reads active plant configuration without claiming current board or sensor state", async () =>
   {
     const pool = createPool({ ...settings, database });

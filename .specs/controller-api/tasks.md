@@ -301,6 +301,8 @@ reports partial failures (API-015, API-019).
   alarms; check each new reading against enabled alarms; one open alert per
   alarm; re-check on create, edit, and enable; close on disable or delete
   (WEB-047, API-031).
+  Progress: ADMIN and USER can disable or soft-delete an alarm and atomically
+  close its open alert. Creation, editing, enabling, and reading checks remain.
 - [ ] **CT-046 Return windows to automatic.** The on/off setting and the
   timer at each day/night change of the window board's zone temperature
   schedule (WEB-049, API-032).

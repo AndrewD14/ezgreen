@@ -586,6 +586,17 @@ checks it against that latest reading right away. An edit that changes the
 measurement closes any open alert for the old measurement before checking the
 new one.
 
+`DELETE /internal/alarms/{id}` allows ADMIN and USER to soft-delete an active
+alarm and close its open alert in the same database statement, with closing
+reason `alarm_deleted`. `POST /internal/alarms/{id}/disable` similarly disables
+an active alarm and closes its open alert with reason `alarm_disabled`. Each
+signals the environment topic and, if an alert closed, the alert topic. A
+missing or deleted alarm returns 404; no board command is sent. When reading
+checks are implemented, they must
+serialize with alarm mutations and recheck that the alarm is enabled and not
+deleted before opening an alert. The other alarm actions and reading checks
+are not implemented yet.
+
 ## Board and device management (API-033)
 
 Only developers may call these operations. Disabling or removing a device
