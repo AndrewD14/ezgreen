@@ -487,8 +487,9 @@ malformed transfer. A separate pool limits concurrent history transactions to
 seven without consuming the ordinary request pool. Connection events omit
 serial paths; resource metadata reflects the snapshot's current configuration,
 not historical assignment changes. Moisture rows expose their captured
-`plant_id`, or null when unknown; a current assignment must not be used to
-invent an association. Website and mobile integration remain.
+`plant_id` and zone measurements their captured `zone_id`, or null when
+unknown; a current assignment must not be used to invent an association.
+Website and mobile integration remain.
 No export is planned.
 
 `GET /internal/history/recent` shares that streaming format and adds a
@@ -509,13 +510,16 @@ With `kind=window`, `boardId` selects a board's window positions and optional
 `position` selects `front`, `side`, or `top`; each selected position retains
 its own predecessor. With `kind=equipment`, `boardId` selects recorded
 equipment sources and optional `zoneNumber` and `equipment` narrow the
-results. With `kind=temperature`, `humidity`, or `luminosity`, `boardName`
-selects the recorded board name and optional `zoneNumber` or `sensorNumber`
-selects the reported source. Source numbers are nonnegative 32-bit integers.
+results. With `kind=temperature`, `humidity`, or `luminosity`, `zoneId`
+selects readings with that captured identity and the latest predecessor across
+former sources. Alternatively, `boardName` selects the recorded board name and
+optional `zoneNumber` or `sensorNumber` selects the reported source.
+Unidentified historical rows are never attributed to a zone. Source numbers
+are nonnegative 32-bit integers.
 These source identifiers are not historical device or zone assignments;
 names and numbers can be reused. Every selected source retains its predecessor
 and unknown sources return an empty reading set. These are snapshot reads,
-not the live relay; stable device and zone history filters remain open.
+not the live relay; stable device history filters remain open.
 
 `POST /internal/alerts/{id}/acknowledge` records the trusted user's
 acknowledgement without closing the alert or sending a board command. Either

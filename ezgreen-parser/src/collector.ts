@@ -95,6 +95,7 @@ interface InitializationState
   waiter: { expected: "acknowledged" | "configurationComplete"; final: boolean; acknowledged: boolean;
     resolve: () => void; reject: (error: Error) => void } | null;
   identities: Map<number, string>;
+  zoneIdentities: Map<number, string>;
   confirmed: boolean;
   pendingReadings: { line: string; receivedAt: Date }[];
 }
@@ -718,7 +719,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       return;
     }
     const state: InitializationState = {
-      device, status: "waiting", readyTimer: null, waiter: null, identities: new Map(),
+      device, status: "waiting", readyTimer: null, waiter: null, identities: new Map(), zoneIdentities: new Map(),
       confirmed: false, pendingReadings: [],
     };
     this.initialization.set(config.name, state);
@@ -756,6 +757,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(!this.running || this.initialization.get(config.name) !== state || state.status !== "initializing")
       throw new Error("Board disconnected or initialization failed");
     state.identities = new Map(snapshot.moistureIdentities.map((identity) => [identity.plant, identity.plantId]));
+    state.zoneIdentities = new Map(snapshot.zoneIdentities.map((identity) => [identity.zone, identity.zoneId]));
     state.status = "initialized";
     if(hasOutputSensor)
     {
@@ -1052,8 +1054,11 @@ export class Collector extends EventEmitter<CollectorEvents>
 
     const key = messageKey(message);
     const plantId = message.kind === "plantMoisture" ? state?.identities.get(message.plant) : undefined;
+    const zoneId = message.kind === "zoneTemperature" || message.kind === "zoneHumidity" || message.kind === "zoneLight"
+      ? state?.zoneIdentities.get(message.zone) : undefined;
     const record: ReadingRecord = {
       device: name, key, kind: message.kind, line, message, receivedAt, ...(plantId ? { plantId } : {}),
+      ...(zoneId ? { zoneId } : {}),
     };
 
     const test = this.tests.get(name);

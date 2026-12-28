@@ -2068,7 +2068,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       simulatorEnabled: true, discoveryIntervalMs: 100000,
       configs: [{ name: "device-test-environment", boardId: "1", boardType: "environment",
         port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
-      loadConfiguration: async () => ({ boardId: "1", boardType: "environment", notices: [], moistureIdentities: [],
+      loadConfiguration: async () => ({ boardId: "1", boardType: "environment", notices: [], zoneIdentities: [], moistureIdentities: [],
         commands: ["az;1\n", "ah;71;d;1;1;1;1\n", "al;72;1;1;1;2;4;4\n"], plannedDay: "2026-01-02", staleSchedule: false }),
     });
     const parserSecret = "p".repeat(32);
@@ -2317,18 +2317,18 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [id, role]);
       }
       const plants = await pool.query(`INSERT INTO plants (name, device, plant, deleted_at)
-        VALUES ('history-active', 'history-board', 1, NULL), ('history-deleted', 'history-board', 2, now())
+        VALUES ('history-active', 'moisture-history-board', 1, NULL), ('history-deleted', 'moisture-history-board', 2, now())
         RETURNING id, name`);
       const active: string = plants.rows.find((row) => row.name === "history-active").id;
       const deleted: string = plants.rows.find((row) => row.name === "history-deleted").id;
       await pool.query(`INSERT INTO plant_moisture (device, plant, plant_id, value, watering_attempt, device_time, received_at)
-        SELECT 'history-board', 1, $1, n % 100, 0, n, now() - (n / 2 + 1) * interval '1 minute'
+        SELECT 'moisture-history-board', 1, $1, n % 100, 0, n, now() - (n / 2 + 1) * interval '1 minute'
         FROM generate_series(1, 105) n`, [active]);
       const extras = await pool.query(`INSERT INTO plant_moisture
         (device, plant, plant_id, value, watering_attempt, device_time, received_at) VALUES
-        ('history-board', 1, $1, 5, 0, 1, now() - interval '31 days'),
-        ('history-board', 1, NULL, 6, 0, 2, now() - interval '1 minute'),
-        ('history-board', 2, $2, 7, 0, 3, now() - interval '1 minute')
+        ('moisture-history-board', 1, $1, 5, 0, 1, now() - interval '31 days'),
+        ('moisture-history-board', 1, NULL, 6, 0, 2, now() - interval '1 minute'),
+        ('moisture-history-board', 2, $2, 7, 0, 3, now() - interval '1 minute')
         RETURNING id`, [active, deleted]);
       const url = `/internal/plants/${active}/moisture-history`;
       const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
@@ -2777,6 +2777,32 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         VALUES ($1, 0, 15, 1, now() - interval '1 day')`, [unusualBoardName]);
       expect((await measurementRows("humidity", `boardName=${encodeURIComponent(unusualBoardName)}&zoneNumber=0`))
         .map((item) => item.data.value)).toEqual([15]);
+      const oldZone = (await pool.query(`INSERT INTO zones (name, board_id, zone_number, deleted_at)
+        VALUES ('old-zone', $1, 1, now()) RETURNING id`, [board])).rows[0].id;
+      const newZone = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('new-zone', $1, 1) RETURNING id`, [board])).rows[0].id;
+      for(const kind of ["temperature", "humidity", "luminosity"])
+      {
+        await pool.query(`INSERT INTO ${kind} (device, zone, zone_id, value, device_time, received_at)
+          VALUES ('recent-history-board', 1, $1, 10, 1, now() - interval '9 days'),
+            ('recent-history-board', 1, $1, 20, 2, now() - interval '8 days'),
+            ('other-history-board', 2, $1, 30, 3, now() - interval '1 day'),
+            ('recent-history-board', 1, $2, 40, 4, now() - interval '1 day'),
+            ('recent-history-board', 1, NULL, 50, 5, now() - interval '1 day'),
+            ('recent-history-board', 1, $1, 60, 6, now() + interval '1 day')`, [oldZone, newZone]);
+        expect((await measurementRows(kind, `zoneId=${oldZone}`))
+          .map((item) => [item.data.value, item.data.zone_id])).toEqual([[20, oldZone], [30, oldZone]]);
+        expect((await measurementRows(kind, `zoneId=${newZone}`))
+          .map((item) => item.data.value)).toEqual([40]);
+        expect(await measurementRows(kind, "zoneId=9223372036854775807")).toEqual([]);
+      }
+      for(const query of [
+        "kind=moisture&zoneId=1", "kind=temperature&zoneId=0", "kind=temperature&zoneId=9223372036854775808",
+        `kind=temperature&zoneId=${oldZone}&zoneId=${newZone}`,
+        `kind=temperature&zoneId=${oldZone}&boardName=recent-history-board`,
+        `kind=temperature&zoneId=${oldZone}&zoneNumber=1`,
+      ])
+        expect((await app.inject({ method: "GET", url: `/internal/history/recent?${query}`, headers })).statusCode).toBe(400);
       await expect(downloadHistory(pool, "recent", "equipment", { kind: "equipment", boardId: "" }).next())
         .rejects.toThrow("Invalid resource history filter");
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);

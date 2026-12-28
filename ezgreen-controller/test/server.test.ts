@@ -60,7 +60,7 @@ describe("controller service", () =>
     const cache = new BoardConfigurationCache(pool, null, () => {});
     const snapshot = {
       boardId: "7", boardType: "window" as const, commands: ["sz;1\n"], notices: [],
-      moistureIdentities: [], plannedDay: "2026-05-10", staleSchedule: false,
+      zoneIdentities: [], moistureIdentities: [], plannedDay: "2026-05-10", staleSchedule: false,
     };
     const get = vi.spyOn(cache, "get").mockResolvedValue(snapshot);
     const app = await createServer(pool, "x".repeat(32), pool, null, parserSecret, pool, cache);

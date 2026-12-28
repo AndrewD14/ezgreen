@@ -291,12 +291,17 @@ For `kind=moisture`, `plantId` filters captured plant identities. For
 filters recorded window sources. For `kind=equipment`, `boardId` optionally
 combined with `zoneNumber` and/or `equipment=fan|heater|humidifier|light`
 filters recorded equipment sources. For `kind=temperature|humidity|luminosity`,
+`zoneId` selects readings with that captured zone identity, including the
+latest earlier reading across the zone's former sources. Alternatively,
 `boardName` optionally combined with either `zoneNumber` or `sensorNumber`
-filters the recorded board name and source number. Numbers are nonnegative
+filters the recorded board name and source number. These filters cannot be
+combined. Environmental measurement rows in both streams include `zone_id`,
+which is null for sensor readings and older or unassociated zone readings.
+Unknown identities are not inferred from current assignments. Numbers are nonnegative
 32-bit integers; resource IDs are positive PostgreSQL bigint strings.
 Unknown sources return no matching readings. Each selected source retains its
 own predecessor, and metadata and connection events remain unfiltered.
-Board names and zone or sensor numbers can be reused; these filters do not
+Board names and zone or sensor numbers can be reused; source-number filters do not
 establish historical zone or device assignments. This is a point-in-time read,
 not a subscription; topic-based live refresh remains unimplemented.
 

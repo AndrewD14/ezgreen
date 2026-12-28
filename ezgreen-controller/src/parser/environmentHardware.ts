@@ -28,6 +28,7 @@ export interface EnvironmentHardwarePlan
 {
   commands: string[];
   notices: { device: string; message: string }[];
+  zoneIdentities: { zone: number; zoneId: string }[];
 }
 
 interface ZoneSettingsRow
@@ -60,6 +61,7 @@ export interface EnvironmentConfiguration
   commands: string[];
   hardwareNotices: EnvironmentHardwarePlan["notices"];
   scheduleNotices: SchedulePlan["notices"];
+  zoneIdentities: EnvironmentHardwarePlan["zoneIdentities"];
 }
 
 function required(value: number | null, description: string): number
@@ -98,7 +100,9 @@ async function planEnvironmentHardware(client: pg.PoolClient, boardId: string): 
       board_id = $1 OR assigned_zone_id IN (SELECT id FROM zones WHERE board_id = $1 AND deleted_at IS NULL)
     ) ORDER BY id
   `, [boardId]);
-  const plan: EnvironmentHardwarePlan = { commands: [], notices: [] };
+  const plan: EnvironmentHardwarePlan = {
+    commands: [], notices: [], zoneIdentities: zones.rows.map((zone) => ({ zone: zone.zone_number, zoneId: zone.id })),
+  };
   for(const expander of expanders.rows)
     plan.commands.push(formatCommand("environment.relayExpanders", expander.serial_bus, expander.expander_board, expander.relay_count));
   for(const zone of zones.rows) plan.commands.push(formatCommand("environment.addZone", zone.zone_number));
@@ -260,7 +264,8 @@ export async function loadEnvironmentConfiguration(
     commands.push(...schedules.commands, ...controls);
     await client.query("COMMIT");
     transaction = false;
-    return { commands, hardwareNotices: hardware.notices, scheduleNotices: schedules.notices };
+    return { commands, hardwareNotices: hardware.notices, scheduleNotices: schedules.notices,
+      zoneIdentities: hardware.zoneIdentities };
   }
   finally
   {

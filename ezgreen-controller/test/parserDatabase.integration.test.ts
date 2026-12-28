@@ -122,7 +122,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }]);
       const defaultPlant = await client.query(`INSERT INTO plants (name, device, plant)
         VALUES ('default-watering', 'default-watering-board', 1) RETURNING watering_enabled`);
       expect(defaultPlant.rows).toEqual([{ watering_enabled: false }]);
@@ -569,6 +569,7 @@ describe.skipIf(!enabled)("database migrations", () =>
           ('plan-sht', 'humidity_temperature_sensor', $1, $2, 3, 1, 2, 3, 'sht45', '45'),
           ('plan-lum', 'luminosity_sensor', $1, $2, 1, 1, 2, 4, NULL, '23')`, [board, zone]);
       const plan = await loadEnvironmentHardware(pool, board);
+      expect(plan.zoneIdentities).toEqual([{ zone: 3, zoneId: zone }]);
       expect(plan.commands).toEqual([
         "re;1;2;8\n", "az;3\n", "aF;1;3;1;2;3\n", "aH;2;3;1;2;4\n",
         "aL;3;3;1;2;5\n", "aT;4;2;3;1;2;6;1;2;7\n", "aT;5;1;3;1;2;8;0;0;0\n",
@@ -607,6 +608,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         "ec;3;1\n", "eh;3;0\n", "eH;3;1\n", "eL;3;0\n",
       ]);
       expect(full.hardwareNotices).toEqual(plan.notices);
+      expect(full.zoneIdentities).toEqual(plan.zoneIdentities);
       expect(full.scheduleNotices).toEqual([
         { zone: 3, type: "temperature", message: expect.stringContaining("2026-05-09") },
       ]);
@@ -753,6 +755,24 @@ describe.skipIf(!enabled)("database migrations", () =>
         liveCollector.on("dailyScheduleStatus", (event) => { void processor.status(processor.dailyScheduleStatus(event)); });
         await liveCollector.start();
         await vi.waitFor(() => expect(liveCollector?.snapshot()[0].initialization).toBe("initialized"));
+        liveSimulator.boards[0].send("gZ;3;7200;1");
+        liveSimulator.boards[0].send("gH;3;5500;1");
+        liveSimulator.boards[0].send("gL;3;50000;1");
+        await vi.waitFor(() => {
+          const readings = liveCollector?.snapshot()[0].readings ?? [];
+          for(const kind of ["zoneTemperature", "zoneHumidity", "zoneLight"])
+            expect(readings).toContainEqual(expect.objectContaining({ kind, zoneId: zone }));
+        });
+        for(const [kind, table] of [["zoneTemperature", "temperature"], ["zoneHumidity", "humidity"],
+          ["zoneLight", "luminosity"]] as const)
+        {
+          const record = liveCollector.snapshot()[0].readings.find((reading) => reading.kind === kind);
+          if(!record) throw new Error(`Missing ${kind} reading`);
+          expect(await controller.submitEvent({ id: randomUUID(), type: "reading", record }))
+            .toMatchObject({ changed: true, persistence: "committed" });
+          expect((await pool.query(`SELECT zone_id FROM ${table} WHERE device = 'environment-plan' ORDER BY id DESC LIMIT 1`)).rows)
+            .toEqual([{ zone_id: zone }]);
+        }
         const history = liveSimulator.boards[0].commandHistory().commands.map((entry) => entry.line);
         expect(history[0]).toMatch(/^ts;/);
         expect(history).toContain("sC;3;83;75;78;73");
@@ -884,6 +904,42 @@ describe.skipIf(!enabled)("database migrations", () =>
         { plant_id: first, value: 2.25 }, { plant_id: second, value: 2.25 }, { plant_id: first, value: 2.25 },
       ]);
       await expect(sink.reading(reading("0", 4))).rejects.toThrow("Invalid plant identity");
+    }
+    finally { await sink.close(); }
+  }, 30000);
+
+  it("preserves zone identities through zone-number reuse and delayed readings", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[6] });
+    const pool = new pg.Pool({ ...settings, database: databases[6] });
+    const sink = new ParserEventStore(pool);
+    try
+    {
+      const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('zone-identity-board', 'environment', 'zone-identity-port', 1000000) RETURNING id`)).rows[0].id;
+      const first: string = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('first zone', $1, 1) RETURNING id`, [board])).rows[0].id;
+      const reading = (prefix: string, zoneId: string | undefined, timestamp: number) => {
+        const line = `${prefix};1;225;${timestamp}`;
+        const message = parseMessage(line);
+        return { device: "zone-identity-board", key: messageKey(message), kind: message.kind,
+          line, message, receivedAt: new Date(`2026-01-01T00:00:0${timestamp}.000Z`),
+          ...(zoneId === undefined ? {} : { zoneId }) };
+      };
+      for(const prefix of ["gZ", "gH", "gL"]) expect(await sink.reading(reading(prefix, first, 0))).toBe(true);
+      await pool.query("UPDATE zones SET deleted_at = now() WHERE id = $1", [first]);
+      const second: string = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('replacement zone', $1, 1) RETURNING id`, [board])).rows[0].id;
+      for(const [prefix, table] of [["gZ", "temperature"], ["gH", "humidity"], ["gL", "luminosity"]])
+      {
+        expect(await sink.reading(reading(prefix, second, 2))).toBe(true);
+        expect(await sink.reading(reading(prefix, first, 1), randomUUID())).toBe(true);
+        expect(await sink.reading(reading(prefix, undefined, 3))).toBe(true);
+        expect((await pool.query(`SELECT zone_id FROM ${table} WHERE device = 'zone-identity-board' ORDER BY id`)).rows)
+          .toEqual([{ zone_id: first }, { zone_id: second }, { zone_id: first }, { zone_id: null }]);
+      }
+      await expect(sink.reading(reading("gZ", "0", 4))).rejects.toThrow("Invalid zone identity");
+      await expect(sink.reading(reading("gt", first, 4))).rejects.toThrow("Invalid zone identity");
     }
     finally { await sink.close(); }
   }, 30000);

@@ -129,6 +129,23 @@ describe("recovery records", () =>
     } }))).toThrow("plant identity");
   });
 
+  it("preserves captured zone IDs and rejects invalid identities", () =>
+  {
+    const line = "gZ;1;225;1";
+    const message = parseMessage(line);
+    const event = { id: randomUUID(), type: "reading", record: {
+      device: "board", key: messageKey(message), kind: message.kind, line, message,
+      receivedAt: new Date("2026-01-02T03:04:05.000Z"), zoneId: "42",
+    } };
+    expect(decodeRecoveryEvent(JSON.stringify(event))).toMatchObject({ record: { zoneId: "42" } });
+    expect(() => decodeRecoveryEvent(JSON.stringify({ ...event, record: { ...event.record, zoneId: "0" } })))
+      .toThrow("zone identity");
+    const sensor = parseMessage("gt;1;225;1");
+    expect(() => decodeRecoveryEvent(JSON.stringify({ ...event, record: {
+      ...event.record, line: "gt;1;225;1", kind: sensor.kind, key: messageKey(sensor), message: sensor,
+    } }))).toThrow("zone identity");
+  });
+
   it("preserves previous raw zone-information recovery records", () =>
   {
     for(const line of ["dZ;1;old;fields", "dZ;1;0;0;0;0;0;0;0;0;0;0;0;0;0;9000;8000;9000;8000;6700;7000;6700;7000;500;600;0;0;0;0;0;0;0"])

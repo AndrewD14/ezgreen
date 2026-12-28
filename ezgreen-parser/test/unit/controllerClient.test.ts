@@ -14,7 +14,7 @@ describe("parser Controller client", () =>
     let auth: string | undefined;
     const snapshot = {
       boardId: "12", boardType: "plant", commands: ["ap;1;1;1;1;1;2;40;70\n", "pt;60\n"],
-      notices: ["notice"], moistureIdentities: [{ plant: 1, plantId: "99" }],
+      notices: ["notice"], zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: "99" }],
       plannedDay: "2026-05-10", staleSchedule: false,
     };
     let result: unknown = snapshot;
@@ -42,14 +42,32 @@ describe("parser Controller client", () =>
         { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "aw;1;1;1;1\n"] },
         { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "aW;1;1;1;1\n"] },
         { ...snapshot, commands: ["pe;1;1\nsp;1\n"] },
-        { ...snapshot, moistureIdentities: [] },
-        { ...snapshot, moistureIdentities: [{ plant: 1, plantId: "99" }, { plant: 1, plantId: "100" }] },
+        { ...snapshot, zoneIdentities: [], moistureIdentities: [] },
+        { ...snapshot, zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: "99" }, { plant: 1, plantId: "100" }] },
         { ...snapshot, staleSchedule: true },
         { ...snapshot, plannedDay: "2026-02-30" },
       ])
       {
         result = invalid;
         await expect(client.configuration("12", "plant")).rejects.toThrow();
+      }
+      const environment = {
+        boardId: "12", boardType: "environment", commands: ["az;1\n", "az;2\n"], notices: [],
+        moistureIdentities: [], zoneIdentities: [{ zone: 1, zoneId: "10" }, { zone: 2, zoneId: "11" }],
+        plannedDay: "2026-05-10", staleSchedule: false,
+      };
+      result = environment;
+      await expect(client.configuration("12", "environment")).resolves.toEqual(environment);
+      for(const invalid of [
+        { ...environment, zoneIdentities: [{ zone: 1, zoneId: "10" }] },
+        { ...environment, zoneIdentities: [{ zone: 1, zoneId: "10" }, { zone: 1, zoneId: "11" }] },
+        { ...environment, zoneIdentities: [{ zone: 1, zoneId: "10" }, { zone: 2, zoneId: "10" }] },
+        { ...environment, zoneIdentities: [{ zone: 1, zoneId: "0" }, { zone: 2, zoneId: "11" }] },
+        { ...environment, commands: ["az;1\n", "az;1\n"] },
+      ])
+      {
+        result = invalid;
+        await expect(client.configuration("12", "environment")).rejects.toThrow();
       }
       await expect(client.configuration("0", "plant")).rejects.toThrow("Invalid board ID");
     }

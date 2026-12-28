@@ -15,6 +15,7 @@ export class ParserEventStore implements ReadingSink
   private readonly pending = new Map<string, Promise<void>>();
   private readonly uncertainReading = new Map<string, { id: string; record: string }>();
   private readonly missingPlantIdentity = new Set<string>();
+  private readonly missingZoneIdentity = new Set<string>();
   private readonly pool: pg.Pool;
 
   constructor(pool: pg.Pool)
@@ -32,6 +33,9 @@ export class ParserEventStore implements ReadingSink
       const m = record.message;
       if(record.plantId !== undefined && (m.kind !== "plantMoisture" || !validPlantId(record.plantId)))
         throw new ParserEventRejected("Invalid plant identity on reading");
+      if(record.zoneId !== undefined && ((m.kind !== "zoneTemperature" && m.kind !== "zoneHumidity" &&
+        m.kind !== "zoneLight") || !validPlantId(record.zoneId)))
+        throw new ParserEventRejected("Invalid zone identity on reading");
       if(m.kind === "plantMoisture")
       {
         const source = JSON.stringify([record.device, record.key]);
@@ -41,6 +45,16 @@ export class ParserEventStore implements ReadingSink
           this.missingPlantIdentity.add(source);
         }
         else if(record.plantId !== undefined) this.missingPlantIdentity.delete(source);
+      }
+      if(m.kind === "zoneTemperature" || m.kind === "zoneHumidity" || m.kind === "zoneLight")
+      {
+        const source = JSON.stringify([record.device, record.key]);
+        if(record.zoneId === undefined && !this.missingZoneIdentity.has(source))
+        {
+          console.warn(`[pg] zone identity unavailable for ${record.device} ${record.key}; association is unknown`);
+          this.missingZoneIdentity.add(source);
+        }
+        else if(record.zoneId !== undefined) this.missingZoneIdentity.delete(source);
       }
 
       if(!("timestamp" in m))
@@ -53,7 +67,9 @@ export class ParserEventStore implements ReadingSink
       }
 
       const { timestamp: _timestamp, ...value } = m;
-      const signature = JSON.stringify(m.kind === "plantMoisture" ? { value, plantId: record.plantId ?? null } : value);
+      const signature = JSON.stringify(m.kind === "plantMoisture" ? { value, plantId: record.plantId ?? null } :
+        m.kind === "zoneTemperature" || m.kind === "zoneHumidity" || m.kind === "zoneLight"
+          ? { value, zoneId: record.zoneId ?? null } : value);
       const previous = this.lastStored.get(record.device);
 
       const result = await this.persist(eventId, "reading", record, async (database) => {
@@ -100,19 +116,19 @@ export class ParserEventStore implements ReadingSink
         return this.measurement(database, "temperature", device, m.sensor, null, m.value, m.timestamp, receivedAt);
 
       case "zoneTemperature":
-        return this.measurement(database, "temperature", device, null, m.zone, m.value, m.timestamp, receivedAt);
+        return this.measurement(database, "temperature", device, null, m.zone, m.value, m.timestamp, receivedAt, record.zoneId);
 
       case "humidity":
         return this.measurement(database, "humidity", device, m.sensor, null, m.value, m.timestamp, receivedAt);
 
       case "zoneHumidity":
-        return this.measurement(database, "humidity", device, null, m.zone, m.value, m.timestamp, receivedAt);
+        return this.measurement(database, "humidity", device, null, m.zone, m.value, m.timestamp, receivedAt, record.zoneId);
 
       case "light":
         return this.measurement(database, "luminosity", device, m.sensor, null, m.value, m.timestamp, receivedAt);
 
       case "zoneLight":
-        return this.measurement(database, "luminosity", device, null, m.zone, m.value, m.timestamp, receivedAt);
+        return this.measurement(database, "luminosity", device, null, m.zone, m.value, m.timestamp, receivedAt, record.zoneId);
 
       case "waterLevel":
         return this.run(database,
@@ -268,12 +284,13 @@ export class ParserEventStore implements ReadingSink
     value: number,
     deviceTime: number,
     receivedAt: Date,
+    zoneId?: string,
   ): Promise<void>
   {
     return this.run(database,
-      `INSERT INTO ${table} (device, sensor, zone, value, device_time, received_at)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [device, sensor, zone, value, deviceTime, receivedAt],
+      `INSERT INTO ${table} (device, sensor, zone, value, device_time, received_at, zone_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [device, sensor, zone, value, deviceTime, receivedAt, zoneId ?? null],
     );
   }
 

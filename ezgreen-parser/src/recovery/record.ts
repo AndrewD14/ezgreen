@@ -92,6 +92,9 @@ export function decodeRecoveryEvent(serialized: string): RecoveryEvent
       throw new Error("Recovery reading no longer matches the protocol");
     if(record.plantId !== undefined && (message.kind !== "plantMoisture" || !validPlantId(record.plantId)))
       throw new Error("Invalid recovery plant identity");
+    if(record.zoneId !== undefined && ((message.kind !== "zoneTemperature" && message.kind !== "zoneHumidity" &&
+      message.kind !== "zoneLight") || !validPlantId(record.zoneId)))
+      throw new Error("Invalid recovery zone identity");
     const receivedAt = timestamp(record.receivedAt);
     return {
       id: value.id, type: "reading",

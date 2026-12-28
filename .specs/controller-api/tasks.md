@@ -235,7 +235,10 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   by board ID and position. Equipment can be selected by recorded board,
   zone number, and type, and environmental measurements by recorded board
   name and zone or sensor number, without claiming historical assignments.
-  Stable device and zone filters, live refresh, and client chart behavior remain.
+  Environmental zone measurements now capture zone IDs at initialization;
+  the streams include those IDs and can select a zone across former sources.
+  Unknown historical identities remain unassigned. Stable device filters,
+  live refresh, and client chart behavior remain.
 - [ ] **CT-034 Alerts.** Open alerts and alert history (WEB-060–063).
   Progress: ADMIN and USER can page through open alerts and all alert history,
   including closure and acknowledgement details, with time-range and resource
@@ -276,6 +279,8 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   values and history separately, without combining zones into a greenhouse-wide
   average. Clients label each zone's line and can expand or collapse its
   history section.
+  Progress: captured zone identities allow history to remain distinct when
+  board names or zone numbers are reused. The dashboard read remains.
 
 ## 5. Actions
 

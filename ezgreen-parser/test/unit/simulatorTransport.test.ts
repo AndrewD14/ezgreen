@@ -23,7 +23,7 @@ describe("simulator transport", () =>
       simulatorEnabled: true, discoveryIntervalMs: 100000,
       loadConfiguration: async () => ({
         boardId: "1", boardType: "plant", commands: ["ap;1;1;2;3;1;2;40;70\n"], notices: [],
-        moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
+        zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
       }),
       configs: [{ name: "plant", boardId: "1", boardType: "plant",
         port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
@@ -103,7 +103,7 @@ describe("simulator transport", () =>
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 500,
       loadConfiguration: async () => ({
-        boardId: "1", boardType: "environment", commands: [], notices: [], moistureIdentities: [],
+        boardId: "1", boardType: "environment", commands: [], notices: [], zoneIdentities: [], moistureIdentities: [],
         plannedDay, staleSchedule: false,
       }),
       loadDailySchedules,
@@ -175,7 +175,7 @@ describe("simulator transport", () =>
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000,
       loadConfiguration: async () => ({
-        boardId: "1", boardType: "environment", commands: [], notices: [], moistureIdentities: [],
+        boardId: "1", boardType: "environment", commands: [], notices: [], zoneIdentities: [], moistureIdentities: [],
         plannedDay, staleSchedule: false,
       }),
       loadDailySchedules: async () => ({
@@ -216,7 +216,7 @@ describe("simulator transport", () =>
     await simulator.start();
     const loadConfiguration = vi.fn(async () => ({
       boardId: "1", boardType: "plant" as const, commands: ["ap;1;1;2;3;1;2;40;70\n", "pt;60\n"],
-      notices: [], moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
+      notices: [], zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
     }));
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000, loadConfiguration,
@@ -259,7 +259,7 @@ describe("simulator transport", () =>
     if(!address || typeof address === "string") throw new Error("Expected TCP address");
     const loadConfiguration = vi.fn(async () => ({
       boardId: "1", boardType: "plant" as const, commands: ["ap;1;1;2;3;1;2;40;70\n", "pt;60\n"],
-      notices: [], moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
+      notices: [], zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
     }));
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 3000,
@@ -329,7 +329,7 @@ describe("simulator transport", () =>
       simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 200,
       loadConfiguration: async () => ({
         boardId: "1", boardType: "plant", commands: ["ap;1;1;2;3;1;2;40;70\n"],
-        notices: [], moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
+        notices: [], zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
       }),
       configs: [{ name: "plant", boardId: "1", boardType: "plant",
         port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
@@ -379,7 +379,7 @@ describe("simulator transport", () =>
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 200,
       loadConfiguration: async () => ({
-        boardId: "1", boardType, commands: [], notices: [], moistureIdentities: [],
+        boardId: "1", boardType, commands: [], notices: [], zoneIdentities: [], moistureIdentities: [],
         plannedDay: "2026-05-10", staleSchedule: false,
       }),
       configs: [{ name: "board", boardId: "1", boardType,
@@ -419,7 +419,7 @@ describe("simulator transport", () =>
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000,
       loadConfiguration: async () => ({
-        boardId: "1", boardType: "plant", commands: [], notices: [], moistureIdentities: [],
+        boardId: "1", boardType: "plant", commands: [], notices: [], zoneIdentities: [], moistureIdentities: [],
         plannedDay: "2026-05-10", staleSchedule: false,
       }),
       configs: [{ name: "plant", boardId: "1", boardType: "plant",
@@ -449,7 +449,7 @@ describe("simulator transport", () =>
       simulatorEnabled: true, discoveryIntervalMs: 100000,
       loadConfiguration: async () => ({
         boardId: "2", boardType: "window", commands: ["sz;1\n", "st;f;80;70\n", "am;f;o;1\n"],
-        notices: [], moistureIdentities: [], plannedDay: "2026-05-10", staleSchedule: false,
+        notices: [], zoneIdentities: [], moistureIdentities: [], plannedDay: "2026-05-10", staleSchedule: false,
       }),
       configs: [{ name: "window", boardId: "2", boardType: "window",
         port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
@@ -480,7 +480,7 @@ describe("simulator transport", () =>
       simulatorEnabled: true, discoveryIntervalMs: 100000,
       loadConfiguration: async () => ({
         boardId: "2", boardType: "window", commands: ["sz;1\n", "st;f;70;80\n", "am;f;o;1\n"],
-        notices: [], moistureIdentities: [], plannedDay: "2026-05-10", staleSchedule: false,
+        notices: [], zoneIdentities: [], moistureIdentities: [], plannedDay: "2026-05-10", staleSchedule: false,
       }),
       configs: [{ name: "window", boardId: "2", boardType: "window",
         port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
@@ -513,7 +513,7 @@ describe("simulator transport", () =>
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000,
       loadConfiguration: async () => ({
-        boardId: "1", boardType: "plant", commands: ["pt;60\n", command], notices: [], moistureIdentities: [],
+        boardId: "1", boardType: "plant", commands: ["pt;60\n", command], notices: [], zoneIdentities: [], moistureIdentities: [],
         plannedDay: "2026-05-10", staleSchedule: false,
       }),
       configs: [{ name: "plant", boardId: "1", boardType: "plant",

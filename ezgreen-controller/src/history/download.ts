@@ -7,9 +7,9 @@ const sources = [
   { kind: "plant", sql: "SELECT id, name, board_id, device, plant, deleted_at FROM plants ORDER BY id" },
   { kind: "device", sql: `SELECT id, name, device_type, board_id, device_number, assigned_plant_id,
     assigned_zone_id, enabled, deleted_at FROM devices ORDER BY id` },
-  { kind: "temperature", sql: "SELECT id, device, sensor, zone, value, device_time, received_at FROM temperature ORDER BY id" },
-  { kind: "humidity", sql: "SELECT id, device, sensor, zone, value, device_time, received_at FROM humidity ORDER BY id" },
-  { kind: "luminosity", sql: "SELECT id, device, sensor, zone, value, device_time, received_at FROM luminosity ORDER BY id" },
+  { kind: "temperature", sql: "SELECT id, device, sensor, zone, zone_id, value, device_time, received_at FROM temperature ORDER BY id" },
+  { kind: "humidity", sql: "SELECT id, device, sensor, zone, zone_id, value, device_time, received_at FROM humidity ORDER BY id" },
+  { kind: "luminosity", sql: "SELECT id, device, sensor, zone, zone_id, value, device_time, received_at FROM luminosity ORDER BY id" },
   { kind: "moisture", sql: "SELECT id, device, plant, plant_id, value, watering_attempt, device_time, received_at FROM plant_moisture ORDER BY id" },
   { kind: "equipment", sql: `SELECT id, board_id, zone_number, equipment, state, stage, device_time, received_at
     FROM equipment_state_readings ORDER BY id` },
@@ -29,6 +29,7 @@ export const historyEquipment = ["fan", "heater", "humidifier", "light"] as cons
 export type RecentHistorySelection = { kind: "moisture"; plantId: string } |
   { kind: "window"; boardId: string; position?: typeof historyWindowPositions[number] } |
   { kind: "equipment"; boardId: string; zoneNumber?: string; equipment?: typeof historyEquipment[number] } |
+  { kind: "temperature" | "humidity" | "luminosity"; zoneId: string } |
   { kind: "temperature" | "humidity" | "luminosity"; boardName: string; zoneNumber?: string; sensorNumber?: string };
 
 function validSourceNumber(value: unknown): value is string
@@ -44,11 +45,13 @@ function validBoardName(value: unknown): value is string
 export function parseRecentHistoryFilter(query: Record<string, unknown>):
   { kind?: RecentHistoryKind; selection?: RecentHistorySelection } | null
 {
-  if(Object.keys(query).some((key) => !["kind", "plantId", "boardId", "position", "boardName", "zoneNumber", "sensorNumber", "equipment"].includes(key)) ||
+  if(Object.keys(query).some((key) => !["kind", "plantId", "zoneId", "boardId", "position", "boardName", "zoneNumber", "sensorNumber", "equipment"].includes(key)) ||
     (query.kind !== undefined && !recentHistoryKinds.some((item) => item === query.kind))) return null;
   const kind = recentHistoryKinds.find((item) => item === query.kind);
   const measurement = kind === "temperature" || kind === "humidity" || kind === "luminosity";
   if(query.plantId !== undefined && (kind !== "moisture" || !validDatabaseId(query.plantId))) return null;
+  if(query.zoneId !== undefined && (!measurement || !validDatabaseId(query.zoneId) ||
+    query.boardName !== undefined || query.zoneNumber !== undefined || query.sensorNumber !== undefined)) return null;
   if(query.boardId !== undefined && ((kind !== "window" && kind !== "equipment") || !validDatabaseId(query.boardId))) return null;
   if(query.position !== undefined && (kind !== "window" || !validDatabaseId(query.boardId) ||
     !historyWindowPositions.some((position) => position === query.position))) return null;
@@ -68,6 +71,8 @@ export function parseRecentHistoryFilter(query: Record<string, unknown>):
     return { kind, selection: { kind, boardId: query.boardId,
       zoneNumber: validSourceNumber(query.zoneNumber) ? query.zoneNumber : undefined,
       equipment: historyEquipment.find((item) => item === query.equipment) } };
+  if((kind === "temperature" || kind === "humidity" || kind === "luminosity") && validDatabaseId(query.zoneId))
+    return { kind, selection: { kind, zoneId: query.zoneId } };
   if((kind === "temperature" || kind === "humidity" || kind === "luminosity") && validBoardName(query.boardName))
     return { kind, selection: { kind, boardName: query.boardName,
       zoneNumber: validSourceNumber(query.zoneNumber) ? query.zoneNumber : undefined,
@@ -86,9 +91,9 @@ function recentRows(table: string, columns: string, keys: string, timestamp: str
 }
 
 const recentSources: Readonly<Record<string, string>> = {
-  temperature: recentRows("temperature", "id, device, sensor, zone, value, device_time, received_at", "device, sensor, zone", "received_at"),
-  humidity: recentRows("humidity", "id, device, sensor, zone, value, device_time, received_at", "device, sensor, zone", "received_at"),
-  luminosity: recentRows("luminosity", "id, device, sensor, zone, value, device_time, received_at", "device, sensor, zone", "received_at"),
+  temperature: recentRows("temperature", "id, device, sensor, zone, zone_id, value, device_time, received_at", "device, sensor, zone", "received_at"),
+  humidity: recentRows("humidity", "id, device, sensor, zone, zone_id, value, device_time, received_at", "device, sensor, zone", "received_at"),
+  luminosity: recentRows("luminosity", "id, device, sensor, zone, zone_id, value, device_time, received_at", "device, sensor, zone", "received_at"),
   moisture: recentRows("plant_moisture", "id, device, plant, plant_id, value, watering_attempt, device_time, received_at", "device, plant", "received_at"),
   equipment: recentRows("equipment_state_readings", "id, board_id, zone_number, equipment, state, stage, device_time, received_at",
     "board_id, zone_number, equipment", "received_at"),
@@ -175,20 +180,28 @@ export async function* downloadHistory(
       if(selection && (selection.kind === "temperature" || selection.kind === "humidity" || selection.kind === "luminosity") &&
         source.kind === selection.kind)
       {
-        parameters.push(selection.boardName);
-        let filter = "device = $3::text";
-        if(selection.zoneNumber !== undefined)
+        const columns = "id, device, sensor, zone, zone_id, value, device_time, received_at";
+        if("zoneId" in selection)
         {
-          parameters.push(selection.zoneNumber);
-          filter += ` AND zone = $${parameters.length}::integer`;
+          parameters.push(selection.zoneId);
+          recentSql = recentRows(selection.kind, columns, "zone_id", "received_at", "zone_id = $3::bigint");
         }
-        if(selection.sensorNumber !== undefined)
+        else
         {
-          parameters.push(selection.sensorNumber);
-          filter += ` AND sensor = $${parameters.length}::integer`;
+          parameters.push(selection.boardName);
+          let filter = "device = $3::text";
+          if(selection.zoneNumber !== undefined)
+          {
+            parameters.push(selection.zoneNumber);
+            filter += ` AND zone = $${parameters.length}::integer`;
+          }
+          if(selection.sensorNumber !== undefined)
+          {
+            parameters.push(selection.sensorNumber);
+            filter += ` AND sensor = $${parameters.length}::integer`;
+          }
+          recentSql = recentRows(selection.kind, columns, "device, sensor, zone", "received_at", filter);
         }
-        recentSql = recentRows(selection.kind, "id, device, sensor, zone, value, device_time, received_at",
-          "device, sensor, zone", "received_at", filter);
       }
       await client.query(`DECLARE history_rows NO SCROLL CURSOR FOR ${recentSql ?? source.sql}`,
         parameters);

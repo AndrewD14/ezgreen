@@ -30,6 +30,7 @@ export interface BoardConfigurationSnapshot
   commands: string[];
   notices: string[];
   moistureIdentities: { plant: number; plantId: string }[];
+  zoneIdentities: { zone: number; zoneId: string }[];
   plannedDay: string;
   staleSchedule: boolean;
 }
@@ -203,7 +204,7 @@ export class ParserControllerClient
     }
     if(!isRecord(body) || body.boardId !== boardId || body.boardType !== boardType ||
       !Array.isArray(body.commands) || !Array.isArray(body.notices) ||
-      !Array.isArray(body.moistureIdentities) || typeof body.plannedDay !== "string" ||
+      !Array.isArray(body.moistureIdentities) || !Array.isArray(body.zoneIdentities) || typeof body.plannedDay !== "string" ||
       !/^\d{4}-\d{2}-\d{2}$/.test(body.plannedDay) || typeof body.staleSchedule !== "boolean" ||
       (body.staleSchedule && boardType !== "environment"))
       throw new Error("Controller returned an invalid board configuration");
@@ -218,6 +219,7 @@ export class ParserControllerClient
       notices.push(notice);
     }
     const plants = new Set<number>();
+    const zones = new Set<number>();
     const commands: string[] = [];
     const rawCommands: unknown[] = body.commands;
     for(const line of rawCommands)
@@ -233,6 +235,12 @@ export class ParserControllerClient
         const plant = command.args[0];
         if(typeof plant !== "number" || plants.has(plant)) throw new Error("Controller returned duplicate plant configuration");
         plants.add(plant);
+      }
+      if(command.name === "environment.addZone")
+      {
+        const zone = command.args[0];
+        if(typeof zone !== "number" || zones.has(zone)) throw new Error("Controller returned duplicate zone configuration");
+        zones.add(zone);
       }
     }
     const identities = new Set<number>();
@@ -250,9 +258,24 @@ export class ParserControllerClient
       moistureIdentities.push({ plant: identity.plant, plantId: identity.plantId });
     }
     if(identities.size !== plants.size) throw new Error("Controller returned incomplete moisture identities");
+    const zoneNumbers = new Set<number>();
+    const zoneIds = new Set<string>();
+    const zoneIdentities: BoardConfigurationSnapshot["zoneIdentities"] = [];
+    const rawZones: unknown[] = body.zoneIdentities;
+    for(const identity of rawZones)
+    {
+      if(!isRecord(identity) || typeof identity.zone !== "number" || !Number.isSafeInteger(identity.zone) ||
+        !validDatabaseId(identity.zoneId) || !zones.has(identity.zone) || zoneNumbers.has(identity.zone) ||
+        zoneIds.has(identity.zoneId))
+        throw new Error("Controller returned invalid zone identities");
+      zoneNumbers.add(identity.zone);
+      zoneIds.add(identity.zoneId);
+      zoneIdentities.push({ zone: identity.zone, zoneId: identity.zoneId });
+    }
+    if(zoneNumbers.size !== zones.size) throw new Error("Controller returned incomplete zone identities");
     return {
       boardId, boardType, commands, notices,
-      moistureIdentities, plannedDay: body.plannedDay, staleSchedule: body.staleSchedule,
+      moistureIdentities, zoneIdentities, plannedDay: body.plannedDay, staleSchedule: body.staleSchedule,
     };
   }
 

@@ -13,6 +13,7 @@ export interface BoardConfigurationSnapshot
   commands: string[];
   notices: string[];
   moistureIdentities: { plant: number; plantId: string }[];
+  zoneIdentities: { zone: number; zoneId: string }[];
   plannedDay: string;
   staleSchedule: boolean;
 }
@@ -169,6 +170,7 @@ export class BoardConfigurationCache
     let notices: string[];
     let sunFallback = false;
     let moistureIdentities: BoardConfigurationSnapshot["moistureIdentities"] = [];
+    let zoneIdentities: BoardConfigurationSnapshot["zoneIdentities"] = [];
     switch(board.type)
     {
       case "plant":
@@ -183,6 +185,7 @@ export class BoardConfigurationCache
       {
         const plan = await loadEnvironmentConfiguration(this.pool, boardId, this.location, now);
         commands = plan.commands;
+        zoneIdentities = plan.zoneIdentities;
         notices = [
           ...plan.hardwareNotices.map((notice) => `${notice.device}: ${notice.message}`),
           ...plan.scheduleNotices.map((notice) => `Zone ${notice.zone} ${notice.type}: ${notice.message}`),
@@ -200,7 +203,8 @@ export class BoardConfigurationCache
     if(this.versions.get(boardId) !== version || this.boards.get(boardId) !== board)
       throw new Error("Board configuration changed during reload");
     const snapshot: BoardConfigurationSnapshot = {
-      boardId, boardType: board.type, commands, notices, moistureIdentities, plannedDay: localDay(now), staleSchedule: false,
+      boardId, boardType: board.type, commands, notices, moistureIdentities, zoneIdentities,
+      plannedDay: localDay(now), staleSchedule: false,
     };
     this.snapshots.set(boardId, snapshot);
     if(sunFallback) this.needsSunRefresh.add(boardId);

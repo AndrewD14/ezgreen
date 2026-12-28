@@ -54,6 +54,11 @@ accepting readings or user commands. Plant and environmental boards must also
 acknowledge `dn` with `ok` and then return `cfgok`. Initialization failures close the connection for a later retry.
 Initialization and daily-schedule status notifications follow the same
 configured recovery path as parser records.
+The configuration snapshot binds plant and environmental zone numbers to
+database identities. Readings retain those identities through delayed recovery;
+readings without an identity are not attributed using current assignments.
+Deploy the Controller and parser updates together after applying the Controller
+schema migrations.
 The parser accepts `sim://127.0.0.1:PORT` (or loopback IPv6) only with
 `SIMULATOR_ENABLED=1` and `NODE_ENV=development` or `test`; it refuses
 simulator connections in production or when the environment is unspecified.

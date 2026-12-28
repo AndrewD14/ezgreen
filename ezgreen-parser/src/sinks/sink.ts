@@ -11,6 +11,8 @@ export interface ReadingRecord
   receivedAt: Date;
   /** Plant identity captured when a moisture reading is received, if known. */
   plantId?: string;
+  /** Zone identity captured when a zone measurement is received, if known. */
+  zoneId?: string;
 }
 
 export function validPlantId(value: unknown): value is string
