@@ -226,6 +226,26 @@ export async function createServer(
       return reply.code(503).send({ error: { code: "unavailable", message: "Board configuration is unavailable" } });
     }
   });
+  app.get<{ Params: { id: string } }>("/internal/parser/boards/:id/daily-schedules", {
+    onRequest: async (request, reply) => {
+      if(!parserNotificationSecret)
+        return reply.code(503).send({ error: { code: "unavailable", message: "Parser access is not configured" } });
+      if(!hasTrustedSecret(request, "x-ezgreen-parser-secret", parserNotificationSecret))
+        return reply.code(401).send({ error: { code: "unauthorized", message: "Parser identity is required" } });
+    },
+  }, async (request, reply) => {
+    if(!validDatabaseId(request.params.id))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid board ID" } });
+    if(!configurationCache)
+      return reply.code(503).send({ error: { code: "unavailable", message: "Board configuration cache is not configured" } });
+    try { return { boardId: request.params.id, ...await configurationCache.dailySchedules(request.params.id) }; }
+    catch(error)
+    {
+      request.log.error({ boardId: request.params.id, code: error instanceof Error ? error.name : "UNKNOWN" },
+        "Daily schedules are unavailable");
+      return reply.code(503).send({ error: { code: "unavailable", message: "Daily schedules are unavailable" } });
+    }
+  });
   app.post("/internal/parser/events", {
     bodyLimit: 65536,
     onRequest: async (request, reply) => {

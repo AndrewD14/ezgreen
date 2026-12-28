@@ -134,6 +134,13 @@ affected entry and prevent an in-flight load from restoring it. Configuration
 mutation refresh and synchronization of changed configurations to running
 boards remain.
 
+Authenticated `GET /internal/parser/boards/{id}/daily-schedules` returns the
+board ID, planned local day, automatic schedule commands using today's sun times, and notices
+identifying any unavailable sun times. Manual schedules and prior-day fallback
+are excluded. The plan is read from a consistent database snapshot; an
+unavailable database or board returns an error. Parser delivery is not yet
+connected.
+
 The parser consumes these plans at initialization and sends status outcomes
 and notices to the Controller. The Controller records the latest status,
 deduplicates event IDs, and opens an initialization alert on failure or warning;

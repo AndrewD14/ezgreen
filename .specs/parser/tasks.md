@@ -196,8 +196,9 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   reports missing or fallback sun times. Its database loader now resides in the
   Controller/API. The parser sets `ts` after each
   serial open and has a local-time 02:00 clock-sync scheduler with simulator
-  coverage. Initialization delivers the planned schedules; daily schedule
-  updates remain unconnected.
+  coverage. Initialization delivers the planned schedules. The Controller
+  exposes an authenticated daily schedule plan; parser delivery remains
+  unconnected.
 - [ ] **PT-056 Sun times.** Move sun-time fetching and storage to the
   Controller/API; the parser requests needed sun-time data through its API.
   Keep a rolling 30 days from today, fetch only missing days, and retry failed
@@ -220,9 +221,10 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   Suppress the watchdog while a test is pending; a test timeout is visible only
   to its requester. Recalculate the expected reading after initialization, a
   reading, or test initiation. Account for the continuous cycle through enabled
-  sensors, and do not monitor boards without enabled in-scope sensors
-  (PAR-034). The relationship between configured intervals and the sensor
-  cycle, including when no interval is configured, needs confirmation.
+  sensors as board-wide activity, not a per-sensor deadline, and do not monitor
+  boards without enabled in-scope sensors (PAR-034). The maximum normal gap
+  between board readings, including when no interval is configured, needs
+  confirmation.
 - [x] **PT-059 Deferred watering protocol.** Keep watering and tank-level
   command definitions for the later design, but do not configure, control, or
   test pumps, valves, or tank-level sensors now. Soil-moisture configuration,

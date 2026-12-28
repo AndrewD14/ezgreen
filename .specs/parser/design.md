@@ -272,9 +272,11 @@ initiation. If there is still no reading or test initiation
 30 seconds after it is due, show a board-status warning without an alert
 notification; after another 30 seconds, raise an alert. Suppress the watchdog
 while a test is pending and stop it when the board is no longer eligible.
-The board continuously cycles through enabled sensors, and the expected timing
-must account for the full cycle; the bound when no interval is configured needs
-confirmation. Tank-level sensors are excluded. This watchdog is not implemented.
+The board continuously cycles through enabled sensors independently. Monitor
+the board's output as a whole; do not require a particular sensor to be next.
+The maximum normal gap between readings, including when no interval is
+configured, needs confirmation. Tank-level sensors are excluded. This watchdog
+is not implemented.
 
 ## Persistence and availability
 

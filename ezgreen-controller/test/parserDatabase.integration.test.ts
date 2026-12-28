@@ -294,6 +294,10 @@ describe.skipIf(!enabled)("database migrations", () =>
       ]);
       const current = await loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "initialization");
       expect(current).toEqual({ commands: ["Ht;1;7;15;20;45\n", "Tt;1;6;20;20;40\n"], notices: [] });
+      const cache = new BoardConfigurationCache(pool, { lat: 1, lng: 2 }, () => {});
+      expect(await cache.dailySchedules(boardId, now)).toEqual({
+        commands: ["Tt;1;6;20;20;40\n"], notices: [], plannedDay: "2026-05-10",
+      });
       await pool.query("UPDATE sun_times SET sunrise = NULL WHERE day = '2026-05-10' AND lat = 1 AND lng = 2");
       const fallback = await loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "initialization");
       expect(fallback.commands).toEqual(["Ht;1;7;15;20;45\n", "Tt;1;5;15;19;45\n"]);
@@ -301,6 +305,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const daily = await loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "daily");
       expect(daily.commands).toEqual([]);
       expect(daily.notices).toHaveLength(1);
+      expect(await cache.dailySchedules(boardId, now)).toEqual({ ...daily, plannedDay: "2026-05-10" });
       await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [boardId]);
       await expect(loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "initialization")).rejects.toThrow("unavailable");
       expect((await pool.query("SELECT 1 AS ok")).rows[0].ok).toBe(1);

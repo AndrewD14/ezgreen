@@ -79,4 +79,28 @@ describe("controller service", () =>
     }
     finally { await app.close(); }
   });
+
+  it("only serves daily schedule plans to the authenticated parser", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const parserSecret = "parser-secret-for-controller-tests-012345";
+    const cache = new BoardConfigurationCache(pool, null, () => {});
+    const plan = { commands: ["Tt;1;6;20;20;40\n"], notices: [], plannedDay: "2026-05-10" };
+    const dailySchedules = vi.spyOn(cache, "dailySchedules").mockResolvedValue(plan);
+    const app = await createServer(pool, "x".repeat(32), pool, null, parserSecret, pool, cache);
+    try
+    {
+      const url = "/internal/parser/boards/7/daily-schedules";
+      const headers = { "x-ezgreen-parser-secret": parserSecret };
+      expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+      expect((await app.inject({ method: "GET", url: "/internal/parser/boards/0/daily-schedules", headers })).statusCode).toBe(400);
+      expect(dailySchedules).not.toHaveBeenCalled();
+      const result = await app.inject({ method: "GET", url, headers });
+      expect(result.statusCode).toBe(200);
+      expect(result.json()).toEqual({ boardId: "7", ...plan });
+      dailySchedules.mockRejectedValueOnce(new Error("not available"));
+      expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(503);
+    }
+    finally { await app.close(); }
+  });
 });
