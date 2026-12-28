@@ -1212,7 +1212,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
-  it("publishes staged readings and statuses only after replay commits them", async () =>
+  it("publishes staged readings, statuses, and diagnostics only after replay commits them", async () =>
   {
     const directory = await mkdtemp(join(tmpdir(), "ezgreen-controller-refresh-test-"));
     const pool = createPool({ ...settings, database });
@@ -1227,8 +1227,14 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         if(!online) throw offline;
         return sink.reading(record, id);
       },
-      unparsed: sink.unparsed.bind(sink),
-      connection: sink.connection.bind(sink),
+      unparsed: async (...args: Parameters<typeof sink.unparsed>) => {
+        if(!online) throw offline;
+        return sink.unparsed(...args);
+      },
+      connection: async (...args: Parameters<typeof sink.connection>) => {
+        if(!online) throw offline;
+        return sink.connection(...args);
+      },
       status: async (...args: Parameters<typeof sink.status>) => {
         if(!online) throw offline;
         return sink.status(...args);
@@ -1250,7 +1256,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
       await once(socket, "open");
       const subscribed = once(socket, "message");
-      socket.send(JSON.stringify({ type: "subscribe", topics: ["plant", "alert"] }));
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["plant", "alert", "diagnostics"] }));
       await subscribed;
       const messages: object[] = [];
       socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
@@ -1264,18 +1270,29 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         device: "recovery-refresh-status", component: "dailySchedule" as const, state: "failed" as const,
         message: "Schedule failed", notices: [], at: "2026-01-02T03:04:05.000Z",
       } };
+      const connection = { id: randomUUID(), type: "connection" as const, record: {
+        device: "recovery-refresh-diagnostics", path: "port", event: "connected" as const,
+        at: new Date("2026-01-02T03:04:05.000Z"),
+      } };
+      const unparsed = { id: randomUUID(), type: "unparsed" as const, record: {
+        device: "recovery-refresh-diagnostics", path: "port", line: "bad", reason: "invalid",
+        receivedAt: new Date("2026-01-02T03:04:06.000Z"), gapMs: 1, chunkBytes: 3,
+      } };
       await recovery.start();
       expect(await recovery.submit(event)).toEqual({ changed: false, persistence: "staged" });
       expect(await recovery.submit(status)).toEqual({ changed: false, persistence: "staged" });
+      expect(await recovery.submit(connection)).toEqual({ changed: false, persistence: "staged" });
+      expect(await recovery.submit(unparsed)).toEqual({ changed: false, persistence: "staged" });
       expect((await pool.query("SELECT count(*)::int AS count FROM plant_moisture WHERE device = $1", [event.record.device]))
         .rows[0].count).toBe(0);
       expect(messages).toEqual([]);
       online = true;
       recovery.retry();
-      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      await vi.waitFor(() => expect(messages).toHaveLength(4));
       expect(messages).toEqual(expect.arrayContaining([
-        { type: "refresh", topic: "plant" }, { type: "refresh", topic: "alert" },
+        { type: "refresh", topic: "plant" }, { type: "refresh", topic: "alert" }, { type: "refresh", topic: "diagnostics" },
       ]));
+      expect(messages.filter((item) => "topic" in item && item.topic === "diagnostics")).toHaveLength(2);
       expect((await pool.query("SELECT count(*)::int AS count FROM plant_moisture WHERE device = $1", [event.record.device]))
         .rows[0].count).toBe(1);
       await vi.waitFor(async () => expect(await files.entries()).toHaveLength(0));
@@ -1506,6 +1523,55 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const closed = once(socket, "close");
       await app.topicHub.publish(["plant/1"], "1");
       expect((await closed)[0]).toBe(1008);
+    }
+    finally { await app.close(); }
+  }, 30000);
+
+  it("rechecks ADMIN access to diagnostics without revoking remaining USER subscriptions", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    try
+    {
+      const users = await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('diagnostics-admin', true, 'F', false), ('diagnostics-user', true, 'F', false) RETURNING id, display_name`);
+      const admin = users.rows.find((row) => row.display_name === "diagnostics-admin").id;
+      const user = users.rows.find((row) => row.display_name === "diagnostics-user").id;
+      const usersRole = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const adminsRole = await pool.query("SELECT id FROM roles WHERE code = 'ADMIN' AND deleted_at IS NULL");
+      const userRole = usersRole.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      const adminRole = adminsRole.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('ADMIN') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2), ($1, $3), ($4, $2)",
+        [admin, userRole, adminRole, user]);
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const open = async (id: string) => {
+        const socket = new WebSocket(`${address}/internal/subscriptions`,
+          { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": id } });
+        await once(socket, "open");
+        return socket;
+      };
+      const adminSocket = await open(admin);
+      const userSocket = await open(user);
+      const exchange = async (socket: WebSocket, topics: string[]) => {
+        const received = once(socket, "message");
+        socket.send(JSON.stringify({ type: "subscribe", topics }));
+        return JSON.parse((await received)[0].toString());
+      };
+      expect(await exchange(userSocket, ["plant", "diagnostics"])).toEqual({ type: "error", code: "forbidden" });
+      expect(await exchange(adminSocket, ["plant", "diagnostics"]))
+        .toEqual({ type: "subscribed", topics: ["plant", "diagnostics"] });
+      const first = once(adminSocket, "message");
+      await app.topicHub.publish(["diagnostics"]);
+      expect(JSON.parse((await first)[0].toString())).toEqual({ type: "refresh", topic: "diagnostics" });
+      await pool.query("UPDATE user_roles SET deleted_at = now() WHERE user_id = $1 AND role_id = $2", [admin, adminRole]);
+      const revoked = once(adminSocket, "message");
+      await app.topicHub.publish(["diagnostics"]);
+      expect(JSON.parse((await revoked)[0].toString())).toEqual({ type: "error", code: "forbidden" });
+      const normal = once(adminSocket, "message");
+      await app.topicHub.publish(["plant"]);
+      expect(JSON.parse((await normal)[0].toString())).toEqual({ type: "refresh", topic: "plant" });
+      expect(adminSocket.readyState).toBe(WebSocket.OPEN);
     }
     finally { await app.close(); }
   }, 30000);

@@ -245,8 +245,9 @@ envelopes. Committed board errors can create grouped alerts. Plant-moisture,
 water-level, and environmental sensor/zone measurements, equipment states, and
 window states signal their broad page topics after the record is stored;
 zone temperature and humidity also signal the dashboard. Board and Controller
-status notifications are accepted without persistence. Connection and unparsed
-records are stored, but some event types lack a client topic refresh mapping.
+status notifications are accepted without persistence. Committed connection and
+unparsed records signal the ADMIN-only `diagnostics` topic; other diagnostic
+changes lack a client topic refresh mapping.
 Parser, parser API, and website secrets must be independently generated.
 Each parser event carries a stable ID reused when the parser retries an
 uncertain submission. Controller-owned recovery files preserve that ID during
@@ -271,13 +272,18 @@ The trusted website server can open a loopback WebSocket at
 protected HTTP requests. It must not expose those headers to clients. Send
 `{"type":"subscribe","topics":["plant","plant/123"]}` or `unsubscribe`;
 acknowledgements are `subscribed` or `unsubscribed` with the affected topics.
-The implemented topics are `dashboard`, `plant`, `environment`, `alert`, and
-`plant/{id}`. Invalid requests receive an `error` with code `validation`.
+The implemented topics are `dashboard`, `plant`, `environment`, `alert`,
+`plant/{id}`, and ADMIN-only `diagnostics`. Invalid requests receive an `error`
+with code `validation`; a denied diagnostics subscription receives `forbidden`
+and does not subscribe any topic in that request.
 There are at most 64 topics per connection and 8 KiB per message.
 
 The controller checks the current USER or ADMIN role at connection,
 subscription, before each refresh, and normally approximately every five
-seconds; revocation closes the subscription. Subscription checks use a
+seconds; revocation of USER access closes the connection. ADMIN is checked
+separately before subscribing to or delivering `diagnostics` and on periodic
+revalidation. Losing ADMIN removes that topic and reports `forbidden` without
+removing other USER topics. Subscription checks use a
 separate pool with a two-second PostgreSQL `statement_timeout`, and periodic
 checks run concurrently so one stalled check does not serialize all others.
 The pool's two-second acquisition timeout is separate; server-side statement

@@ -11,13 +11,14 @@ interface Subscriber
   pending: Promise<void>;
   queued: number;
   authorization: Promise<boolean> | null;
+  adminAuthorization: Promise<"allowed" | "forbidden" | "unavailable"> | null;
   outageNotified: boolean;
 }
 
 function validTopic(topic: unknown): topic is string
 {
   if(typeof topic !== "string") return false;
-  if(["dashboard", "plant", "environment", "alert"].includes(topic)) return true;
+  if(["dashboard", "plant", "environment", "alert", "diagnostics"].includes(topic)) return true;
   return topic.startsWith("plant/") && validDatabaseId(topic.slice(6));
 }
 
@@ -43,7 +44,8 @@ export class TopicHub
   attach(socket: WebSocket, userId: string): void
   {
     const subscriber: Subscriber = {
-      socket, userId, topics: new Set(), pending: Promise.resolve(), queued: 0, authorization: null, outageNotified: false,
+      socket, userId, topics: new Set(), pending: Promise.resolve(), queued: 0, authorization: null,
+      adminAuthorization: null, outageNotified: false,
     };
     this.subscribers.add(subscriber);
     socket.on("close", () => this.subscribers.delete(subscriber));
@@ -74,6 +76,12 @@ export class TopicHub
     await Promise.all([...this.subscribers].map(async (subscriber) => {
       if(!unique.some((topic) => subscriber.topics.has(topic))) return;
       if(!await this.authorized(subscriber)) return;
+      if(unique.includes("diagnostics") && subscriber.topics.has("diagnostics"))
+      {
+        const admin = await this.authorizedAdmin(subscriber);
+        if(admin === "unavailable") return;
+        if(admin === "forbidden" && subscriber.topics.has("diagnostics")) this.revokeDiagnostics(subscriber);
+      }
       for(const topic of unique)
       {
         if(subscriber.topics.has(topic))
@@ -88,7 +96,11 @@ export class TopicHub
     this.checking = true;
     try
     {
-      await Promise.all([...this.subscribers].map((subscriber) => this.authorized(subscriber)));
+      await Promise.all([...this.subscribers].map(async (subscriber) => {
+        if(!await this.authorized(subscriber) || !subscriber.topics.has("diagnostics")) return;
+        if(await this.authorizedAdmin(subscriber) === "forbidden" && subscriber.topics.has("diagnostics"))
+          this.revokeDiagnostics(subscriber);
+      }));
     }
     finally { this.checking = false; }
   }
@@ -139,6 +151,16 @@ export class TopicHub
     if(value.type === "subscribe")
     {
       if(!await this.authorized(subscriber)) return;
+      if(topics.includes("diagnostics"))
+      {
+        const admin = await this.authorizedAdmin(subscriber);
+        if(admin === "unavailable") return;
+        if(admin === "forbidden")
+        {
+          this.revokeDiagnostics(subscriber);
+          return;
+        }
+      }
       if(new Set([...subscriber.topics, ...topics]).size > 64)
         return this.send(subscriber, { type: "error", code: "validation" });
       for(const topic of topics) subscriber.topics.add(topic);
@@ -187,6 +209,43 @@ export class TopicHub
       else this.send(subscriber, { type: "error", code: "authorization_unavailable" });
       return false;
     }
+  }
+
+  private authorizedAdmin(subscriber: Subscriber): Promise<"allowed" | "forbidden" | "unavailable">
+  {
+    if(subscriber.adminAuthorization) return subscriber.adminAuthorization;
+    const pending = this.checkAdminAuthorization(subscriber);
+    subscriber.adminAuthorization = pending;
+    void pending.then(() => {
+      if(subscriber.adminAuthorization === pending) subscriber.adminAuthorization = null;
+    }, () => {
+      if(subscriber.adminAuthorization === pending) subscriber.adminAuthorization = null;
+    });
+    return pending;
+  }
+
+  private async checkAdminAuthorization(subscriber: Subscriber): Promise<"allowed" | "forbidden" | "unavailable">
+  {
+    if(!this.subscribers.has(subscriber)) return "unavailable";
+    try
+    {
+      const allowed = await hasRole(this.pool, subscriber.userId, "ADMIN");
+      if(!this.subscribers.has(subscriber)) return "unavailable";
+      return allowed ? "allowed" : "forbidden";
+    }
+    catch(error)
+    {
+      this.report("Subscription authorization failed");
+      if(databaseConnectionFailure(error)) this.notifyOutage(subscriber);
+      else this.send(subscriber, { type: "error", code: "authorization_unavailable" });
+      return "unavailable";
+    }
+  }
+
+  private revokeDiagnostics(subscriber: Subscriber): void
+  {
+    subscriber.topics.delete("diagnostics");
+    this.send(subscriber, { type: "error", code: "forbidden" });
   }
 
   private notifyOutage(subscriber: Subscriber): void

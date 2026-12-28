@@ -129,9 +129,10 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   against PostgreSQL before signaling the plant topic. The Controller now
   maps committed typed records to their reading refreshes and board or
   configuration alerts, and tells updated parsers not to send duplicate
-  notifications. The parser still supports older Controllers. Connection and
-  unparsed events are stored, but diagnostic topic refresh mapping and durable
-  outage handling remain. Refresh delivery is best-effort, not exactly once.
+  notifications. The parser still supports older Controllers. Committed
+  connection and unparsed events refresh the ADMIN-only `diagnostics` topic;
+  other diagnostic mappings and complete outage handling remain. Refresh
+  delivery is best-effort, not exactly once.
 - [ ] **CT-023 Topics and relay.** Map each change to its broad and narrow
   topics (the website's "Page topics" table), authorize subscriptions,
   remove them when permissions change, and relay refresh-only signals to
@@ -142,7 +143,9 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   acknowledgements, plant and environmental readings, equipment and window states, and newly opened board alerts signal
   internal topics after saving. Moisture changes also signal a narrow plant
   topic when the stored ID is unambiguous; the parser now captures that ID from
-  the confirmed initialization snapshot. Remaining parser-event mapping, other mutations, website forwarding,
+  the confirmed initialization snapshot. The `diagnostics` topic requires
+  ADMIN and rechecks that role at subscription, delivery, and periodically;
+  committed connection and unparsed events signal it. Remaining parser-event mapping, other mutations, website forwarding,
   remaining topics, and reconnect refresh remain. Subscription role checks
   use a separate pool with a server-side statement timeout and concurrent
   revalidation, without applying that timeout to history downloads.
@@ -232,7 +235,9 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   Progress: ADMIN can page through persisted connection events,
   unparsed messages, or board-error reports, filtered by recorded board name.
   ADMIN can also fetch the parser's opt-in request-time diagnostics snapshot,
-  including initialization state. Push updates and historical board-ID matching remain.
+  including initialization state. Committed connection and unparsed events
+  now push diagnostics invalidations. Other live updates and historical
+  board-ID matching remain.
 - [ ] **CT-036 Devices and Config.** Boards and devices grouped by type
   with board, port, and assignment; one board or device with its last
   reading and error history (WEB-084–088).

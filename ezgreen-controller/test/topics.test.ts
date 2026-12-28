@@ -183,6 +183,94 @@ describe("authorized topic subscriptions", () =>
     finally { await app.close(); }
   });
 
+  it("allows only ADMIN diagnostics subscriptions and revokes them without dropping USER topics", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    let admin = true;
+    let adminOffline = false;
+    vi.spyOn(pool, "query").mockImplementation(async (_sql, values) => {
+      if(values?.[1] === "ADMIN" && adminOffline)
+        throw Object.assign(new Error("offline"), { code: "ECONNREFUSED" });
+      return { rows: [{ allowed: values?.[1] !== "ADMIN" || (values?.[0] === "1" && admin) }] };
+    });
+    const app = await createServer(pool, secret);
+    try
+    {
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const first = new WebSocket(`${address}/internal/subscriptions`, { headers });
+      const second = new WebSocket(`${address}/internal/subscriptions`,
+        { headers: { ...headers, "x-ezgreen-user-id": "2" } });
+      await Promise.all([once(first, "open"), once(second, "open")]);
+      expect(await exchange(first, { type: "subscribe", topics: ["diagnostics", "plant"] }))
+        .toEqual({ type: "subscribed", topics: ["diagnostics", "plant"] });
+      expect(await exchange(second, { type: "subscribe", topics: ["diagnostics", "plant"] }))
+        .toEqual({ type: "error", code: "forbidden" });
+      expect(await exchange(second, { type: "subscribe", topics: ["plant"] }))
+        .toEqual({ type: "subscribed", topics: ["plant"] });
+      const unrelated = vi.fn();
+      second.on("message", unrelated);
+      const message = once(first, "message");
+      await app.topicHub.publish(["diagnostics"]);
+      expect(JSON.parse((await message)[0].toString())).toEqual({ type: "refresh", topic: "diagnostics" });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(unrelated).not.toHaveBeenCalled();
+
+      adminOffline = true;
+      const outage = once(first, "message");
+      await app.topicHub.publish(["diagnostics"]);
+      expect(JSON.parse((await outage)[0].toString())).toEqual({ type: "database_unavailable" });
+      adminOffline = false;
+      admin = false;
+      const revoked = once(first, "message");
+      await app.topicHub.revalidate();
+      expect(JSON.parse((await revoked)[0].toString())).toEqual({ type: "error", code: "forbidden" });
+      const firstMessages: object[] = [];
+      first.on("message", (data) => firstMessages.push(JSON.parse(data.toString())));
+      await app.topicHub.publish(["diagnostics", "plant"]);
+      await vi.waitFor(() => expect(firstMessages).toEqual([{ type: "refresh", topic: "plant" }]));
+      expect(first.readyState).toBe(WebSocket.OPEN);
+      await vi.waitFor(() => expect(unrelated).toHaveBeenCalledOnce());
+    }
+    finally { await app.close(); }
+  });
+
+  it("does not report a diagnostics revocation after the client unsubscribes during a role check", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    let block = false;
+    let release!: (value: { rows: { allowed: boolean }[] }) => void;
+    const pending = new Promise<{ rows: { allowed: boolean }[] }>((resolve) => { release = resolve; });
+    const query = vi.spyOn(pool, "query").mockImplementation(async (_sql, values) => {
+      if(block && values?.[1] === "ADMIN") return pending;
+      return { rows: [{ allowed: true }] };
+    });
+    const app = await createServer(pool, secret);
+    try
+    {
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`, { headers });
+      await once(socket, "open");
+      await exchange(socket, { type: "subscribe", topics: ["diagnostics"] });
+      block = true;
+      const before = query.mock.calls.length;
+      const publishing = app.topicHub.publish(["diagnostics"]);
+      await vi.waitFor(() => expect(query.mock.calls.length).toBeGreaterThanOrEqual(before + 2));
+      expect(await exchange(socket, { type: "unsubscribe", topics: ["diagnostics"] }))
+        .toEqual({ type: "unsubscribed", topics: ["diagnostics"] });
+      const extra = vi.fn();
+      socket.on("message", extra);
+      release({ rows: [{ allowed: false }] });
+      await publishing;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(extra).not.toHaveBeenCalled();
+    }
+    finally
+    {
+      release({ rows: [{ allowed: false }] });
+      await app.close();
+    }
+  });
+
   it("continues revalidating other subscribers while one role query is stalled", async () =>
   {
     const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });

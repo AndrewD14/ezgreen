@@ -76,7 +76,7 @@ implementation.
 | Environment | `environment` | Any zone measurement, equipment state, zone setting, window state or mode, or alarm changes, or an alarm triggers or clears. |
 | History | The shown data type, narrowed by the selected zone, plant, or device | New data arrives for the rolling last seven days. |
 | Full History | No history subscription | History remains a snapshot from when the page was opened; the global alert indicator still follows its usual subscription. |
-| ADMIN diagnostics | To be mapped | A board's state, latest message, or stored connection configuration changes (WEB-074), a connection event or unparsed line is stored, or the database link changes. |
+| ADMIN diagnostics | `diagnostics` (ADMIN only) | A board's state, latest message, or stored connection configuration changes (WEB-074), a connection event or unparsed line is stored, or the database link changes. |
 | Devices | To be mapped | A board or device is added, edited, enabled, disabled, or removed, its assignment changes, or a board connects or disconnects. |
 | Config | To be mapped | Only the shown board or device changes: its settings, enabled state, latest reading, connection state, or error history. |
 
