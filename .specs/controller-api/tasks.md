@@ -326,8 +326,10 @@ reports partial failures (API-015, API-019).
   alarms; check each new reading against enabled alarms; one open alert per
   alarm; re-check on create, edit, and enable; close on disable or delete
   (WEB-047, API-031).
-  Progress: ADMIN and USER can disable or soft-delete an alarm and atomically
-  close its open alert. Creation, editing, enabling, and reading checks remain.
+  Progress: stored readings with captured plant or zone IDs are checked
+  transactionally against enabled alarms, including delayed-recovery ordering.
+  ADMIN and USER can disable or soft-delete an alarm and atomically close its
+  open alert. Creation, editing, and enabling remain.
 - [ ] **CT-046 Return windows to automatic.** The on/off setting and the
   timer at each day/night change of the window board's zone temperature
   schedule (WEB-049, API-032).
@@ -356,6 +358,9 @@ reports partial failures (API-015, API-019).
   distinguish warnings from alerts, show alarms and alerts as in-app banners,
   and apply user-selected notification categories and closed-app preferences.
   Warnings may trigger a live refresh but never a notification.
+  Progress: custom alarms open and close persisted alerts from captured
+  readings and publish refreshes after commit. Plant desired-range alerts,
+  notification delivery, and client banners remain.
 - [ ] **CT-052 Assignments when a board is removed.** Preserve all sensor
   settings in maintenance mode. On removal detach sensors from board and port,
   retain their plant or zone assignments, and indicate the missing hardware on

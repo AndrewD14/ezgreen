@@ -662,11 +662,17 @@ alarm and close its open alert in the same database statement, with closing
 reason `alarm_deleted`. `POST /internal/alarms/{id}/disable` similarly disables
 an active alarm and closes its open alert with reason `alarm_disabled`. Each
 signals the environment topic and, if an alert closed, the alert topic. A
-missing or deleted alarm returns 404; no board command is sent. When reading
-checks are implemented, they must
+missing or deleted alarm returns 404; no board command is sent. Reading checks
 serialize with alarm mutations and recheck that the alarm is enabled and not
-deleted before opening an alert. The other alarm actions and reading checks
-are not implemented yet.
+deleted before opening an alert. Captured plant-moisture and zone temperature,
+humidity, and luminosity readings now update custom-alarm alerts in the same
+transaction as the reading and ingestion receipt. A per-resource measurement
+lock and the alarm row lock serialize concurrent readings and disable/delete.
+Delayed readings are checked against the latest stored value, so they cannot
+reverse a newer alert state. Unidentified readings do not trigger resource
+alarms. New alerts use category `custom_alarms`; matching readings publish
+alert refreshes after commit. Creating, editing, and enabling alarms and
+mobile notification delivery remain.
 
 ## Board and device management (API-033)
 

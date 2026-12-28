@@ -6,6 +6,7 @@ import { reconcileConfigurationAlerts } from "../configurationAlerts.ts";
 import { environmentReadingChange, environmentReadingTopics, isEnvironmentReadingKind, isStateKind,
   plantMoistureChange, storedPlantMoisture } from "../parserReadingChange.ts";
 import type { TopicHub } from "../topics.ts";
+import { alarmReading } from "./readingAlarms.ts";
 
 export async function publishParserEvent(
   pool: pg.Pool, topics: TopicHub, event: RecoveryEvent, changed: boolean,
@@ -64,6 +65,7 @@ async function publishReadingEvent(
     if(!result.stored) throw new Error("Stored plant moisture could not be verified");
     const plantId = validDatabaseId(result.plantId) ? result.plantId : undefined;
     await topics.publish(plantId ? ["plant", `plant/${plantId}`] : ["plant"], plantId);
+    if(await hasReadingAlarm(pool, record)) await topics.publish(["alert", "environment"]);
     return;
   }
   if(message.kind === "waterLevel")
@@ -77,8 +79,23 @@ async function publishReadingEvent(
       kind: message.kind, board: record.device, at: record.receivedAt.toISOString(), key: record.key, item: message,
     });
     if(!change) throw new Error("Stored environmental reading cannot be mapped to a change");
-    await topics.publish(environmentReadingTopics(change));
+    const pageTopics = environmentReadingTopics(change);
+    if(await hasReadingAlarm(pool, record)) pageTopics.push("alert");
+    await topics.publish(pageTopics);
     return;
+  }
+
+  async function hasReadingAlarm(pool: pg.Pool, record: Extract<RecoveryEvent, { type: "reading" }>["record"]): Promise<boolean>
+  {
+    const reading = alarmReading(record);
+    if(!reading) return false;
+    const column = reading.resource === "plant" ? "plant_id" : "zone_id";
+    const result = await pool.query<{ present: boolean }>(`
+      SELECT EXISTS (SELECT 1 FROM alarms WHERE ${column} = $1::bigint
+        AND measurement = $2 AND enabled AND deleted_at IS NULL) AS present
+    `, [reading.id, reading.measurement]);
+    if(!result.rows[0]) throw new Error("Missing alarm lookup result");
+    return result.rows[0].present;
   }
   if(isStateKind(message.kind)) await topics.publish(["environment"]);
 }

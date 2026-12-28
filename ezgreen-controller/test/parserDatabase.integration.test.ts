@@ -944,6 +944,110 @@ describe.skipIf(!enabled)("database migrations", () =>
     finally { await sink.close(); }
   }, 30000);
 
+  it("atomically checks captured readings against enabled alarms, including delayed recovery", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[6] });
+    const pool = new pg.Pool({ ...settings, database: databases[6] });
+    const sink = new ParserEventStore(pool);
+    try
+    {
+      const zone: string = (await pool.query(`INSERT INTO zones (name, zone_number)
+        VALUES ('alarm-reading-zone', 1) RETURNING id`)).rows[0].id;
+      const other: string = (await pool.query(`INSERT INTO zones (name, zone_number)
+        VALUES ('alarm-reading-other', 1) RETURNING id`)).rows[0].id;
+      const plant: string = (await pool.query(`INSERT INTO plants (name, device, plant)
+        VALUES ('alarm-reading-plant', 'alarm-reading-board', 1) RETURNING id`)).rows[0].id;
+      const alarms = await pool.query(`INSERT INTO alarms (name, measurement, zone_id, plant_id, low_value, high_value, enabled)
+        VALUES ('zone alarm', 'temperature', $1, NULL, 60, 80, true),
+          ('other zone alarm', 'temperature', $2, NULL, 60, 80, true),
+          ('disabled zone alarm', 'temperature', $1, NULL, 60, 80, false),
+          ('plant alarm', 'moisture', NULL, $3, 20, 70, true),
+          ('humidity alarm', 'humidity', $1, NULL, 30, 70, true),
+          ('light alarm', 'luminosity', $1, NULL, 100, 500, true)
+        RETURNING id, name`, [zone, other, plant]);
+      const alarm = (name: string): string => alarms.rows.find((row) => row.name === name).id;
+      const reading = (line: string, seconds: number, identity: { zoneId?: string; plantId?: string }) => {
+        const message = parseMessage(line);
+        return { device: "alarm-reading-board", key: messageKey(message), kind: message.kind, line, message,
+          receivedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)), ...identity };
+      };
+      const first = reading("gZ;1;8500;1", 1, { zoneId: zone });
+      const eventId = randomUUID();
+      expect(await sink.reading(first, eventId)).toBe(true);
+      expect(await sink.reading(first, eventId)).toBe(true);
+      expect(await sink.reading(reading("gZ;1;8600;2", 2, { zoneId: zone }), randomUUID())).toBe(true);
+      expect(await sink.reading(reading("pm;1;1500;0;2", 2, { plantId: plant }), randomUUID())).toBe(true);
+      expect(await sink.reading(reading("gH;1;2000;2", 2, { zoneId: zone }), randomUUID())).toBe(true);
+      expect(await sink.reading(reading("gL;1;60000;2", 2, { zoneId: zone }), randomUUID())).toBe(true);
+      let alerts = await pool.query(`SELECT alarm_id, kind, category, reading_value, range_low, range_high, closed_at
+        FROM alerts WHERE alarm_id = ANY($1::bigint[]) ORDER BY id`, [alarms.rows.map((row) => row.id)]);
+      expect(alerts.rows).toEqual([
+        { alarm_id: alarm("zone alarm"), kind: "alarm", category: "custom_alarms",
+          reading_value: 85, range_low: 60, range_high: 80, closed_at: null },
+        { alarm_id: alarm("plant alarm"), kind: "alarm", category: "custom_alarms",
+          reading_value: 15, range_low: 20, range_high: 70, closed_at: null },
+        { alarm_id: alarm("humidity alarm"), kind: "alarm", category: "custom_alarms",
+          reading_value: 20, range_low: 30, range_high: 70, closed_at: null },
+        { alarm_id: alarm("light alarm"), kind: "alarm", category: "custom_alarms",
+          reading_value: 600, range_low: 100, range_high: 500, closed_at: null },
+      ]);
+      expect(await sink.reading(reading("gZ;1;8000;3", 3, { zoneId: zone }), randomUUID())).toBe(true);
+      expect(await sink.reading(reading("pm;1;2000;0;3", 3, { plantId: plant }), randomUUID())).toBe(true);
+      expect(await sink.reading(reading("gH;1;3000;3", 3, { zoneId: zone }), randomUUID())).toBe(true);
+      expect(await sink.reading(reading("gL;1;50000;3", 3, { zoneId: zone }), randomUUID())).toBe(true);
+      expect(await sink.reading(reading("gZ;1;9900;0", 0, { zoneId: zone }), randomUUID())).toBe(true);
+      alerts = await pool.query(`SELECT alarm_id, closing_reason FROM alerts
+        WHERE alarm_id = ANY($1::bigint[]) ORDER BY id`, [alarms.rows.map((row) => row.id)]);
+      expect(alerts.rows).toEqual([
+        { alarm_id: alarm("zone alarm"), closing_reason: "in_range" },
+        { alarm_id: alarm("plant alarm"), closing_reason: "in_range" },
+        { alarm_id: alarm("humidity alarm"), closing_reason: "in_range" },
+        { alarm_id: alarm("light alarm"), closing_reason: "in_range" },
+      ]);
+      expect(await sink.reading(reading("gZ;1;9900;4", 4, {}), randomUUID())).toBe(true);
+      expect((await pool.query("SELECT count(*)::int AS count FROM alerts WHERE alarm_id = $1", [alarm("zone alarm")])).rows[0].count).toBe(1);
+      await pool.query(`ALTER TABLE alerts ADD CONSTRAINT alarm_reading_test_reject CHECK (kind <> 'alarm') NOT VALID`);
+      const retry = reading("gZ;1;9900;5", 5, { zoneId: zone });
+      const retryId = randomUUID();
+      try
+      {
+        await expect(sink.reading(retry, retryId)).rejects.toThrow();
+        expect((await pool.query("SELECT count(*)::int AS count FROM temperature WHERE zone_id = $1 AND device_time = 5", [zone])).rows[0].count).toBe(0);
+        expect((await pool.query("SELECT count(*)::int AS count FROM ingestion_receipts WHERE event_id = $1", [retryId])).rows[0].count).toBe(0);
+      }
+      finally { await pool.query("ALTER TABLE alerts DROP CONSTRAINT alarm_reading_test_reject"); }
+      expect(await sink.reading(retry, retryId)).toBe(true);
+      expect((await pool.query("SELECT count(*)::int AS count FROM alerts WHERE alarm_id = $1 AND closed_at IS NULL",
+        [alarm("zone alarm")])).rows[0].count).toBe(1);
+      const mutation = await pool.connect();
+      let transaction = false;
+      try
+      {
+        await mutation.query("BEGIN");
+        transaction = true;
+        await mutation.query("UPDATE alarms SET enabled = false WHERE id = $1", [alarm("zone alarm")]);
+        await mutation.query(`UPDATE alerts SET closed_at = now(), closing_reason = 'alarm_disabled'
+          WHERE alarm_id = $1 AND closed_at IS NULL`, [alarm("zone alarm")]);
+        let finished = false;
+        const concurrent = sink.reading(reading("gZ;1;10000;6", 6, { zoneId: zone }), randomUUID())
+          .then((result) => { finished = true; return result; });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(finished).toBe(false);
+        await mutation.query("COMMIT");
+        transaction = false;
+        expect(await concurrent).toBe(true);
+        expect((await pool.query("SELECT count(*)::int AS count FROM alerts WHERE alarm_id = $1 AND closed_at IS NULL",
+          [alarm("zone alarm")])).rows[0].count).toBe(0);
+      }
+      finally
+      {
+        if(transaction) await mutation.query("ROLLBACK");
+        mutation.release();
+      }
+    }
+    finally { await sink.close(); }
+  }, 30000);
+
   it("preserves NUL and other control characters in unparsed lines", async () =>
   {
     runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[0] });

@@ -1054,31 +1054,50 @@ export async function createServer(
     if(userId === null) return reply;
     if(!validDatabaseId(request.params.id))
       return reply.code(400).send({ error: { code: "validation", message: "Invalid alarm ID" } });
+    let client: pg.PoolClient | undefined;
+    let transaction = false;
+    let discard = false;
     try
     {
+      client = await pool.connect();
+      await client.query("BEGIN");
+      transaction = true;
       const update = action === "delete" ? "deleted_at = now(), updated_at = now()" : "enabled = false, updated_at = now()";
-      const { rows } = await pool.query<{ id: string; closedAlert: boolean }>(`
-        WITH changed AS (
-          UPDATE alarms SET ${update}
-          WHERE id = $1::bigint AND deleted_at IS NULL
-          RETURNING id
-        ), closed AS (
-          UPDATE alerts SET closed_at = now(), closing_reason = $2
-          FROM changed WHERE alerts.alarm_id = changed.id AND alerts.closed_at IS NULL
-          RETURNING alerts.id
-        )
-        SELECT changed.id, EXISTS (SELECT 1 FROM closed) AS "closedAlert" FROM changed
-      `, [request.params.id, action === "delete" ? "alarm_deleted" : "alarm_disabled"]);
-      if(!rows[0]) return reply.code(404).send({ error: { code: "not_found", message: "Active alarm not found" } });
-      void topicHub.publish(rows[0].closedAlert ? ["environment", "alert"] : ["environment"]).catch((error: unknown) => {
+      const { rows } = await client.query<{ id: string }>(`
+        UPDATE alarms SET ${update} WHERE id = $1::bigint AND deleted_at IS NULL RETURNING id
+      `, [request.params.id]);
+      if(!rows[0])
+      {
+        await client.query("ROLLBACK");
+        transaction = false;
+        return reply.code(404).send({ error: { code: "not_found", message: "Active alarm not found" } });
+      }
+      const closed = await client.query(`
+        UPDATE alerts SET closed_at = now(), closing_reason = $2
+        WHERE alarm_id = $1::bigint AND closed_at IS NULL
+      `, [rows[0].id, action === "delete" ? "alarm_deleted" : "alarm_disabled"]);
+      await client.query("COMMIT");
+      transaction = false;
+      void topicHub.publish(closed.rowCount ? ["environment", "alert"] : ["environment"]).catch((error: unknown) => {
         request.log.error({ err: error }, "Failed to publish alarm change refresh");
       });
       return action === "delete" ? { id: rows[0].id, deleted: true } : { id: rows[0].id, enabled: false };
     }
     catch(error)
     {
+      discard = true;
+      if(transaction && client)
+      {
+        try { await client.query("ROLLBACK"); }
+        catch(rollbackError) { request.log.error({ err: rollbackError }, "Alarm update rollback failed"); }
+        transaction = false;
+      }
       await databaseFailure(request, reply, error);
       return reply;
+    }
+    finally
+    {
+      client?.release(discard);
     }
   }
   app.delete<{ Params: { id: string } }>("/internal/alarms/:id", (request, reply) => closeAlarm(request, reply, "delete"));

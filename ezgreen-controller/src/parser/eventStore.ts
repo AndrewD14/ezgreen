@@ -3,6 +3,7 @@ import type pg from "pg";
 import { validPlantId, type ConnectionRecord, type ReadingRecord, type ReadingSink, type StatusRecord, type UnparsedRecord } from "ezgreen-parser/events";
 import { initializationNotification, storeInitializationStatus } from "../parserInitialization.ts";
 import { dailyScheduleNotification, storeDailyScheduleStatus } from "../parserDailySchedule.ts";
+import { alarmReading, checkReadingAlarms, lockAlarmReading } from "./readingAlarms.ts";
 
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -67,6 +68,7 @@ export class ParserEventStore implements ReadingSink
       }
 
       const { timestamp: _timestamp, ...value } = m;
+      const alarmTarget = alarmReading(record);
       const signature = JSON.stringify(m.kind === "plantMoisture" ? { value, plantId: record.plantId ?? null } :
         m.kind === "zoneTemperature" || m.kind === "zoneHumidity" || m.kind === "zoneLight"
           ? { value, zoneId: record.zoneId ?? null } : value);
@@ -74,11 +76,13 @@ export class ParserEventStore implements ReadingSink
 
       const result = await this.persist(eventId, "reading", record, async (database) => {
         if(previous?.get(record.key) === signature) return false;
+        if(alarmTarget) await lockAlarmReading(database, alarmTarget);
         await this.writeReading(database, record);
+        if(alarmTarget) await checkReadingAlarms(database, alarmTarget);
         return true;
       }, () => {
         if(eventId !== undefined) this.uncertainReading.set(record.device, { id: eventId, record: serialized });
-      });
+      }, alarmTarget !== null);
       const uncertain = eventId !== undefined && this.uncertainReading.get(record.device)?.id === eventId;
       this.uncertainReading.delete(record.device);
       if(!result.stored || (!result.applied && !uncertain)) return result.stored;
@@ -305,46 +309,54 @@ export class ParserEventStore implements ReadingSink
     record: ReadingRecord | UnparsedRecord | ConnectionRecord,
     operation: (database: Queryable) => Promise<boolean>,
     onUncertainCommit?: () => void,
+    transactionWithoutId = false,
   ): Promise<{ stored: boolean; applied: boolean }>
   {
-    if(eventId === undefined) return { stored: await operation(this.pool), applied: true };
-    const fingerprint = createHash("sha256").update(JSON.stringify(record)).digest();
+    if(eventId === undefined && !transactionWithoutId) return { stored: await operation(this.pool), applied: true };
+    const fingerprint = eventId === undefined ? null : createHash("sha256").update(JSON.stringify(record)).digest();
     const client = await this.pool.connect();
     let discard = false;
     try
     {
       await client.query("BEGIN");
-      const inserted = await client.query(
-        `INSERT INTO ingestion_receipts (event_id, kind, fingerprint, stored)
-         VALUES ($1, $2, $3, false) ON CONFLICT (event_id) DO NOTHING RETURNING event_id`,
-        [eventId, kind, fingerprint],
-      );
       let stored: boolean;
-      if(inserted.rowCount === 0)
+      let applied = true;
+      if(eventId === undefined)
       {
-        const existing = await client.query<{ kind: string; fingerprint: Buffer; stored: boolean }>(
-          "SELECT kind, fingerprint, stored FROM ingestion_receipts WHERE event_id = $1", [eventId],
-        );
-        const receipt = existing.rows[0];
-        if(!receipt) throw new Error("Recovery event receipt is missing");
-        if(receipt.kind !== kind || !receipt.fingerprint.equals(fingerprint))
-        {
-          throw new ParserEventRejected("Recovery event ID conflicts with a different record");
-        }
-        stored = receipt.stored;
+        stored = await operation(client);
       }
       else
       {
-        stored = await operation(client);
-        await client.query("UPDATE ingestion_receipts SET stored = $2 WHERE event_id = $1", [eventId, stored]);
+        const inserted = await client.query(
+          `INSERT INTO ingestion_receipts (event_id, kind, fingerprint, stored)
+           VALUES ($1, $2, $3, false) ON CONFLICT (event_id) DO NOTHING RETURNING event_id`,
+          [eventId, kind, fingerprint],
+        );
+        applied = inserted.rowCount !== 0;
+        if(!applied)
+        {
+          const existing = await client.query<{ kind: string; fingerprint: Buffer; stored: boolean }>(
+            "SELECT kind, fingerprint, stored FROM ingestion_receipts WHERE event_id = $1", [eventId],
+          );
+          const receipt = existing.rows[0];
+          if(!receipt) throw new Error("Recovery event receipt is missing");
+          if(!fingerprint || receipt.kind !== kind || !receipt.fingerprint.equals(fingerprint))
+            throw new ParserEventRejected("Recovery event ID conflicts with a different record");
+          stored = receipt.stored;
+        }
+        else
+        {
+          stored = await operation(client);
+          await client.query("UPDATE ingestion_receipts SET stored = $2 WHERE event_id = $1", [eventId, stored]);
+        }
       }
       try { await client.query("COMMIT"); }
       catch(error)
       {
-        if(inserted.rowCount !== 0) onUncertainCommit?.();
+        if(applied) onUncertainCommit?.();
         throw error;
       }
-      return { stored, applied: inserted.rowCount !== 0 };
+      return { stored, applied };
     }
     catch(error)
     {

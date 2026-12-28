@@ -2223,6 +2223,35 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(config.json().alarms.some((item) => item.id === alarm || item.id === clearAlarm)).toBe(false);
       expect(config.json().alarms.find((item) => item.id === disableAlarm))
         .toEqual(expect.objectContaining({ enabled: false, hasOpenAlert: false }));
+      const racingAlarm: string = (await pool.query(`INSERT INTO alarms
+        (name, measurement, zone_id, low_value, high_value, enabled)
+        VALUES ('alarm-disable-race', 'temperature', $1, 50, 90, true) RETURNING id`, [zone])).rows[0].id;
+      const writer = await pool.connect();
+      let transaction = false;
+      try
+      {
+        await writer.query("BEGIN");
+        transaction = true;
+        await writer.query("SELECT id FROM alarms WHERE id = $1 FOR UPDATE", [racingAlarm]);
+        await writer.query("INSERT INTO alerts (kind, message, alarm_id) VALUES ('alarm', 'racing alert', $1)", [racingAlarm]);
+        const request = Promise.resolve(disable(racingAlarm));
+        await vi.waitFor(async () => {
+          const waiting = await pool.query(`SELECT count(*)::int AS count FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'
+              AND query LIKE '%UPDATE alarms SET enabled = false%'`);
+          expect(waiting.rows[0].count).toBeGreaterThan(0);
+        });
+        await writer.query("COMMIT");
+        transaction = false;
+        expect((await request).statusCode).toBe(200);
+        expect((await pool.query("SELECT closed_at, closing_reason FROM alerts WHERE alarm_id = $1", [racingAlarm])).rows)
+          .toEqual([{ closed_at: expect.any(Date), closing_reason: "alarm_disabled" }]);
+      }
+      finally
+      {
+        if(transaction) await writer.query("ROLLBACK");
+        writer.release();
+      }
       socket.terminate();
     }
     finally
@@ -2294,6 +2323,56 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await app.inject({ method: "GET", url, headers: { ...headers, "x-ezgreen-user-id": admin } })).statusCode).toBe(200);
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
       expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);
+    }
+    finally { await app.close(); }
+  }, 30000);
+
+  it("publishes alarm refreshes after reading and alert changes commit", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const app = await createServer(pool, secret, pool, null, parserSecret);
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('alarm-reading-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const roles = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const zone: string = (await pool.query(`INSERT INTO zones (name, zone_number)
+        VALUES ('alarm-reading-api-zone', 1) RETURNING id`)).rows[0].id;
+      const alarm: string = (await pool.query(`INSERT INTO alarms
+        (name, measurement, zone_id, low_value, high_value, enabled)
+        VALUES ('alarm-reading-api', 'temperature', $1, 60, 80, true) RETURNING id`, [zone])).rows[0].id;
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`,
+        { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["environment", "alert"] }));
+      await subscribed;
+      const messages: object[] = [];
+      socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      const send = async (line: string, seconds: number) => {
+        const message = parseMessage(line);
+        const record = { device: "alarm-api-board", key: messageKey(message), kind: message.kind,
+          line, message, zoneId: zone, receivedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)) };
+        return app.inject({ method: "POST", url: "/internal/parser/events",
+          headers: { "x-ezgreen-parser-secret": parserSecret },
+          payload: { eventId: randomUUID(), type: "reading", record } });
+      };
+      expect((await send("gZ;1;8500;1", 1)).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toEqual([
+        { type: "refresh", topic: "environment" }, { type: "refresh", topic: "alert" },
+      ]));
+      expect((await pool.query("SELECT category, reading_value FROM alerts WHERE alarm_id = $1 AND closed_at IS NULL", [alarm])).rows)
+        .toEqual([{ category: "custom_alarms", reading_value: 85 }]);
+      expect((await send("gZ;1;7000;2", 2)).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages).toHaveLength(4));
+      expect((await pool.query("SELECT closing_reason FROM alerts WHERE alarm_id = $1", [alarm])).rows)
+        .toEqual([{ closing_reason: "in_range" }]);
+      socket.terminate();
     }
     finally { await app.close(); }
   }, 30000);
