@@ -68,20 +68,32 @@ export class RecoveryQueue
     {
       this.requested = false;
       const entries = await this.journal.entries();
-      const blocked = new Set<string>();
+      const groups = new Map<string, typeof entries>();
       for(const entry of entries)
       {
-        if(this.stopping) return;
         const device = entry.event.record.device;
-        if(blocked.has(device)) continue;
-        if(!await this.process(entry.event))
-        {
-          blocked.add(device);
-          continue;
-        }
-        await this.journal.remove(entry.name);
+        const group = groups.get(device) ?? [];
+        group.push(entry);
+        groups.set(device, group);
       }
-      if(blocked.size)
+      const results = await Promise.all([...groups.values()].map(async (group) => {
+        try
+        {
+          for(const entry of group)
+          {
+            if(this.stopping) return true;
+            if(!await this.process(entry.event)) return false;
+            await this.journal.remove(entry.name);
+          }
+          return true;
+        }
+        catch(error)
+        {
+          this.report(error);
+          return false;
+        }
+      }));
+      if(results.includes(false))
       {
         this.defer();
         return;

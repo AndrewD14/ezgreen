@@ -122,7 +122,8 @@ own recovery directory, the Controller can durably stage parser events during
 a PostgreSQL connection outage, including initialization and daily-schedule
 statuses. `PARSER_RECOVERY_DIR` still enables parser-owned retry files when
 the Controller itself is unreachable; without it those submissions are
-best-effort. Keep that journal until the remaining recovery and deployment
+best-effort. Replay preserves each board's event order while submitting
+different boards independently. Keep that journal until the remaining recovery and deployment
 work is complete. WebSocket refresh delivery itself remains best-effort.
 
 ## Shared protocol

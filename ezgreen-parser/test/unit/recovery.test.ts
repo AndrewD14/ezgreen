@@ -247,6 +247,34 @@ describe("recovery records", () =>
 
     describe("recovery queue", () =>
     {
+      it("does not block another board while a submission is pending", async () =>
+      {
+        const journal = await RecoveryJournal.open(await directory(), async () => {});
+        const first = connection();
+        const second = connection();
+        const other = connection();
+        other.record.device = "other";
+        for(const event of [first, second, other]) await journal.stage(event);
+        let release!: () => void;
+        const pending = new Promise<void>((resolve) => { release = resolve; });
+        const process = vi.fn(async (event: RecoveryEvent) => {
+          if(event.id === first.id) await pending;
+          return true;
+        });
+        const queue = new RecoveryQueue(journal, process, vi.fn(), 60000);
+        try
+        {
+          queue.retry();
+          await vi.waitFor(async () => expect((await journal.entries()).map((entry) => entry.event.id))
+            .toEqual([first.id, second.id]));
+          expect(process.mock.calls.map(([event]) => event.id)).toEqual([first.id, other.id]);
+          release();
+          await vi.waitFor(async () => expect(await journal.entries()).toHaveLength(0));
+          expect(process.mock.calls.map(([event]) => event.id)).toEqual([first.id, other.id, second.id]);
+        }
+        finally { release(); await queue.close(); }
+      });
+
       it("preserves order per board while allowing other boards to progress", async () =>
       {
         const path = await directory();
@@ -270,6 +298,30 @@ describe("recovery records", () =>
           await vi.waitFor(async () => expect(await journal.entries()).toHaveLength(0));
           expect(process.mock.calls.map(([event]) => event.id)).toEqual([first.id, other.id, first.id, second.id]);
           expect(report).not.toHaveBeenCalled();
+        }
+        finally { await queue.close(); }
+      });
+
+      it("reports a board replay error without preventing other boards from draining", async () =>
+      {
+        const journal = await RecoveryJournal.open(await directory(), async () => {});
+        const first = connection();
+        const other = connection();
+        other.record.device = "other";
+        await journal.stage(first);
+        await journal.stage(other);
+        const failure = new Error("submission failure");
+        const report = vi.fn();
+        const process = vi.fn(async (event: RecoveryEvent) => {
+          if(event.id === first.id) throw failure;
+          return true;
+        });
+        const queue = new RecoveryQueue(journal, process, report, 60000);
+        try
+        {
+          queue.retry();
+          await vi.waitFor(async () => expect((await journal.entries()).map((entry) => entry.event.id)).toEqual([first.id]));
+          expect(report).toHaveBeenCalledWith(failure);
         }
         finally { await queue.close(); }
       });

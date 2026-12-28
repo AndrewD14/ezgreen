@@ -318,7 +318,8 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   Progress: event replay now retries Controller/API submissions, but the
   parser still owns `RecoveryJournal` files. Its journal now reuses an existing
   staged event ID across retries and restart, rejecting conflicting records
-  and damaged files. Remove it after the Controller durably accepts or stages
+  and damaged files. Board queues replay independently while preserving each
+  board's order. Remove the journal after the Controller durably accepts or stages
   each event and owns replay.
 
 ## 8. Deployment
