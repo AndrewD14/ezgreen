@@ -89,7 +89,8 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   handling and error clearing remain. With parser diagnostics enabled, a
   periodic monitor opens alerts for boards still disconnected and closes them
   on reconnection. It cannot determine live status while diagnostics are
-  unavailable. Board-error refresh signals remain best-effort.
+  unavailable. Board-error refresh signals remain best-effort. The `dfcfg`
+  default-configuration alert and its closure on `cfgok` remain to be built.
 - [ ] **CT-023 Topics and relay.** Map each change to its broad and narrow
   topics (the website's "Page topics" table), authorize subscriptions,
   remove them when permissions change, and relay refresh-only signals to
@@ -159,7 +160,8 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   Progress: ADMIN can read active boards and devices with hardware and
   assignments, including shared pumps and disabled/no-board flags. Diagnostic
   error history is pageable by recorded board name, not stable board ID. Live
-  board state, last readings, device-specific history, and client grouping remain.
+  board state, the default-configuration indicator, last readings,
+  device-specific history, and client grouping remain.
 - [ ] **CT-037 Full History download.** Stream all retained history in bounded
   chunks from one consistent PostgreSQL snapshot when the page opens, releasing
   database resources after transfer or disconnect. The client stores and

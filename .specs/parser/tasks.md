@@ -265,7 +265,8 @@ then the [website tasks](../website/tasks.md) and
 - [B] **PT-072 Test-request replies.** Return the matching reply, error,
   or timeout to the test request that asked for it (PAR-019). The request
   path can be built now; the reply-matching rules and timeout are blocked on
-  the "Reply correlation" decision.
+  the "Reply correlation" decision. Data requests receive `ok` followed by
+  data, but the reply does not contain a request ID.
 - [x] **PT-073 Notification client.** After each committed write, send a
   change notification naming the board, data kind, and item. After a failed
   write, send an alert notification instead. Also send connection-state and
@@ -281,7 +282,8 @@ then the [website tasks](../website/tasks.md) and
   disconnects. It does not yet know when an error clears, and error details
   without parsed source fields cannot identify distinct sources. An opt-in
   local API exposes the snapshot and last known database-link status; clear
-  handling and initialized board state remain to be implemented.
+  handling and initialized board state remain to be implemented. Detect
+  `dfcfg` and expose the default-configuration state until `cfgok`.
 - [ ] **PT-075 Database outage recovery.** Durably retain pending reading and
   diagnostic inserts in local recovery files, replay after PostgreSQL returns,
   preserve original timestamps, and prevent duplicates across uncertain

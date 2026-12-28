@@ -124,7 +124,8 @@ to use them (WEB-015).
   (WEB-070, WEB-071).
 - [ ] **WT-030 Devices.** Collapsible categories for boards and each device
   type with counts, entry details and markers, Add device, entries open
-  Config (WEB-084).
+  Config (WEB-084). Show an indicator when an environmental board is using
+  its default configuration, clearing when it reports `cfgok`.
 - [ ] **WT-031 Config.** Add or edit boards and devices with only the inputs
   for the chosen type; Test (with the reasons it is not offered); last
   reading; board connection and latest messages; enable, disable, and

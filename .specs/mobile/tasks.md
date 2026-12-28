@@ -96,7 +96,8 @@ effects as the matching website page.
   and unparsed lines (MOB-016).
 - [ ] **MT-028 Devices and Config.** Collapsible categories, Add device,
   Config with save, Test, enable, disable, remove, calibration, last
-  reading, and error history; disabled indicator on every screen
+  reading, and error history; disabled indicator on every screen; show the
+  same default-configuration indicator as the website
   (MOB-017).
 - [ ] **MT-029 Users.** User and role management (MOB-017, WEB-091).
 - [ ] **MT-035 Full History.** Separate screen for any stored period; load once
