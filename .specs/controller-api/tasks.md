@@ -355,7 +355,8 @@ reports partial failures (API-015, API-019).
   board-wide settings (WEB-080–089, API-023, API-024, API-033).
   Progress: ADMIN can test an eligible moisture sensor through its assigned
   plant, or a humidity/temperature or luminosity sensor through its active zone,
-  with reply, board-error, timeout, and disconnect outcomes. Other
+  with reply, board-error, timeout, and disconnect outcomes. Tests reject
+  incomplete sensor hardware locations before contacting the parser. Other
   device-specific tests and management actions remain.
 - [ ] **CT-049 Users.** Create, disable, and remove users and set their
   roles (WEB-091).

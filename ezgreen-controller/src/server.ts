@@ -609,6 +609,7 @@ export async function createServer(
       plantNumber: number | null; plantBoardId: string | null; deviceBoardId: string | null;
       recordedBoard: string | null; plantDeleted: Date | null;
       deviceNumber: number | null; zoneId: string | null; zoneBoardId: string | null; zoneDeleted: Date | null;
+      serialBus: number | null; expanderBoard: number | null; port: number | null;
     } | undefined;
     try
     {
@@ -617,7 +618,8 @@ export async function createServer(
           b.name AS "boardName", b.board_type AS "boardType", b.enabled AS "boardEnabled",
           b.maintenance_disabled AS "boardMaintenance", b.deleted_at AS "boardDeleted",
           p.plant AS "plantNumber", p.board_id AS "plantBoardId", p.device AS "recordedBoard",
-          p.deleted_at AS "plantDeleted", z.id AS "zoneId", z.board_id AS "zoneBoardId", z.deleted_at AS "zoneDeleted"
+          p.deleted_at AS "plantDeleted", z.id AS "zoneId", z.board_id AS "zoneBoardId", z.deleted_at AS "zoneDeleted",
+          d.serial_bus AS "serialBus", d.expander_board AS "expanderBoard", d.port
         FROM devices d LEFT JOIN boards b ON b.id = d.board_id
           LEFT JOIN plants p ON p.id = d.assigned_plant_id
           LEFT JOIN zones z ON z.id = d.assigned_zone_id
@@ -667,6 +669,8 @@ export async function createServer(
         body.measurement === "humidity" ? formatCommand("environment.readHumidity", sensor, id) :
           formatCommand("environment.readLuminosity", sensor, id);
     }
+    if(device.serialBus === null || device.expanderBoard === null || device.port === null)
+      return reply.code(409).send({ error: { code: "invalid-assignment", message: "Sensor hardware location is incomplete" } });
     try
     {
       const result = await requestParserTest(parserDiagnostics.url, parserDiagnostics.secret, device.boardName, command.slice(0, -1));

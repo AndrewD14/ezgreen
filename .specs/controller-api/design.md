@@ -402,7 +402,7 @@ error, timeout, or disconnect. For environmental sensors, the request selects
 Controller checks the active zone and board and sends `st`, `sh`, or `sl` with
 the configured sensor number and database row ID. IDs that cannot be
 represented as safe command integers are rejected rather than rounded. A disabled device or
-board, missing board, unassigned sensor, or mismatched assignment is rejected
+board, missing board or hardware location, unassigned sensor, or mismatched assignment is rejected
 before sending. The parser independently rejects disconnected or uninitialized
 boards. This read-only test does not stage commands during an outage. Other
 device test actions, other action-to-command mapping, and the developer UI remain

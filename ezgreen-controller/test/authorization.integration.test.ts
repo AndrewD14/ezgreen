@@ -1972,6 +1972,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
           ('sensor-test-no-board', 'moisture_sensor', NULL, NULL) RETURNING id, name`, [board, plant]);
       const id = (name: string) => devices.rows.find((row) => row.name === name).id;
       const sensor = id("sensor-test-assigned");
+      await pool.query("UPDATE devices SET serial_bus = 1, expander_board = 2, port = 3 WHERE id = $1", [sensor]);
       const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": adminUser };
       const send = (deviceId: string, extra: object = {}) => app.inject({
         method: "POST", url: `/internal/admin/devices/${deviceId}/test`, headers, ...extra,
@@ -2007,6 +2008,12 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await pool.query("UPDATE devices SET deleted_at = now() WHERE id = $1", [sensor]);
       expect((await send(sensor)).statusCode).toBe(404);
       await pool.query("UPDATE devices SET deleted_at = NULL WHERE id = $1", [sensor]);
+      for(const field of ["serial_bus", "expander_board", "port"])
+      {
+        await pool.query(`UPDATE devices SET ${field} = NULL WHERE id = $1`, [sensor]);
+        expect((await send(sensor)).json().error.code).toBe("invalid-assignment");
+        await pool.query("UPDATE devices SET serial_bus = 1, expander_board = 2, port = 3 WHERE id = $1", [sensor]);
+      }
       expect(forwarded).toEqual([]);
       expect((await send(sensor)).json()).toEqual(response.body);
       expect(forwarded).toEqual([{ secret: parserSecret, board: "sensor-test-board", command: "sp;42" }]);
@@ -2037,6 +2044,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const climate = envSensors.rows.find((row) => row.name === "sensor-test-climate").id;
       const light = envSensors.rows.find((row) => row.name === "sensor-test-light").id;
       const noZone = envSensors.rows.find((row) => row.name === "sensor-test-no-zone").id;
+      await pool.query("UPDATE devices SET serial_bus = 1, expander_board = 2, port = 3 WHERE id = ANY($1::bigint[])",
+        [[climate, light]]);
       expect((await send(climate)).statusCode).toBe(400);
       expect((await send(climate, { payload: { measurement: "luminosity" } })).statusCode).toBe(400);
       expect((await send(light, { payload: { measurement: "temperature" } })).statusCode).toBe(400);
@@ -2051,6 +2060,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await pool.query("UPDATE devices SET device_number = NULL WHERE id = $1", [climate]);
       expect((await send(climate, { payload: { measurement: "temperature" } })).json().error.code).toBe("invalid-assignment");
       await pool.query("UPDATE devices SET device_number = 314159 WHERE id = $1", [climate]);
+      await pool.query("UPDATE devices SET port = NULL WHERE id = $1", [climate]);
+      expect((await send(climate, { payload: { measurement: "temperature" } })).json().error.code).toBe("invalid-assignment");
+      await pool.query("UPDATE devices SET port = 3 WHERE id = $1", [climate]);
       const unsafe = "9007199254740992";
       await pool.query(`INSERT INTO devices (id, name, device_type, board_id, assigned_zone_id, device_number)
         VALUES ($1, 'sensor-test-unsafe-id', 'luminosity_sensor', $2, $3, 10)`, [unsafe, envBoard, zone]);
@@ -2112,6 +2124,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
           ('device-test-light', 'luminosity_sensor', $1, $2, 72),
           ('device-test-missing', 'humidity_temperature_sensor', $1, $2, 73) RETURNING id, name`, [board, zone]);
       const id = (name: string) => devices.rows.find((row) => row.name === name).id;
+      await pool.query("UPDATE devices SET serial_bus = 1, expander_board = 1, port = 1 WHERE id = ANY($1::bigint[])",
+        [devices.rows.map((row) => row.id)]);
       await collector.start();
       await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
       const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
