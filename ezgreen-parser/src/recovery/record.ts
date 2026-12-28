@@ -45,11 +45,16 @@ export function decodeRecoveryEvent(serialized: string): RecoveryEvent
     if(!text(record.key) || !text(record.kind) || !text(record.line) || !object(record.message))
       throw new Error("Invalid recovery reading");
     const line = record.line;
+    const legacyCfgok = line === "cfgok" && record.key === "ready" && record.kind === "ready" &&
+      record.message.kind === "ready" && Object.keys(record.message).length === 1;
     const boardTypes: (BoardType | undefined)[] = [undefined, "plant", "environment", "window"];
     const expected = JSON.stringify(record.message);
     const message = [...boardTypes.map((type) => parseMessage(line, type)), parseLegacyZoneInfo(line)]
-      .find((candidate) => JSON.stringify(candidate) === expected);
-    if(!message || message.kind !== record.kind || messageKey(message) !== record.key ||
+      .find((candidate) => candidate !== null && (legacyCfgok
+        ? candidate.kind === "configurationComplete"
+        : JSON.stringify(candidate) === expected));
+    if(!message || (!legacyCfgok && message.kind !== record.kind) ||
+      (!legacyCfgok && messageKey(message) !== record.key) ||
       message.kind === "unknown" || message.kind === "acknowledged" ||
       message.kind === "configurationRequested")
       throw new Error("Recovery reading no longer matches the protocol");
@@ -58,7 +63,7 @@ export function decodeRecoveryEvent(serialized: string): RecoveryEvent
     const receivedAt = timestamp(record.receivedAt);
     return {
       id: value.id, type: "reading",
-      record: { ...record, device: record.device, key: record.key, kind: message.kind, line: record.line, message, receivedAt },
+      record: { ...record, device: record.device, key: messageKey(message), kind: message.kind, line: record.line, message, receivedAt },
     };
   }
   if(value.type === "unparsed")

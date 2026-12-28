@@ -541,9 +541,9 @@ export class Collector extends EventEmitter<CollectorEvents>
 
   private store(record: ReadingRecord): void
   {
-    if(record.message.kind === "defaultConfiguration" || record.message.kind === "ready")
+    if(record.message.kind === "defaultConfiguration" || record.message.kind === "configurationComplete")
     {
-      const previous = record.message.kind === "ready" ? "defaultConfiguration" : "ready";
+      const previous = record.message.kind === "configurationComplete" ? "defaultConfiguration" : "configurationComplete";
       this.latestByDevice.get(record.device)?.delete(previous);
     }
     if(record.message.kind === "error")

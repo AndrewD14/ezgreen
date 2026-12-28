@@ -67,6 +67,30 @@ describe("recovery records", () =>
     }
   });
 
+  it("upgrades pending recovery records that used ready for cfgok", () =>
+  {
+    const event = {
+      id: randomUUID(),
+      type: "reading",
+      record: {
+        device: "board",
+        key: "ready",
+        kind: "ready",
+        line: "cfgok",
+        message: { kind: "ready" },
+        receivedAt: "2026-01-02T03:04:05.000Z",
+      },
+    };
+    expect(decodeRecoveryEvent(JSON.stringify(event))).toMatchObject({
+      record: {
+        key: "configurationComplete",
+        kind: "configurationComplete",
+        line: "cfgok",
+        message: { kind: "configurationComplete" },
+      },
+    });
+  });
+
   it("rejects malformed or inapplicable captured plant IDs", () =>
   {
     const line = "pm;1;225;0;1";

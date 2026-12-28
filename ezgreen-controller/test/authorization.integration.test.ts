@@ -436,6 +436,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         name: "configuration-board", lastConfigurationState: "default", lastConfigurationAt: expect.any(String),
       }));
       const configured = await write("configuration-board", "cfgok", "2026-01-02T03:04:10.000Z");
+      expect(configured.kind).toBe("configurationComplete");
       expect((await send(configured)).statusCode).toBe(200);
       await vi.waitFor(() => expect(messages).toHaveLength(2));
       expect((await send(fallback)).statusCode).toBe(200);

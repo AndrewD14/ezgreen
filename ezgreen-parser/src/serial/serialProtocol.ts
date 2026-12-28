@@ -40,8 +40,8 @@ export type ParsedMessage =
   | { kind: "deviceInfo"; device: DeviceInfoType; id: number; fields: (string | number | boolean)[] }
   | { kind: "acknowledged" }
   | { kind: "configurationRequested" }
+  | { kind: "configurationComplete" }
   | { kind: "defaultConfiguration" }
-  | { kind: "ready" }
   | ErrorMessage
   | { kind: "unknown"; reason: string };
 
@@ -356,7 +356,7 @@ function parseFields(prefix: string, f: string[], boardType?: BoardType): Parsed
 
     case "cfgok":
       if(f.length !== 1) throw new FieldError("unexpected acknowledgement fields");
-      return { kind: "ready" };
+      return { kind: "configurationComplete" };
 
     case "pm":
       return {
@@ -472,8 +472,8 @@ export function messageKey(message: ParsedMessage): string
     case "error": return `${message.kind}:${message.code}`;
     case "acknowledged":
     case "configurationRequested":
+    case "configurationComplete":
     case "defaultConfiguration":
-    case "ready":
     case "unknown": return message.kind;
   }
 }

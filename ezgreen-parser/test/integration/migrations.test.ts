@@ -983,7 +983,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         { state: "default" }, { state: "configured" },
       ]);
       expect(send.mock.calls.filter(([event]) => event.type === "change").map(([event]) => event.kind))
-        .toEqual(["defaultConfiguration", "ready"]);
+        .toEqual(["defaultConfiguration", "configurationComplete"]);
       expect(failures).toEqual([]);
     }
     finally
@@ -1021,7 +1021,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         { state: "default" }, { state: "configured" },
       ]));
       expect(events.filter((event) => event.type === "change").map((event) => event.kind))
-        .toEqual(["defaultConfiguration", "ready"]);
+        .toEqual(["defaultConfiguration", "configurationComplete"]);
       expect(failures).toEqual([]);
     }
     finally

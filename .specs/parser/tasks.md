@@ -43,10 +43,10 @@ then the [website tasks](../website/tasks.md) and
   there was no clock sync, configuration sequence, retry, or initialization
   gate. Registry reconciliation is now PT-050; supervision and initialization
   remain in PT-051–PT-055. The
-  `dn` reply currently parsed as `ready` is not the documented `cfgok`
-  acknowledgment; update protocol parsing in PT-030 and handshake handling in
-  PT-053. `serialUsb.ts` has no initialization state or board type in its
-  config; the missing exported `BoardType` used by the draft has been added.
+  Protocol parsing originally conflated `cfgok` with a generic `ready` state;
+  PT-030 now represents configuration completion separately. Initialization
+  handling remains in PT-053. `serialUsb.ts` has no initialization state;
+  the missing exported `BoardType` used by the draft has been added.
   PT-050 removed the static `devices.config.ts` list.
 - [x] **PT-002 Add Vitest.** Add Vitest with `test` and `test:watch`
   scripts and a `test/` folder layout for unit and integration tests.
@@ -129,21 +129,19 @@ then the [website tasks](../website/tasks.md) and
 
 ## 3. Protocol
 
-- [ ] **PT-030 Protocol module.** One module that formats every command and
+- [x] **PT-030 Protocol module.** One module that formats every command and
   parses every reply in [GreenhouseCommands.md](../GreenhouseCommands.md)
   for plant, environmental, and window boards, with scaled-value conversion
   and both timestamps (PAR-005, PAR-014). Export it so `ezgreen-controller`
   can use the same formatter (API-016), for example as a local package
   dependency.
-  Progress: `cfgok` is recognized as the board acknowledgement; `dn` is
-  not treated as an incoming acknowledgement. Both `wc` window reply forms
-  are parsed, as are documented plant and environmental device-information
-  replies, including the clarified `dZ` fields. A typed command formatter
-  covers the documented commands and is exported as `ezgreen-parser/protocol`.
-  `ok` is recognized as receipt acknowledgement, and `ready` as a
-  configuration request, both distinct from `cfgok`. `dfcfg` and `cfgok`
-  transitions are stored and sent to the controller. Full command integration
-  and initialization remain.
+  Done: the typed formatter covers documented commands and is exported as
+  `ezgreen-parser/protocol`; the parser handles documented replies, error
+  parameters, scaled values, and device information. `ok` is a receipt
+  acknowledgement, `ready` is a configuration request, and `cfgok` is a
+  separate configuration-complete message. Default/configured   transitions are
+  stored and reported to the Controller/API. Application action mapping remains
+  CT-021; sending initialization plans remains PT-053.
 - [x] **PT-031 Error codes.** Parse every `P###`, `E###`, `W###`, and
   `U###` code with parameters read per the code's parameter column and the
   description from the command reference (PAR-014). Keep the existing

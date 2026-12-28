@@ -100,10 +100,10 @@ describe("serial line framing", () =>
       serial.ports.at(-1)!.push(Buffer.from("ok\nready\ndfcfg\ncfgok\n"));
       await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(4));
       expect(reading.mock.calls.map(([record]) => record.message.kind)).toEqual([
-        "acknowledged", "configurationRequested", "defaultConfiguration", "ready",
+        "acknowledged", "configurationRequested", "defaultConfiguration", "configurationComplete",
       ]);
       expect(unparsed).not.toHaveBeenCalled();
-      expect(collector.snapshot()[0].readings.map((record) => record.message.kind)).toEqual(["ready"]);
+      expect(collector.snapshot()[0].readings.map((record) => record.message.kind)).toEqual(["configurationComplete"]);
     }
     finally
     {

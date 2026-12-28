@@ -93,8 +93,9 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   periodic monitor opens alerts for boards still disconnected and closes them
   on reconnection. It cannot determine live status while diagnostics are
   unavailable. Board-error refresh signals remain best-effort. Committed
-  `dfcfg` events open a default-configuration alert and `cfgok` closes it;
-  a database monitor reconciles missed notifications.
+  `dfcfg` events open a default-configuration alert and `cfgok` closes it via
+  the distinct `configurationComplete` notification; a database monitor
+  reconciles missed notifications.
 - [ ] **CT-023 Topics and relay.** Map each change to its broad and narrow
   topics (the website's "Page topics" table), authorize subscriptions,
   remove them when permissions change, and relay refresh-only signals to

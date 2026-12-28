@@ -51,6 +51,27 @@ describe("notification processing", () =>
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "status", component: "database", state: "connected" }));
   });
 
+  it("persists and reports cfgok as configuration completion", async () =>
+  {
+    const write = vi.fn().mockResolvedValue(true);
+    const send = vi.fn();
+    const processor = new EventProcessor(database(write), { send });
+    const configured: ReadingRecord = {
+      ...reading,
+      key: "configurationComplete",
+      kind: "configurationComplete",
+      line: "cfgok",
+      message: { kind: "configurationComplete" },
+    };
+
+    expect(await processor.reading(configured, "b52cf608-77e5-4e06-9562-19c66f3394c2")).toBe(true);
+    expect(write).toHaveBeenCalledWith(configured, "b52cf608-77e5-4e06-9562-19c66f3394c2");
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      type: "change", board: "board", kind: "configurationComplete",
+      key: "configurationComplete", item: { kind: "configurationComplete" },
+    }));
+  });
+
   it("sends an alert rather than a change after a database failure", async () =>
   {
     vi.spyOn(console, "error").mockImplementation(() => {});

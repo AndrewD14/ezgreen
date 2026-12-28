@@ -29,11 +29,11 @@ describe("parseMessage", () =>
     expect(parseMessage(line)).toEqual(expected);
   });
 
-  it("distinguishes receipt acknowledgement from configuration readiness", () =>
+  it("distinguishes receipt acknowledgement, configuration requests, and completion", () =>
   {
     expect(parseMessage("ok\n")).toEqual({ kind: "acknowledged" });
     expect(parseMessage("ready\n")).toEqual({ kind: "configurationRequested" });
-    expect(parseMessage("cfgok\n")).toEqual({ kind: "ready" });
+    expect(parseMessage("cfgok\n")).toEqual({ kind: "configurationComplete" });
     expect(parseMessage("dfcfg\n", "environment")).toEqual({ kind: "defaultConfiguration" });
     expect(parseMessage("dfcfg\n", "plant").kind).toBe("unknown");
     expect(parseMessage("dfcfg;extra\n", "environment").kind).toBe("unknown");

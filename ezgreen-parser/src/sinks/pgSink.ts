@@ -77,11 +77,11 @@ export class PgSink implements ReadingSink
     switch(m.kind)
     {
       case "defaultConfiguration":
-      case "ready":
+      case "configurationComplete":
         return this.run(database,
           `INSERT INTO board_configuration_events (device, state, received_at)
            SELECT $1, $2, $3 FROM (SELECT pg_advisory_xact_lock(hashtextextended($1, 20261227))) AS locked`,
-          [device, m.kind === "ready" ? "configured" : "default", receivedAt],
+          [device, m.kind === "configurationComplete" ? "configured" : "default", receivedAt],
         );
 
       case "plantMoisture":

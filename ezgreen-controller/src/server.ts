@@ -217,7 +217,8 @@ export async function createServer(
       }));
     }
     if(isRecord(request.body) && request.body.type === "change" &&
-      (request.body.kind === "defaultConfiguration" || request.body.kind === "ready"))
+      (request.body.kind === "defaultConfiguration" || request.body.kind === "configurationComplete" ||
+        request.body.kind === "ready"))
     {
       const event = request.body;
       if(typeof event.board !== "string" || event.board.includes("\0") || event.key !== event.kind ||
@@ -226,7 +227,7 @@ export async function createServer(
         return reply.code(400).send({ error: { code: "validation", message: "Invalid configuration notification" } });
       try
       {
-        const state = event.kind === "ready" ? "configured" : "default";
+        const state = event.kind === "defaultConfiguration" ? "default" : "configured";
         const stored = await pool.query(`SELECT 1 FROM board_configuration_events
           WHERE device = $1 AND state = $2 AND received_at = $3::timestamptz LIMIT 1`, [event.board, state, event.at]);
         if(!stored.rowCount)
