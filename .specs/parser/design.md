@@ -99,6 +99,9 @@ The shared `ezgreen-parser/protocol` export provides the command formatter
 and reply parser without starting the parser or opening a serial port.
 An `ok` is a receipt acknowledgement, not evidence that an operation
 succeeded or that configuration is complete; it is not stored as a reading.
+The `ready` line requests configuration and is distinct from `cfgok`, which
+reports completed configuration. Receipt of `ready` is recognized but does
+not yet trigger initialization.
 Command names include the board type, and formatting validates field types,
 documented ranges, and the calendar date before appending the newline.
 `sim://` transports connect only to loopback TCP addresses and require
@@ -163,10 +166,16 @@ initialization; all initialization data must ultimately share one consistent
 snapshot. Review both planners and the simulator against the corrected command
 reference before connecting them to hardware.
 
-The `dn`/`cfgok` handshake for window boards is not established by the command
-reference. Firmware work for a configuration-complete response is underway;
-its command and response are not yet specified. No distinct completion
-behavior is assumed here.
+The window board requests configuration with `ready`; resend its saved
+settings, with an `ok` received for each command. The reference does not
+specify a separate `dn`/`cfgok` exchange for this board. The actual
+initialization supervisor and its handling of errors and acknowledgements are
+not implemented yet.
+
+An environmental board may send `dfcfg` after starting without configuration
+and falling back to defaults. This must open an alert and display an indicator
+on the ADMIN board view; `cfgok` indicates the configured state and clears
+them. This handling is not implemented yet.
 
 ### Controller notifications
 

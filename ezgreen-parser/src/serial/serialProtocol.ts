@@ -39,6 +39,7 @@ export type ParsedMessage =
   | { kind: "windowAutomatic"; frontOpen: boolean; frontClose: boolean; sideOpen: boolean; sideClose: boolean; topOpen: boolean; topClose: boolean; timestamp: number }
   | { kind: "deviceInfo"; device: DeviceInfoType; id: number; fields: (string | number | boolean)[] }
   | { kind: "acknowledged" }
+  | { kind: "configurationRequested" }
   | { kind: "ready" }
   | ErrorMessage
   | { kind: "unknown"; reason: string };
@@ -342,6 +343,10 @@ function parseFields(prefix: string, f: string[], boardType?: BoardType): Parsed
       if(f.length !== 1) throw new FieldError("unexpected acknowledgement fields");
       return { kind: "acknowledged" };
 
+    case "ready":
+      if(f.length !== 1) throw new FieldError("unexpected ready fields");
+      return { kind: "configurationRequested" };
+
     case "cfgok":
       if(f.length !== 1) throw new FieldError("unexpected acknowledgement fields");
       return { kind: "ready" };
@@ -459,6 +464,7 @@ export function messageKey(message: ParsedMessage): string
     case "deviceInfo": return `${message.kind}:${message.device}:${message.id}`;
     case "error": return `${message.kind}:${message.code}`;
     case "acknowledged":
+    case "configurationRequested":
     case "ready":
     case "unknown": return message.kind;
   }

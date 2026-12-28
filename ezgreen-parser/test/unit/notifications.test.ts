@@ -28,6 +28,8 @@ describe("notification processing", () =>
     const processor = new EventProcessor(database(write), { send });
     expect(await processor.reading({ ...reading, key: "acknowledged", kind: "acknowledged", line: "ok",
       message: { kind: "acknowledged" } })).toBe(true);
+    expect(await processor.reading({ ...reading, key: "configurationRequested", kind: "configurationRequested", line: "ready",
+      message: { kind: "configurationRequested" } })).toBe(true);
     expect(write).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   });

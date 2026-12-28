@@ -9,6 +9,20 @@
 - Numeric values sent by Arduino are integers representing the actual value multiplied by 100.
 - Unix timestamps are integer seconds.
 
+## Board readiness and acknowledgement
+
+- A board without configuration sends `ready\n` when it is ready to receive it.
+- The window board receives its saved settings after `ready`; each configuration
+  command receives `ok\n` or an error. No window `dn`/`cfgok` exchange is
+  specified.
+- A data request receives `ok\n` followed by its data reply. A failed command
+  returns an error.
+- For plant and environmental boards, the parser sends `dn\n` after the
+  configuration, and the board sends `cfgok\n` when configuration is complete.
+- An environmental board that starts without configuration may send `dfcfg\n`
+  after a delay when it falls back to defaults. Show an alert and an ADMIN board
+  indicator until `cfgok\n` reports that configuration is in use.
+
 ## Plant controller
 
 ### Commands sent to the Arduino

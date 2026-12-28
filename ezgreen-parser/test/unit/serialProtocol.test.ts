@@ -32,9 +32,11 @@ describe("parseMessage", () =>
   it("distinguishes receipt acknowledgement from configuration readiness", () =>
   {
     expect(parseMessage("ok\n")).toEqual({ kind: "acknowledged" });
+    expect(parseMessage("ready\n")).toEqual({ kind: "configurationRequested" });
     expect(parseMessage("cfgok\n")).toEqual({ kind: "ready" });
     expect(parseMessage("dn\n").kind).toBe("unknown");
     expect(parseMessage("ok;extra\n").kind).toBe("unknown");
+    expect(parseMessage("ready;extra\n").kind).toBe("unknown");
     expect(parseMessage("cfgok;extra\n").kind).toBe("unknown");
   });
 

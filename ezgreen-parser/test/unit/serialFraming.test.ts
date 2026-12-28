@@ -97,9 +97,9 @@ describe("serial line framing", () =>
     await collector.start();
     try
     {
-      serial.ports.at(-1)!.push(Buffer.from("ok\ncfgok\n"));
-      await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(2));
-      expect(reading.mock.calls.map(([record]) => record.message.kind)).toEqual(["acknowledged", "ready"]);
+      serial.ports.at(-1)!.push(Buffer.from("ok\nready\ncfgok\n"));
+      await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(3));
+      expect(reading.mock.calls.map(([record]) => record.message.kind)).toEqual(["acknowledged", "configurationRequested", "ready"]);
       expect(unparsed).not.toHaveBeenCalled();
       expect(collector.snapshot()[0].readings.map((record) => record.message.kind)).toEqual(["ready"]);
     }

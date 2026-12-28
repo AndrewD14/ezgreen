@@ -116,7 +116,6 @@ P001, P003–P011 match apart from wording. P016 "Water-level sensor not found" 
 
 | Topic | Decision still needed |
 | --- | --- |
-| Window board initialization | The command reference does not document the `dn`/`cfgok` exchange for window boards. Confirm how window boards signal that configuration is complete (PAR-030). |
 | Reply correlation | Which reply answers each developer test request (PAR-019), and the reply timeout. |
 | Notification endpoint | The Controller/API endpoint and payload for change, alert, and status notifications (PAR-017). |
 | Database retention | No cleanup policy is defined yet for any database table, including connection events, unparsed lines, and board errors. Until it is, rows are kept indefinitely. Hard deletes are reserved for cleanup directly in PostgreSQL (API-029). |

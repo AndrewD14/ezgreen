@@ -139,8 +139,9 @@ then the [website tasks](../website/tasks.md) and
   are parsed, as are documented plant and environmental device-information
   replies, including the clarified `dZ` fields. A typed command formatter
   covers the documented commands and is exported as `ezgreen-parser/protocol`.
-  `ok` is recognized as receipt acknowledgement, distinct from `cfgok`.
-  The new `dfcfg` reply and controller integration remain.
+  `ok` is recognized as receipt acknowledgement, and `ready` as a
+  configuration request, both distinct from `cfgok`. The new `dfcfg`
+  reply and controller integration remain.
 - [x] **PT-031 Error codes.** Parse every `P###`, `E###`, `W###`, and
   `U###` code with parameters read per the code's parameter column and the
   description from the command reference (PAR-014). Keep the existing
@@ -211,11 +212,10 @@ then the [website tasks](../website/tasks.md) and
   settings, full snapshot integration, and the handshake remain.
   One-stage heaters additionally need firmware confirmation of the unused
   stage-2 `aT` fields before their initialization commands can be generated.
-- [B] **PT-054 Window board initialization.** How a window board signals
-  that configuration is complete. Blocked on the window-board `dn`/`cfgok`
-  decision. Firmware work for a configuration-complete response is underway;
-  its command and response are not yet specified. The command reference is
-  also being corrected after conversion errors.
+- [ ] **PT-054 Window board initialization.** When the window board requests
+  configuration with `ready`, resend its saved settings and handle each `ok`
+  or error. Its protocol does not specify a `dn`/`cfgok` completion exchange.
+  Initialization and reporting are not implemented.
 - [ ] **PT-055 Daily 02:00 update.** Send `ts` to every connected board
   near 02:00, plus `Tt`, `Ht`, and `sL` with today's sun times for each zone
   schedule set to automatic. Manual schedules are never overwritten. If
@@ -362,7 +362,6 @@ End-to-end tests that cover the whole system are in the
 
 | Decision | Blocks |
 | --- | --- |
-| Window board `dn`/`cfgok` exchange (parser open decision) | PT-054 |
 | Test-request reply matching and timeout (parser open decision "Reply correlation") | PT-072 |
 | Unused stage-2 `aT` fields for one-stage heaters | PT-053 for those heaters |
 | Database retention policy | PT-021 |

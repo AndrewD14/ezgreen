@@ -339,7 +339,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     const key = messageKey(message);
     const record: ReadingRecord = { device: name, key, kind: message.kind, line, message, receivedAt };
 
-    if(message.kind !== "acknowledged") this.store(record);
+    if(message.kind !== "acknowledged" && message.kind !== "configurationRequested") this.store(record);
     this.emit("reading", record);
   }
 
