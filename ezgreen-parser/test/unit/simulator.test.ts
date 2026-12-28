@@ -7,6 +7,35 @@ import { Simulator } from "../../src/simulator/simulator.js";
 
 describe("board simulator", () =>
 {
+  it("only reports manual environmental control for existing zones", async () =>
+  {
+    const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 100000);
+    await simulator.start();
+    const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const lines: string[] = [];
+    const reader = createInterface({ input: socket });
+    reader.on("line", (line) => lines.push(line));
+    try
+    {
+      await once(socket, "connect");
+      socket.write("cC;4;1\ncH;4;2\ncM;4;1\naz;4\ncC;4;1\ncH;4;2\ncM;4;0\n");
+      await vi.waitFor(() => expect(lines).toHaveLength(11));
+      expect(lines.slice(0, 5)).toEqual(["ready", "E001;4", "E001;4", "E001;4", "ok"]);
+      expect(lines[5]).toBe("ok");
+      expect(lines[6]).toMatch(/^zF;4;on;\d+$/);
+      expect(lines[7]).toBe("ok");
+      expect(lines[8]).toMatch(/^zT;4;2;on;\d+$/);
+      expect(lines[9]).toBe("ok");
+      expect(lines[10]).toMatch(/^zH;4;off;\d+$/);
+    }
+    finally
+    {
+      reader.close();
+      socket.destroy();
+      await simulator.stop();
+    }
+  });
+
   it("retains environmental zone settings and rejects invalid temperature ranges", async () =>
   {
     const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 100000);

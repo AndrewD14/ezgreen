@@ -620,16 +620,25 @@ export class SimulatedBoard
         this.sensorReading("gl", numberArg(command, 0), this.lightSensors, "E016", 50000, time);
         break;
       case "environment.cooling":
-        this.output(`zF;${numberArg(command, 0)};${booleanArg(command, 1) ? "on" : "off"};${time}`);
-        break;
       case "environment.humidifiers":
-        this.output(`zH;${numberArg(command, 0)};${booleanArg(command, 1) ? "on" : "off"};${time}`);
-        break;
       case "environment.heating":
       {
         const zone = numberArg(command, 0);
-        const stage = numberArg(command, 1);
-        this.output(stage ? `zT;${zone};${stage};on;${time}` : `zT;${zone};off;${time}`);
+        if(!this.zones.has(zone))
+        {
+          this.output(`E001;${zone}`);
+          break;
+        }
+        if(command.name === "environment.heating")
+        {
+          const stage = numberArg(command, 1);
+          this.output(stage ? `zT;${zone};${stage};on;${time}` : `zT;${zone};off;${time}`);
+        }
+        else
+        {
+          const prefix = command.name === "environment.cooling" ? "zF" : "zH";
+          this.output(`${prefix};${zone};${booleanArg(command, 1) ? "on" : "off"};${time}`);
+        }
         break;
       }
       case "window.automatic":
