@@ -599,7 +599,7 @@ refresh but never generate notification popups, sounds, or vibrations. All
 alarms and alerts appear as in-app banners, independent of notification
 preferences. Initial categories are plants, temperature, windows, custom
 alarms, and reading errors such as unresponsive boards or out-of-spec sensors.
-disconnection and output-inactivity alerts, sensor errors P006–P009 and
+Disconnection and output-inactivity alerts, sensor errors P006–P009 and
 E024–E025, and E026 (control disabled for lack of valid readings), use
 `reading_errors`. Existing matching alerts are backfilled only
 when their category is null. Other alert mappings still need implementation.
