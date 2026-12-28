@@ -32,6 +32,7 @@ describe("parseMessage", () =>
   it("distinguishes receipt acknowledgement, configuration requests, and completion", () =>
   {
     expect(parseMessage("ok\n")).toEqual({ kind: "acknowledged" });
+    expect(parseMessage("ok\n", "window")).toEqual({ kind: "acknowledged" });
     expect(parseMessage("ready\n")).toEqual({ kind: "configurationRequested" });
     expect(parseMessage("cfgok\n")).toEqual({ kind: "configurationComplete" });
     expect(parseMessage("dfcfg\n", "environment")).toEqual({ kind: "defaultConfiguration" });

@@ -21,8 +21,8 @@
   interleave with that reply. A failed request returns an error, which may be
   the response after `ok`.
 - For plant and environmental boards, the parser sends `dn\n` after the
-  configuration, and the board responds with `cfgok\n` only when configuration
-  is complete; it does not also send `ok` for `dn`.
+  configuration. The board acknowledges it with `ok\n`, followed by `cfgok\n`
+  when configuration is complete.
 - An environmental board that starts without configuration may send `dfcfg\n`
   after a delay when it falls back to its built-in settings to keep essential
   equipment operating. Show an alert and an ADMIN board indicator until `cfgok\n`

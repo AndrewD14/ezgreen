@@ -106,7 +106,7 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
 - [ ] **PT-041 Simulator.** A command-line tool in this project that runs
   one or more simulated plant, environmental, and window boards. Each
   simulated board accepts commands from the protocol module, replies to
-  `ts`, configuration commands, `dn` (with `cfgok`), test requests, and
+  `ts`, configuration commands, `dn` (with `ok` then `cfgok`), test requests, and
   `sa`; sends readings and equipment states on a timer; and can be told to
   send a specific reading or error code, drop the connection, stay silent,
   or skip `cfgok`. It can be controlled from tests through a small local
@@ -131,7 +131,7 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   zone controls reject nonexistent zones rather than emitting false states.
   On each simulated connection, the board sends `ready`; successful
   commands receive `ok` before any data response, while failed commands return
-  errors. The simulator answers plant/environment `dn` with `cfgok`.
+  errors. The simulator answers plant/environment `dn` with `ok` then `cfgok`.
   Remaining commands and device-information types explicitly report unsupported;
   full configuration handling remains.
 
@@ -165,7 +165,7 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   the board's full configuration snapshot from the Controller/API and send it through the
   sequencer (only active plants, and only enabled devices that have a
   board), then for plant and environmental boards send `dn` and wait for
-  `cfgok` before collecting data and reporting success. On failure, keep
+  `ok` followed by `cfgok` before collecting data and reporting success. On failure, keep
   the board uninitialized, send an alert, and retry (PAR-022, PAR-030,
   API-033).
   Progress: plant-board settings and active assignments can be loaded as a

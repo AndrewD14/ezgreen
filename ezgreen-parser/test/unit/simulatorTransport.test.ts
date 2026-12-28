@@ -46,7 +46,7 @@ describe("simulator transport", () =>
       await vi.waitFor(() => expect(commands).toHaveLength(3));
       const initialized = once(collector, "initializationStatus");
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldClearNativeTimers: true });
-      peer.write("cfgok\n");
+      peer.write("ok\ncfgok\n");
       await initialized;
       await vi.advanceTimersByTimeAsync(29999);
       expect(collector.snapshot()[0].outputStatus).toBe("normal");
@@ -127,7 +127,7 @@ describe("simulator transport", () =>
       await vi.waitFor(() => expect(commands).toHaveLength(1));
       peer.write("ok\n");
       await vi.waitFor(() => expect(commands[1]).toBe("dn"));
-      peer.write("cfgok\n");
+      peer.write("ok\ncfgok\n");
       await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
 
       await collector.command("environment", "Tt;1;7;0;19;0");
@@ -300,6 +300,12 @@ describe("simulator transport", () =>
       await vi.waitFor(() => expect(commands).toHaveLength(4));
       expect(commands[3]).toBe("dn");
       expect(collector.snapshot()[0].initialization).toBe("initializing");
+      peer.write("cfgok\n");
+      await vi.waitFor(() => expect(unparsed).toHaveBeenCalledTimes(2));
+      expect(collector.snapshot()[0].initialization).toBe("initializing");
+      peer.write("ok\n");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(collector.snapshot()[0].initialization).toBe("initializing");
       peer.write("cfgok\npm;1;225;0;42\n");
       await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
       expect(collector.snapshot()[0].readings)
@@ -356,13 +362,53 @@ describe("simulator transport", () =>
     }
   });
 
+  it.each(["plant", "environment"] as const)("fails %s initialization when done has no acknowledgement", async (boardType) =>
+  {
+    const server = createServer((peer) => {
+      const reader = createInterface({ input: peer });
+      reader.on("line", (line) => {
+        if(line.startsWith("ts;")) peer.write("ok\n");
+        else if(line === "dn") peer.write("cfgok\n");
+      });
+      peer.write("ready\n");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 200,
+      loadConfiguration: async () => ({
+        boardId: "1", boardType, commands: [], notices: [], moistureIdentities: [],
+        plannedDay: "2026-05-10", staleSchedule: false,
+      }),
+      configs: [{ name: "board", boardId: "1", boardType,
+        port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    const issues = vi.fn();
+    collector.on("initializationIssue", issues);
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(issues).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining("waiting for acknowledged") }),
+      ));
+      expect(collector.snapshot()[0].initialization).not.toBe("initialized");
+    }
+    finally
+    {
+      await collector.stop();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("does not report success when the board requests configuration again immediately after cfgok", async () =>
   {
     const server = createServer((peer) => {
       const reader = createInterface({ input: peer });
       reader.on("line", (line) => {
         if(line.startsWith("ts;")) peer.write("ok\n");
-        else if(line === "dn") peer.write("cfgok\nready\n");
+        else if(line === "dn") peer.write("ok\ncfgok\nready\n");
       });
       peer.write("ready\n");
     });
@@ -735,6 +781,47 @@ describe("simulator transport", () =>
       await secondWrite;
       peer.write("ok\npm;1;230;0;43\n");
       await expect(test).resolves.toMatchObject({ status: "reply", message: { kind: "plantMoisture", value: 2.3 } });
+    }
+    finally
+    {
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("keeps a sent done command pending until both replies arrive", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "board", boardType: "plant", port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    const connected = once(server, "connection");
+    let peer: Socket | undefined;
+    try
+    {
+      await collector.start();
+      [peer] = await connected;
+      const doneWrite = once(peer, "data");
+      await collector.command("board", "dn");
+      await doneWrite;
+      const ack = once(collector, "reading");
+      peer.write("ok\n");
+      await ack;
+      await expect(collector.test("board", "sp;1")).rejects.toMatchObject({ code: "busy" });
+      const completion = once(collector, "reading");
+      peer.write("cfgok\n");
+      await completion;
+      const testWrite = once(peer, "data");
+      const test = collector.test("board", "sp;1");
+      await testWrite;
+      peer.write("ok\npm;1;225;0;42\n");
+      await expect(test).resolves.toMatchObject({ status: "reply" });
     }
     finally
     {

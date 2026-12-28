@@ -196,10 +196,10 @@ describe("board simulator", () =>
     {
       const first = await connect();
       first.socket.write("ap;1;1;1;1;1.2;3.1;40;70\nsp;1\nap;1;1;1;1;1.2;3.1;40;70\ninvalid\ndn\n");
-      await vi.waitFor(() => expect(first.lines).toHaveLength(7));
+      await vi.waitFor(() => expect(first.lines).toHaveLength(8));
       expect(first.lines).toEqual([
         "ready", "ok", "ok", expect.stringMatching(/^pm;1;225;0;\d+$/),
-        "P012;1", "U101;invalid", "cfgok",
+        "P012;1", "U101;invalid", "ok", "cfgok",
       ]);
 
       const closed = once(first.socket, "close");

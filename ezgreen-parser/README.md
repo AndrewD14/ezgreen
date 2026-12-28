@@ -51,7 +51,7 @@ PostgreSQL configuration, writes, and client notifications belong to
 On serial open the parser waits for `ready`, sets the board clock, obtains the
 board's cached configuration, and sends it with acknowledgements before
 accepting readings or user commands. Plant and environmental boards must also
-return `cfgok`. Initialization failures close the connection for a later retry.
+acknowledge `dn` with `ok` and then return `cfgok`. Initialization failures close the connection for a later retry.
 Initialization and daily-schedule status notifications follow the same
 configured recovery path as parser records.
 The parser accepts `sim://127.0.0.1:PORT` (or loopback IPv6) only with

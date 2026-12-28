@@ -676,8 +676,7 @@ export class SimulatedBoard
     {
       this.commandResponses = null;
     }
-    if(!responses.some((response) => /^[PEWU]\d{3}(?:;|$)/.test(response)) &&
-      command.name !== "plant.done" && command.name !== "environment.done") this.output("ok");
+    if(!responses.some((response) => /^[PEWU]\d{3}(?:;|$)/.test(response))) this.output("ok");
     for(const response of responses) this.output(response);
   }
 

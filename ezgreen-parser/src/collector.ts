@@ -92,7 +92,7 @@ interface InitializationState
   device: SerialDevice;
   status: "waiting" | "initializing" | "initialized" | "failed";
   readyTimer: NodeJS.Timeout | null;
-  waiter: { expected: "acknowledged" | "configurationComplete"; final: boolean;
+  waiter: { expected: "acknowledged" | "configurationComplete"; final: boolean; acknowledged: boolean;
     resolve: () => void; reject: (error: Error) => void } | null;
   identities: Map<number, string>;
   confirmed: boolean;
@@ -777,10 +777,12 @@ export class Collector extends EventEmitter<CollectorEvents>
     let timer: NodeJS.Timeout;
     let waiter: NonNullable<InitializationState["waiter"]>;
     const reply = new Promise<void>((resolve, reject) => {
-      waiter = { expected, final, resolve, reject };
+      waiter = { expected, final, acknowledged: false, resolve, reject };
       state.waiter = waiter;
-      timer = setTimeout(() => reject(new Error(`Board initialization timed out waiting for ${expected}`)),
-        this.initializationTimeoutMs);
+      timer = setTimeout(() => {
+        const missing = expected === "configurationComplete" && !waiter.acknowledged ? "acknowledged" : expected;
+        reject(new Error(`Board initialization timed out waiting for ${missing}`));
+      }, this.initializationTimeoutMs);
     });
     const write = state.device.write(command, () =>
       this.running && this.initialization.get(name) === state && state.status !== "failed" &&
@@ -939,6 +941,18 @@ export class Collector extends EventEmitter<CollectorEvents>
       }
       return false;
     }
+    if(entry.expected === "configurationComplete")
+    {
+      if(message.kind === "acknowledged") entry.acknowledged = true;
+      else if(message.kind === "configurationComplete" && entry.acknowledged)
+      {
+        clearTimeout(entry.timer);
+        state.pending.shift();
+        for(const notify of state.changed) notify();
+        return true;
+      }
+      return false;
+    }
     if(message.kind === entry.expected && !entry.acknowledged)
     {
       if(entry.matches)
@@ -949,7 +963,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       if(entry.timer) clearTimeout(entry.timer);
       state.pending.shift();
       for(const notify of state.changed) notify();
-      return message.kind === "configurationComplete";
+      return false;
     }
     if(entry.acknowledged && entry.matches?.(message))
     {
@@ -986,7 +1000,8 @@ export class Collector extends EventEmitter<CollectorEvents>
     const receipts = this.receipts.get(name);
     const commandCompletion = receipts?.device === device && this.receiveCommandReply(name, receipts, message);
     if(this.loadConfiguration && message.kind === "configurationComplete" &&
-      !(state?.device === device && state.status === "initializing" && state.waiter?.expected === "configurationComplete") &&
+      !(state?.device === device && state.status === "initializing" &&
+        state.waiter?.expected === "configurationComplete" && state.waiter.acknowledged) &&
       !commandCompletion)
     {
       const chunk = device.lastChunk;
@@ -1000,6 +1015,8 @@ export class Collector extends EventEmitter<CollectorEvents>
     {
       if(message.kind === "error" && state.waiter)
         state.waiter.reject(new Error(`Board reported ${message.code}: ${message.description}`));
+      else if(state.waiter?.expected === "configurationComplete" && message.kind === "acknowledged")
+        state.waiter.acknowledged = true;
       else if(state.waiter && message.kind === state.waiter.expected)
       {
         if(state.waiter.final) state.confirmed = true;

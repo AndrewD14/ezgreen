@@ -137,7 +137,7 @@ boards and their ports; `POST /boards/{name}/action` accepts `send` with
 Its default boards match the E2E seed. Unsupported commands explicitly return
 `U101` and are logged. Each simulated board sends `ready` on connection.
 Successful commands return `ok` before any data reply, while failures return
-an error. Plant and environmental `dn` returns only `cfgok`.
+an error. Plant and environmental `dn` returns `ok` followed by `cfgok`.
 On reconnect, simulated configuration is cleared; window position is retained
 as physical state rather than treating reconnection as a window movement.
 `GET /boards/{name}/commands` returns the last 1,024 received commands with
@@ -157,7 +157,7 @@ Every successful serial open starts a fresh initialization generation. After
 `ready`, the parser sends `ts` using server local time. After the clock's `ok`, it
 requests and validates the Controller/API's cached configuration,
 then sends its commands sequentially, awaiting `ok` or an error for each.
-Plant and environmental boards receive `dn` and must return `cfgok`; window
+Plant and environmental boards receive `dn` and must return `ok` then `cfgok`; window
 boards complete after their final `ok`. Normal readings and user commands are
 gated until initialization completes. An unsolicited `cfgok` is recorded as
 an unparsed diagnostic rather than a successful configuration.
