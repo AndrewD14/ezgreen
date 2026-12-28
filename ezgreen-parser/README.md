@@ -102,12 +102,11 @@ Controller/API. A test is rejected as busy while an earlier command reply is
 pending. If an earlier reply times out or cannot be attributed, reconnect the
 board before testing again.
 
-**Outage recovery migration is still in progress.** The parser submits events
-through the Controller/API, but `PARSER_RECOVERY_DIR` still enables
-parser-owned local retry files. With that
-journal enabled, failed event acceptance or post-commit notification keeps the
-event pending for retry. Move recovery ownership to the Controller/API before
-treating outage handling as complete or deploying it.
+**Outage recovery migration is still in progress.** When configured with its
+own recovery directory, the Controller can durably stage parser events during
+a PostgreSQL connection outage. `PARSER_RECOVERY_DIR` still enables parser-owned
+retry files, including when the Controller itself is unreachable. Keep that
+journal until the remaining recovery and deployment work is complete.
 
 ## Shared protocol
 

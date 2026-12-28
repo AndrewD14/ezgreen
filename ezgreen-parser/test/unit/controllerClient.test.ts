@@ -198,6 +198,16 @@ describe("parser Controller client", () =>
         id: eventId, type: "connection",
         record: { device: "plant-board", path: "/dev/ttyP1", event: "connected", at: new Date("2026-01-01T00:00:00.000Z") },
       })).resolves.toEqual({ changed: false, notificationsHandled: true });
+      result = { accepted: true, changed: false, notificationsHandled: true, persistence: "staged" };
+      await expect(client.submitEvent({
+        id: eventId, type: "connection",
+        record: { device: "plant-board", path: "/dev/ttyP1", event: "connected", at: new Date("2026-01-01T00:00:00.000Z") },
+      })).resolves.toEqual({ changed: false, notificationsHandled: true, persistence: "staged" });
+      result = { accepted: true, changed: true, notificationsHandled: true, persistence: "staged" };
+      await expect(client.submitEvent({
+        id: eventId, type: "connection",
+        record: { device: "plant-board", path: "/dev/ttyP1", event: "connected", at: new Date("2026-01-01T00:00:00.000Z") },
+      })).rejects.toThrow("invalid parser event result");
     }
     finally
     {

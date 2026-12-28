@@ -15,22 +15,32 @@ both services and enable its API. The parser and website secrets must differ.
 `PARSER_NOTIFICATION_SECRET` configures the separate parser notification
 authentication boundary. The parser submits typed reading, diagnostic, and
 connection records to `/internal/parser/events`; the Controller/API validates
-and persists them before accepting them. Committed board-error reports can create grouped
+them and accepts them after commit or durable staging. Committed board-error reports can create grouped
 alerts and signal `alert` and applicable broad page topics. Verified, committed
 plant-moisture and environmental measurements, equipment states, and window
 states signal their broad page topics without resource IDs; zone temperature
 and humidity also signal `dashboard`.
-Parser notifications remain a separate post-persistence request, and the parser
-currently retains a local retry journal until Controller-owned recovery is
-implemented. A separate database
+The Controller handles mapped post-commit notifications. Updated parsers send
+separate notifications only when talking to an older Controller. A separate database
 monitor reconciles post-baseline stored board errors in batches of up to 50
 about every five seconds, independently of parser diagnostics. It skips cleared
 reports, records malformed reports for ADMIN diagnostics and logs them, and
 retries database failures. Refresh delivery is best-effort; error clearing is
 not implemented.
-Controller-owned durable outage recovery is still tracked by CT-025/CT-026.
-Database failures return an error so the parser retries; the Controller does
-not yet durably stage those events or send the outage emergency notice.
+Set `CONTROLLER_RECOVERY_DIR` to an absolute path to a pre-created, private
+Linux directory owned by the Controller service account (mode `0700`). Use it
+for one Controller process only; never share it with the parser's journal or
+other files. Storage must support file and directory synchronization and atomic
+rename. On recognized PostgreSQL connection failures, the Controller stages
+parser events there before acknowledging them, then replays them in board order
+after recovery or restart. Replies distinguish `staged` from `committed`. A
+storage failure is rejected, and an earlier event that could not be staged
+blocks later events for that board. With the directory unset, database failures
+are rejected instead. Existing authorized WebSocket connections receive a
+database-outage notice. The parser's separate journal is still needed for
+Controller outages. Linux storage and sustained throughput require deployment
+testing; user configuration staging, board synchronization, and non-connection
+write-failure alerts remain unfinished.
 
 The Controller warms an in-memory board configuration cache at startup.
 The authenticated parser route `GET /internal/parser/boards/{id}/configuration`

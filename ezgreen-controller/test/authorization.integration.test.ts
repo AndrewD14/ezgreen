@@ -3,7 +3,8 @@ import { once } from "node:events";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { createServer as createHttpServer, get } from "node:http";
 import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -18,8 +19,13 @@ import { downloadHistory } from "../src/history/download.ts";
 import { EventProcessor } from "../../ezgreen-parser/src/notifications/eventProcessor.ts";
 import { ParserControllerClient } from "../../ezgreen-parser/src/controller/client.ts";
 import { ControllerEventSink } from "../../ezgreen-parser/src/controller/eventSink.ts";
+import { RecoveryJournal } from "../../ezgreen-parser/src/recovery/journal.ts";
 import { NotificationClient, type ParserNotification } from "../../ezgreen-parser/src/notifications/client.ts";
 import { ParserEventStore } from "../src/parser/eventStore.ts";
+import { ParserEventProcessor } from "../src/parser/eventProcessor.ts";
+import { ParserEventRecovery } from "../src/parser/eventRecovery.ts";
+import { publishParserEvent } from "../src/parser/eventNotifications.ts";
+import type { ReadingRecord } from "ezgreen-parser/events";
 import { messageKey, parseMessage } from "../../ezgreen-parser/src/serial/serialProtocol.ts";
 import { ConnectionAlertMonitor, reconcileConnectionAlerts } from "../src/connectionAlerts.ts";
 import { BoardErrorMonitor, InvalidBoardErrorReport, reconcileBoardErrors } from "../src/boardErrorReconciliation.ts";
@@ -933,6 +939,131 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await pool.query("SELECT count(*)::integer AS count FROM parser_notification_receipts WHERE event_id = $1", [eventId])).rows[0].count).toBe(1);
     }
     finally { await app.close(); }
+  }, 30000);
+
+  it("acknowledges staged parser events and replays them after a Controller restart", async () =>
+  {
+    const directory = await mkdtemp(join(tmpdir(), "ezgreen-controller-outage-test-"));
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const pool = createPool({ ...settings, database });
+    const observer = createPool({ ...settings, database });
+    const subscriptionPool = createPool({ ...settings, database });
+    const journal = await RecoveryJournal.open(directory, async () => {});
+    let app: Awaited<ReturnType<typeof createServer>> | null = null;
+    try
+    {
+      const user = (await observer.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('recovery-admin', true, 'F', false) RETURNING id`)).rows[0].id;
+      const roles = await observer.query("SELECT id FROM roles WHERE code = 'ADMIN' AND deleted_at IS NULL");
+      const role = roles.rows[0]?.id ?? (await observer.query("INSERT INTO roles (code) VALUES ('ADMIN') RETURNING id")).rows[0].id;
+      await observer.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      app = await createServer(pool, secret, pool, null, parserSecret, subscriptionPool, null, journal);
+      const address = await app.listen({ host: "127.0.0.1", port: 0 });
+      const socket = new WebSocket(`${address.replace("http:", "ws:")}/internal/subscriptions`,
+        { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["alert"] }));
+      await subscribed;
+      const messages: object[] = [];
+      socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      vi.spyOn(pool, "connect").mockRejectedValue(Object.assign(new Error("offline"), { code: "ECONNREFUSED" }));
+      const client = new ParserControllerClient(address, parserSecret);
+      const first = { id: randomUUID(), type: "connection" as const, record: {
+        device: "recovery-board", path: "port", event: "connected" as const, at: new Date("2026-01-02T03:04:05.000Z"),
+      } };
+      const second = { id: randomUUID(), type: "connection" as const, record: {
+        device: "recovery-board", path: "port", event: "disconnected" as const, at: new Date("2026-01-02T03:04:06.000Z"),
+      } };
+      const staged = { changed: false, notificationsHandled: true, persistence: "staged" };
+      expect(await client.submitEvent(first)).toEqual(staged);
+      expect(await client.submitEvent(first)).toEqual(staged);
+      expect(await client.submitEvent(second)).toEqual(staged);
+      await vi.waitFor(() => expect(messages).toEqual([{ type: "database_unavailable" }]));
+      expect((await journal.entries()).map((entry) => entry.event.id)).toEqual([first.id, second.id]);
+      expect((await observer.query("SELECT count(*)::int AS count FROM connection_events WHERE device = 'recovery-board'"))
+        .rows[0].count).toBe(0);
+      await app.close();
+      app = null;
+
+      const reopened = await RecoveryJournal.open(directory, async () => {});
+      const replacementPool = createPool({ ...settings, database });
+      app = await createServer(replacementPool, secret, replacementPool, null, parserSecret, replacementPool, null, reopened);
+      await vi.waitFor(async () => expect(await reopened.entries()).toHaveLength(0));
+      expect((await observer.query("SELECT event FROM connection_events WHERE device = 'recovery-board' ORDER BY id"))
+        .rows).toEqual([{ event: "connected" }, { event: "disconnected" }]);
+      expect((await observer.query("SELECT count(*)::int AS count FROM ingestion_receipts WHERE event_id = ANY($1::uuid[])",
+        [[first.id, second.id]])).rows[0].count).toBe(2);
+    }
+    finally
+    {
+      await app?.close();
+      await observer.end();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 30000);
+
+  it("publishes a staged reading only after replay commits it", async () =>
+  {
+    const directory = await mkdtemp(join(tmpdir(), "ezgreen-controller-refresh-test-"));
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    const files = await RecoveryJournal.open(directory, async () => {});
+    let online = false;
+    const offline = Object.assign(new Error("offline"), { code: "ECONNREFUSED" });
+    const sink = new ParserEventStore(pool);
+    const store = {
+      reading: async (record: ReadingRecord, id?: string) => {
+        if(!online) throw offline;
+        return sink.reading(record, id);
+      },
+      unparsed: sink.unparsed.bind(sink),
+      connection: sink.connection.bind(sink),
+    };
+    const processor = new ParserEventProcessor(store, (event, changed) => publishParserEvent(pool, app.topicHub, event, changed));
+    const recovery = new ParserEventRecovery(processor, files, (error) => error === offline, vi.fn(), 60000);
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('recovery-refresh-admin', true, 'F', false) RETURNING id`)).rows[0].id;
+      const roles = await pool.query("SELECT id FROM roles WHERE code = 'ADMIN' AND deleted_at IS NULL");
+      const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('ADMIN') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`,
+        { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["plant"] }));
+      await subscribed;
+      const messages: object[] = [];
+      socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      const line = "pm;1;4200;0;123";
+      const message = parseMessage(line);
+      const event = { id: randomUUID(), type: "reading" as const, record: {
+        device: "recovery-refresh-board", key: messageKey(message), kind: message.kind,
+        line, message, receivedAt: new Date("2026-01-02T03:04:05.000Z"),
+      } };
+      await recovery.start();
+      expect(await recovery.submit(event)).toEqual({ changed: false, persistence: "staged" });
+      expect((await pool.query("SELECT count(*)::int AS count FROM plant_moisture WHERE device = $1", [event.record.device]))
+        .rows[0].count).toBe(0);
+      expect(messages).toEqual([]);
+      online = true;
+      recovery.retry();
+      await vi.waitFor(() => expect(messages).toEqual([{ type: "refresh", topic: "plant" }]));
+      expect((await pool.query("SELECT count(*)::int AS count FROM plant_moisture WHERE device = $1", [event.record.device]))
+        .rows[0].count).toBe(1);
+      await vi.waitFor(async () => expect(await files.entries()).toHaveLength(0));
+    }
+    finally
+    {
+      await recovery.close();
+      await app.close();
+      await rm(directory, { recursive: true, force: true });
+    }
   }, 30000);
 
   it("creates alerts and refreshes topics for committed Controller-owned board events", async () =>

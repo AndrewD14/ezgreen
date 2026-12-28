@@ -6,11 +6,22 @@ import { BoardErrorMonitor, InvalidBoardErrorReport } from "./boardErrorReconcil
 import { ConfigurationAlertMonitor } from "./configurationAlerts.ts";
 import { SunTimesUpdater, sunTimesSettingsFromEnv } from "./sun/sunTimes.ts";
 import { BoardConfigurationCache } from "./parser/configurationCache.ts";
+import { stat } from "node:fs/promises";
+import { RecoveryJournal } from "ezgreen-parser/events";
 
 async function main(): Promise<void>
 {
   loadEnv();
   const config = configFromEnv();
+  let recoveryJournal: RecoveryJournal | null = null;
+  if(config.recoveryDirectory)
+  {
+    if(process.platform !== "linux") throw new Error("Controller recovery storage requires Linux");
+    const directory = await stat(config.recoveryDirectory);
+    if(!directory.isDirectory() || (directory.mode & 0o077) !== 0 || directory.uid !== process.getuid?.())
+      throw new Error("CONTROLLER_RECOVERY_DIR must be a private directory owned by the Controller service user");
+    recoveryJournal = await RecoveryJournal.open(config.recoveryDirectory);
+  }
   const sunTimesSettings = sunTimesSettingsFromEnv();
   const pool = createPool(config.database);
   const historyPool = createPool(config.database, 7);
@@ -25,7 +36,8 @@ async function main(): Promise<void>
   }
   const app = await createServer(pool, config.websiteSecret, historyPool,
     config.parserApiSecret ? { url: config.parserUrl, secret: config.parserApiSecret } : null,
-    config.parserNotificationSecret, subscriptionPool, configurationCache);
+    config.parserNotificationSecret, subscriptionPool, configurationCache, recoveryJournal);
+  if(!recoveryJournal) app.log.warn("Controller-owned parser event recovery is disabled");
   const sunTimes = sunTimesSettings ? new SunTimesUpdater(pool, sunTimesSettings) : null;
   if(sunTimes) app.addHook("onClose", async () => { await sunTimes.stop(); });
   else app.log.warn("Sun-time fetching is disabled because LATITUDE and LONGITUDE are not configured");

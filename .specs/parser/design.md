@@ -217,7 +217,10 @@ The parser submits typed records to the loopback Controller/API at
 `{ eventId, type, record }` for `reading`, `unparsed`, and `connection` events.
 The Controller validates the event against the shared parser protocol, commits
 it through its event store, handles mapped notifications, and replies
-`{ accepted: true, changed, notificationsHandled: true }`. If an older
+`{ accepted: true, changed, notificationsHandled: true, persistence: "committed" }`.
+If Controller recovery storage is configured during a database outage, it
+returns `persistence: "staged"` after durable staging without claiming a
+change. If an older
 Controller omits `notificationsHandled`, the parser sends a separate `change`
 or `alert` notification after event acceptance. Status notifications report
 board state or the Controller/API link. Refresh delivery is best-effort.

@@ -5,7 +5,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import websocket from "@fastify/websocket";
 import type pg from "pg";
 import { authorize, hasTrustedSecret, validDatabaseId } from "./authorization.ts";
-import { databaseFailure } from "./errors.ts";
+import { databaseConnectionFailure, databaseFailure } from "./errors.ts";
 import { downloadHistory, recentHistoryKinds, type RecentHistoryKind } from "./history/download.ts";
 import { readParserDiagnostics } from "./parserDiagnostics.ts";
 import { ParserRequestError, requestParserTest, sendParserCommand, setParserMaintenance } from "./parserClient.ts";
@@ -14,10 +14,11 @@ import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict
 import { InitializationBoardNotFound, initializationNotification, storeInitializationStatus } from "./parserInitialization.ts";
 import { DailyScheduleBoardNotFound, dailyScheduleNotification, storeDailyScheduleStatus } from "./parserDailySchedule.ts";
 import { reconcileConfigurationAlerts } from "./configurationAlerts.ts";
-import { decodeRecoveryEvent } from "ezgreen-parser/events";
+import { decodeRecoveryEvent, type RecoveryJournal } from "ezgreen-parser/events";
 import { ParserEventStore } from "./parser/eventStore.ts";
 import { publishParserEvent } from "./parser/eventNotifications.ts";
 import { ParserEventProcessor } from "./parser/eventProcessor.ts";
+import { ParserEventRecovery } from "./parser/eventRecovery.ts";
 import { loadBoardRegistry } from "./parser/boardRegistry.ts";
 import type { BoardConfigurationCache } from "./parser/configurationCache.ts";
 import { environmentReadingChange, environmentReadingTopics, isEnvironmentReadingKind, isStateKind,
@@ -155,6 +156,7 @@ export async function createServer(
   parserNotificationSecret: string | null = null,
   subscriptionPool: pg.Pool = pool,
   configurationCache: BoardConfigurationCache | null = null,
+  recoveryJournal: RecoveryJournal | null = null,
 )
 {
   const app = fastify({
@@ -167,8 +169,15 @@ export async function createServer(
   const topicHub = new TopicHub(subscriptionPool, (message) => app.log.warn(message));
   const parserEventProcessor = new ParserEventProcessor(parserEventStore,
     (event, changed) => publishParserEvent(pool, topicHub, event, changed));
+  const recovery = recoveryJournal ? new ParserEventRecovery(parserEventProcessor, recoveryJournal, databaseConnectionFailure, (error) => {
+    topicHub.reportDatabaseFailure(error);
+    const code = error instanceof Error && "code" in error && typeof error.code === "string" &&
+      /^[A-Z0-9_]{1,32}$/.test(error.code) ? error.code : error instanceof Error ? error.name : "UNKNOWN";
+    app.log.error({ code }, "Parser event recovery failed");
+  }) : null;
   app.decorate("topicHub", topicHub);
   app.addHook("onClose", async () => {
+    await recovery?.close();
     await parserEventProcessor.flush();
     await parserEventStore.flush();
     topicHub.close();
@@ -179,6 +188,15 @@ export async function createServer(
       finally { await pool.end(); }
     }
   });
+  if(recovery)
+  {
+    try { await recovery.start(); }
+    catch(error)
+    {
+      await app.close();
+      throw error;
+    }
+  }
   app.get("/health", async () => ({ status: "ok" }));
   app.get("/internal/subscriptions", {
     websocket: true,
@@ -282,8 +300,9 @@ export async function createServer(
       }
       try
       {
-        const changed = await parserEventProcessor.process(event);
-        return { accepted: true, changed, notificationsHandled: true };
+        const result = recovery ? await recovery.submit(event)
+          : { changed: await parserEventProcessor.process(event), persistence: "committed" };
+        return { accepted: true, ...result, notificationsHandled: true };
       }
       catch(error)
       {

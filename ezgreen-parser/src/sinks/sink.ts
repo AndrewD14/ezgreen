@@ -44,6 +44,7 @@ export interface ControllerEventResult
 {
   changed: boolean;
   notificationsHandled: true;
+  persistence?: "committed" | "staged";
 }
 
 /** Return false for an unchanged reading; reject on failure to stop later sinks. */

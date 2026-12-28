@@ -170,8 +170,11 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   events immediately notify existing clients once per outage, without claiming
   a non-connection write error is an outage. Committing and publishing parser
   events now share a per-board processing boundary, while different boards can
-  progress independently. Durable staging, replay, and recovery reconciliation
-  remain.
+  progress independently. With a private Controller recovery directory
+  configured, recognized connection failures stage parser events durably and
+  replay them per board after recovery or restart; responses identify staged
+  acceptance. Linux storage validation and sustained throughput testing, user
+  change staging, recovery reconciliation, and board synchronization remain.
 - [ ] **CT-026 Parser database gateway.** Authenticate parser requests to
   Controller endpoints for board-registry/configuration snapshots, event
   submission, and command outcomes. The Controller owns all database

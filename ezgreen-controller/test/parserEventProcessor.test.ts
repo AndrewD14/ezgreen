@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { RecoveryEvent } from "ezgreen-parser/events";
+import type { ConnectionRecord, RecoveryEvent } from "ezgreen-parser/events";
 import { describe, expect, it, vi } from "vitest";
 import { ParserEventProcessor } from "../src/parser/eventProcessor.ts";
 
@@ -19,7 +19,7 @@ describe("parser event processing", () =>
     const first = connection("first");
     const next = connection("first");
     const other = connection("other");
-    const store = { reading: vi.fn(), unparsed: vi.fn(), connection: vi.fn(async () => {}) };
+    const store = { reading: vi.fn(), unparsed: vi.fn(), connection: vi.fn(async (_record: ConnectionRecord, _id?: string) => {}) };
     const publish = vi.fn(async (event: RecoveryEvent) => { if(event.id === first.id) await blocked; });
     const processor = new ParserEventProcessor(store, publish);
     try

@@ -207,7 +207,10 @@ Controller/API listener (default parser URL `http://127.0.0.1:8781/internal/pars
 Record submissions use `{ eventId, type, record }` for `reading`, `unparsed`,
 or `connection`. The Controller commits the record and handles its mapped
 notifications, then responds with `{ accepted: true, changed,
-notificationsHandled: true }`. An updated parser sends a separate notification
+notificationsHandled: true, persistence: "committed" }`. With a Controller
+recovery directory configured, a recognized database connection failure
+instead returns `persistence: "staged"` only after the journal is flushed; no
+change is claimed until replay. An updated parser sends a separate notification
 only when an older Controller omits `notificationsHandled`. `change` carries `board`,
 `kind`, `key`, `item`, and `at`; `alert` carries
 `source`, `board`, `kind`, `key`, `message`, `at`, and optional board-error
@@ -215,9 +218,11 @@ only when an older Controller omits `notificationsHandled`. `change` carries `bo
 validate these payloads, handle duplicate or missed notifications safely,
 and return a successful HTTP status after accepting an event. The current
 record route decodes events with the shared parser protocol and persists them
-through `src/parser/eventStore.ts`; a database failure is returned to the
-parser, whose local retry journal is transitional. Controller-owned durable
-outage staging remains CT-025.
+through `src/parser/eventStore.ts`. If Controller recovery storage is not
+configured or staging fails, the failure is returned to the parser. Its local
+retry journal remains transitional and handles Controller outages. Controller
+recovery currently covers parser records only; user changes and subsequent
+configuration reconciliation remain CT-025.
 The parser sends a separate `PARSER_NOTIFICATION_SECRET` in
 `x-ezgreen-parser-secret` and refuses redirects. The controller endpoint and
 verification of this secret now reject invalid identities and malformed event

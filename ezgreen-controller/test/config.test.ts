@@ -17,6 +17,12 @@ describe("controller configuration", () =>
     expect(config.parserUrl.href).toBe("http://127.0.0.1:8782/");
     expect(config.parserApiSecret).toBeNull();
     expect(config.parserNotificationSecret).toBeNull();
+    expect(config.recoveryDirectory).toBeNull();
+  });
+
+  it("accepts only an absolute recovery directory when configured", () =>
+  {
+    expect(() => configFromEnv({ ...valid, CONTROLLER_RECOVERY_DIR: "relative" })).toThrow("CONTROLLER_RECOVERY_DIR");
   });
 
   it.each(["0.0.0.0", "localhost", "::", "192.168.1.1"])("rejects a non-supported bind host %s", (host) =>

@@ -287,9 +287,12 @@ export class ParserControllerClient
       throw error;
     }
     if(!isRecord(body) || body.accepted !== true || typeof body.changed !== "boolean" ||
-      (body.notificationsHandled !== undefined && body.notificationsHandled !== true))
+      (body.notificationsHandled !== undefined && body.notificationsHandled !== true) ||
+      (body.persistence !== undefined && body.persistence !== "committed" && body.persistence !== "staged") ||
+      (body.persistence === "staged" && (body.changed || body.notificationsHandled !== true)))
       throw new Error("Controller returned an invalid parser event result");
-    if(body.notificationsHandled === true) return { changed: body.changed, notificationsHandled: true };
+    if(body.notificationsHandled === true) return { changed: body.changed, notificationsHandled: true,
+      ...(body.persistence === undefined ? {} : { persistence: body.persistence }) };
     return body.changed;
   }
 }

@@ -1,3 +1,5 @@
+import { isAbsolute } from "node:path";
+
 export interface ControllerConfig
 {
   host: "127.0.0.1";
@@ -6,6 +8,7 @@ export interface ControllerConfig
   parserApiSecret: string | null;
   parserNotificationSecret: string | null;
   websiteSecret: string;
+  recoveryDirectory: string | null;
   database: { host: string; port: number; database: string; user: string; password: string };
 }
 
@@ -59,6 +62,9 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ControllerC
     throw new Error("PARSER_NOTIFICATION_SECRET must contain 32 to 256 printable ASCII characters without spaces");
   if(parserNotificationSecret && (parserNotificationSecret === websiteSecret || parserNotificationSecret === parserApiSecret))
     throw new Error("PARSER_NOTIFICATION_SECRET must differ from the website and parser API secrets");
+  const recoveryDirectory = env.CONTROLLER_RECOVERY_DIR || null;
+  if(recoveryDirectory && (!isAbsolute(recoveryDirectory) || recoveryDirectory.includes("\0")))
+    throw new Error("CONTROLLER_RECOVERY_DIR must be an absolute path");
   const databaseHost = required(env, "PGHOST");
   const localSocket = databaseHost.startsWith("/") && !databaseHost.startsWith("//") && !databaseHost.includes("\0");
   if(!["localhost", "127.0.0.1", "::1"].includes(databaseHost) && !localSocket)
@@ -72,6 +78,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ControllerC
     parserApiSecret,
     parserNotificationSecret,
     websiteSecret,
+    recoveryDirectory,
     database: {
       host: databaseHost, port: port(env.PGPORT ?? "5432", "PGPORT"),
       database: required(env, "PGDB"), user: required(env, "PGUSER"), password: required(env, "PGPASS"),

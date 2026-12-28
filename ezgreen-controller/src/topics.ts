@@ -1,6 +1,7 @@
 import type pg from "pg";
 import type WebSocket from "ws";
 import { hasRole, validDatabaseId } from "./authorization.ts";
+import { databaseConnectionFailure } from "./errors.ts";
 
 interface Subscriber
 {
@@ -18,14 +19,6 @@ function validTopic(topic: unknown): topic is string
   if(typeof topic !== "string") return false;
   if(["dashboard", "plant", "environment", "alert"].includes(topic)) return true;
   return topic.startsWith("plant/") && validDatabaseId(topic.slice(6));
-}
-
-function databaseConnectionFailure(error: unknown): boolean
-{
-  if(!(error instanceof Error) || !("code" in error) || typeof error.code !== "string") return false;
-  return error.code.startsWith("08") ||
-    ["ECONNREFUSED", "ECONNRESET", "EPIPE", "ETIMEDOUT", "EHOSTUNREACH", "ENOTFOUND",
-      "57P01", "57P02", "57P03", "57P04"].includes(error.code);
 }
 
 /** Manages the controller-to-website side of authorized refresh subscriptions. */
