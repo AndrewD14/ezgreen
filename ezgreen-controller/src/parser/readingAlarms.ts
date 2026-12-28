@@ -4,6 +4,8 @@ import type { ReadingRecord } from "ezgreen-parser/events";
 type Queryable = Pick<pg.Pool, "query">;
 type Measurement = "temperature" | "humidity" | "luminosity" | "moisture";
 
+const unavailableMoistureWarnings = new Set<string>();
+
 export interface AlarmReading
 {
   measurement: Measurement;
@@ -43,6 +45,15 @@ export async function checkReadingAlarms(database: Queryable, reading: AlarmRead
   if(alarms.rows.length === 0)
   {
     if(onlyAlarm !== undefined) throw new Error("Enabled alarm disappeared during recheck");
+    return false;
+  }
+  if(reading.measurement === "moisture")
+  {
+    if(!unavailableMoistureWarnings.has(reading.id))
+    {
+      console.warn(`[alarms] moisture evaluation unavailable for plant ${reading.id}: reading calibration was not captured`);
+      unavailableMoistureWarnings.add(reading.id);
+    }
     return false;
   }
   const latest = await database.query<{ value: number }>(`

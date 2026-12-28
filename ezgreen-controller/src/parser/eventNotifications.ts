@@ -88,7 +88,7 @@ async function publishReadingEvent(
   async function hasReadingAlarm(pool: pg.Pool, record: Extract<RecoveryEvent, { type: "reading" }>["record"]): Promise<boolean>
   {
     const reading = alarmReading(record);
-    if(!reading) return false;
+    if(!reading || reading.measurement === "moisture") return false;
     const column = reading.resource === "plant" ? "plant_id" : "zone_id";
     const result = await pool.query<{ present: boolean }>(`
       SELECT EXISTS (SELECT 1 FROM alarms WHERE ${column} = $1::bigint

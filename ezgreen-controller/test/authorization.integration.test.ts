@@ -2139,6 +2139,42 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
+  it("reports unavailable moisture alarm evaluation and refuses to enable it", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('moisture-alarm-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const plant = (await pool.query(`INSERT INTO plants (name, device, plant)
+        VALUES ('moisture-alarm-plant', 'moisture-alarm-board', 1) RETURNING id`)).rows[0].id;
+      const alarm = (await pool.query(`INSERT INTO alarms (name, measurement, plant_id, low_value, high_value, enabled)
+        VALUES ('moisture-alarm-unavailable', 'moisture', $1, 20, 70, false) RETURNING id`, [plant])).rows[0].id;
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const config = await app.inject({ method: "GET", url: "/internal/environment/config", headers });
+      expect(config.json().alarms.find((item) => item.id === alarm)).toMatchObject({
+        enabled: false, evaluationIssue: "moisture_calibration_unavailable",
+      });
+      const result = await app.inject({ method: "POST", url: `/internal/alarms/${alarm}/enable`, headers });
+      expect(result.statusCode).toBe(409);
+      expect(result.json().error.code).toBe("moisture_calibration_unavailable");
+      expect((await pool.query("SELECT enabled FROM alarms WHERE id = $1", [alarm])).rows).toEqual([{ enabled: false }]);
+      expect((await pool.query("SELECT id FROM alerts WHERE alarm_id = $1", [alarm])).rows).toEqual([]);
+      const alert = (await pool.query(`INSERT INTO alerts (kind, message, alarm_id, plant_id)
+        VALUES ('alarm', 'unverified moisture alert', $1, $2) RETURNING id`, [alarm, plant])).rows[0].id;
+      const open = await app.inject({ method: "GET", url: "/internal/alerts/open", headers });
+      expect(open.json().alerts.find((item) => item.id === alert)).toMatchObject({
+        evaluationIssue: "moisture_calibration_unavailable",
+      });
+    }
+    finally { await app.close(); }
+  });
+
   it("atomically disables or soft-deletes an alarm and closes its open alert", async () =>
   {
     const pool = createPool({ ...settings, database });

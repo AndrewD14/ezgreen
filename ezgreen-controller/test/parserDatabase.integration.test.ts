@@ -991,13 +991,12 @@ describe.skipIf(!enabled)("database migrations", () =>
       expect(alerts.rows).toEqual([
         { alarm_id: alarm("zone alarm"), kind: "alarm", category: "custom_alarms",
           reading_value: 85, range_low: 60, range_high: 80, closed_at: null },
-        { alarm_id: alarm("plant alarm"), kind: "alarm", category: "custom_alarms",
-          reading_value: 15, range_low: 20, range_high: 70, closed_at: null },
         { alarm_id: alarm("humidity alarm"), kind: "alarm", category: "custom_alarms",
           reading_value: 20, range_low: 30, range_high: 70, closed_at: null },
         { alarm_id: alarm("light alarm"), kind: "alarm", category: "custom_alarms",
           reading_value: 600, range_low: 100, range_high: 500, closed_at: null },
       ]);
+      await pool.query(`INSERT INTO alerts (kind, message, alarm_id) VALUES ('alarm', 'unverified', $1)`, [alarm("plant alarm")]);
       expect(await sink.reading(reading("gZ;1;8000;3", 3, { zoneId: zone }), randomUUID())).toBe(true);
       expect(await sink.reading(reading("pm;1;2000;0;3", 3, { plantId: plant }), randomUUID())).toBe(true);
       expect(await sink.reading(reading("gH;1;3000;3", 3, { zoneId: zone }), randomUUID())).toBe(true);
@@ -1007,10 +1006,12 @@ describe.skipIf(!enabled)("database migrations", () =>
         WHERE alarm_id = ANY($1::bigint[]) ORDER BY id`, [alarms.rows.map((row) => row.id)]);
       expect(alerts.rows).toEqual([
         { alarm_id: alarm("zone alarm"), closing_reason: "in_range" },
-        { alarm_id: alarm("plant alarm"), closing_reason: "in_range" },
         { alarm_id: alarm("humidity alarm"), closing_reason: "in_range" },
         { alarm_id: alarm("light alarm"), closing_reason: "in_range" },
+        { alarm_id: alarm("plant alarm"), closing_reason: null },
       ]);
+      expect((await pool.query("SELECT closed_at FROM alerts WHERE alarm_id = $1", [alarm("plant alarm")])).rows)
+        .toEqual([{ closed_at: null }]);
       expect(await sink.reading(reading("gZ;1;9900;4", 4, {}), randomUUID())).toBe(true);
       expect((await pool.query("SELECT count(*)::int AS count FROM alerts WHERE alarm_id = $1", [alarm("zone alarm")])).rows[0].count).toBe(1);
       await pool.query(`ALTER TABLE alerts ADD CONSTRAINT alarm_reading_test_reject CHECK (kind <> 'alarm') NOT VALID`);
