@@ -171,7 +171,7 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   Progress: plant-board settings and active assignments can be loaded as a
   consistent, validated command plan with the corresponding planned moisture
   identities; missing moisture sensors are omitted and reported. Automated
-  watering and tank-level hardware are deferred. A separate environmental
+  watering and tank-level hardware are not yet included. A separate environmental
   configuration planner combines zones, expanders, sensors, equipment, settings,
   and schedules in one database snapshot. Missing settings or unusable automatic
   schedule times fail explicitly; fallback sun times and omitted hardware are
@@ -228,12 +228,14 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   do not monitor boards without enabled in-scope sensors (PAR-034).
   Progress: raw output resets the watchdog; live diagnostics exposes its
   status, and the Controller reconciles alerts while diagnostics is available.
-  Refreshing eligibility after configuration changes and durable outage
-  handling remain.
-- [x] **PT-059 Deferred watering protocol.** Keep watering and tank-level
-  command definitions for the later design, but do not configure, control, or
-  test pumps, valves, or tank-level sensors now. Soil-moisture configuration,
-  readings, and developer tests remain in scope.
+  Refreshing eligibility after configuration changes, including configured
+  tank sensors, and durable outage handling remain.
+- [ ] **PT-059 Watering and tank configuration.** Support the documented
+  commands and readings for explicitly configured watering and tank hardware,
+  without inventing configuration or commands when no setting exists. The
+  Controller supplies committed configuration; the website and mobile app do
+  not expose controls to populate it yet. The current plant plan excludes this
+  hardware and needs implementation and simulator tests before deployment.
 
 ## 6. Event submission
 
@@ -300,7 +302,7 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   disconnects. It does not yet know when an error clears, and error details
   without parsed source fields cannot identify distinct sources. The opt-in
   local API now exposes Controller/API link status rather than parser database
-  state. Clear handling and initialized board state remain to be implemented. `dfcfg` and
+  state. Initialization phase is exposed; clear handling remains. `dfcfg` and
   `cfgok` are retained as the latest reported configuration status.
 - [ ] **PT-075 Remove parser-owned recovery files.** Remove the parser's local
   recovery journal and queue. During a PostgreSQL outage, the Controller/API

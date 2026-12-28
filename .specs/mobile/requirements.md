@@ -5,10 +5,10 @@ implementation.
 
 Companion design: [design.md](design.md). Tasks: [tasks.md](tasks.md).
 
-**Current scope:** Soil-moisture monitoring remains in scope. Automated
-watering, pumps, valves, and tank-level monitoring are deferred pending their
-design. References to those controls and displays below describe future work,
-not features to implement now.
+**Current scope:** Soil-moisture monitoring remains in scope. The Controller
+and parser will support explicitly configured watering and tank hardware, but
+mobile controls for populating those settings are not in scope yet.
+References to those controls below describe future client work.
 
 ## Purpose and constraints
 
@@ -33,7 +33,7 @@ without copying the website layout.
 
 | ID | Screen | Requirement |
 | --- | --- | --- |
-| MOB-010 | Dashboard | Show current temperature and humidity prominently above their respective charts, with units and timestamps. Include the same day/night history, today's sun times, and attention summary as WEB-020–023. Show the required attribution wherever sun times appear (WEB-007). History navigation follows the dashboard user action below. |
+| MOB-010 | Dashboard | Show each zone's temperature and humidity separately, with units, timestamps, correctly labelled lines, and expandable/collapsible history sections. Include the same day/night history, today's sun times, and attention summary as WEB-020–023. Show required sun-time attribution (WEB-007). |
 | MOB-011 | Plants | List only active plants as cards, with image, name, moisture, freshness and status indicators. Authorized users can add a plant on a separate Add plant screen and remove a plant from its card, with the same effect as on the website (WEB-030–032, WEB-039). Actions follow the Plants user actions below. |
 | MOB-012 | Plant history | List active and deleted plants, filter by status, open plant details, and allow authorized restoration with the website's hardware conflict rules (WEB-033–034). |
 | MOB-013 | Plant detail | Show the plant's picture, name, current moisture, target range, watering status, equipment assignments, and moisture and watering history. Authorized users can change the picture and name, adjust the moisture range, turn watering on or off, add, change, or remove the moisture sensor, clear errors, and soft delete the plant, with the same effects as on the website (WEB-035–038). Deleted plants show history and eligible restore instead of active controls. Actions follow the Plant detail user actions below. |
@@ -106,7 +106,7 @@ Developers only. Same results as the website (WEB-084–089).
 | MOB-017 | Saves a new or edited board or device on Config. | Rejects invalid values and keeps the old ones. Otherwise saves and sends the configuration to the board. |
 | MOB-017 | Taps Test on Config. | Shows that request's reply, error, or timeout. |
 | MOB-017 | Taps Disable or Enable on a device or board. | Same effect as on the website; readings from it show or lose the disabled indicator. |
-| MOB-017 | Taps Remove on a board or device. | Asks for confirmation. If the user confirms, the board's devices are flagged as having no board, or the device is removed and its assignment released. If the user cancels, nothing changes. |
+| MOB-017 | Taps Remove on a board or device. | Asks for confirmation. On board removal, devices are flagged as having no board and sensors lose their board and port but retain plant or zone assignments. Removing a device releases its assignment. Canceling changes nothing. |
 | MOB-017 | Calibrates a moisture or water-level sensor. | Stores the values once the board reports them. |
 
 ## Live updates and connection state
@@ -122,17 +122,10 @@ Developers only. Same results as the website (WEB-084–089).
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| MOB-030 | The app shall provide a global alert indicator and an Alerts screen for open alerts and history, using the same alerts as the website (WEB-060–063), such as board errors and disconnections, maintenance pauses, database or parser failures, triggered alarms, and informational events like a heater turning on or switching to stage 2. The full alert list and its categories are an open decision. Each alert shall identify the problem, when it occurred, its status, and the affected resource when known. New alerts shall be added to the Alerts screen while any signed-in screen is open; whether a popup notification is also shown follows MOB-032 and MOB-033. | A new board error is listed on the Alerts screen without reloading; an alert that opened and cleared while the phone was offline is available in history after reconnecting. |
+| MOB-030 | The app shall show all alarms and alerts as in-app banners and provide a global alert indicator and Alerts screen for open alerts and history, using the website's alerts (WEB-060–063). Each alert identifies the problem, time, status, type and category, and affected resource when known. Warnings can update live but never generate notification popups, sounds, or vibrations. Notification preferences do not hide in-app banners or history. | A new board error appears without reloading; a warning refreshes without a notification; alerts missed while offline remain available in history. |
 | MOB-031 | Authorized users shall be able to acknowledge alerts and clear eligible board errors on the Alerts screen, and create, edit, enable, disable, or soft-delete alarms on the Environment screen (MOB-014). Acknowledging an alert shall not imply the underlying problem was fixed. Clearing a board error shall use the same server-side operation and outcome reporting as the website (WEB-061–062). | Acknowledging an active error does not clear it on the board. A failed board-clear command is reported as such, and changes made on either client are reflected on the other. |
-| MOB-032 | While the app is closed or in the background, it shall still deliver notifications for alerts in categories designated as important (error alerts). Other categories, such as informational alerts, shall notify only while the app is open. Both are subject to the user's notification preferences (MOB-033). Background delivery shall use a mechanism separate from the foreground WebSocket and shall not keep the app's screens or live connection running. If the user force stops the app in Android settings, nothing from the app shall run in the background: no notifications, scheduled checks, or services, until the user opens the app again. Tapping a notification shall open the corresponding alert only after sign-in and permission checks. The Alerts screen and history shall work even if notification permission is denied, background delivery is unavailable, or the app was force stopped. | With the app swiped closed and notifications turned on, a new error alert in an important category produces a notification, but an informational alert does not. After a force stop, no notification arrives and nothing from the app runs until it is opened; the missed alerts then appear on the Alerts screen. A notification never bypasses sign-in or authorizes a board action. |
-| MOB-033 | Each user shall be able to choose which alert categories notify them, and shall be able to turn off all notifications at once. A category that is turned off shall never produce a notification popup, banner, sound, or vibration, whether the app is open, in the background, or closed; its alerts only appear on the Alerts screen and in alert history when the user visits them. With all notifications turned off, the app shall not notify the user at all. The categories are not yet defined (see open decisions). Preferences are per user account: they shall be stored on the server and apply on every phone that account signs in to. Only alert categories the user is authorized to see shall be offered. Each category shall use its own Android notification channel, so the Android system settings show the same categories. Turning a category or all notifications off in Android settings shall be respected the same way, and the app shall show it as off and explain how to turn it back on. | A user who turns off a category gets no popup for its alerts on any phone signed in to their account, with the app open or closed, but finds those alerts on the Alerts screen. A user who turns off all notifications is never notified, including for important error alerts. A regular user is not offered categories they cannot see. |
-
-Background delivery of important alerts is required (MOB-032); which mechanism
-delivers it is an open decision. Google sign-in does not approve cloud push;
-background delivery and remote access remain separate decisions (API-001,
-API-005). On Android, a force
-stop already blocks push messages and scheduled work for the app until it is
-opened again, which matches MOB-032.
+| MOB-032 | Notifications are best-effort: the Controller can deliver to an authorized app only while it is listening. Users choose which categories may notify while the app is closed. No listening app means no delivery or repeated retries; no separate push service or guaranteed closed-app delivery is required. Respect device notification permissions, silent settings, and force stop. Notification taps require sign-in and authorization, and missed alerts remain in history. | A listening app can receive an alert allowed by the user's preferences and device settings; an absent or force-stopped app receives no repeated attempts and can read missed alerts after reopening. |
+| MOB-033 | Each user shall choose authorized alert categories that notify them, which of those may notify while the app is closed, and an all-notifications switch. Initial categories are plants, temperature, windows, custom alarms, and reading errors. Account preferences apply on each signed-in phone; device notification permissions, channels, and silent settings are also respected. These controls suppress notifications, not in-app alert banners or stored history. Warnings never notify. | A disabled category produces no popup, sound, or vibration but still appears in in-app banners and history. Device settings are not bypassed. |
 
 ## Mobile usability
 
@@ -155,21 +148,9 @@ opened again, which matches MOB-032.
 
 | Topic | Decision still needed |
 | --- | --- |
-| Alert list and categories | Every alert the system raises, the category each belongs to (for example error versus informational, where a heater turning on or switching to stage 2 is informational), and which categories are important enough to notify while the app is closed (MOB-032). Shared with the website alarm rules decision. |
-| Background delivery | Which mechanism delivers important alerts while the app is closed, whether it must work only on the local network or also away from it, acceptable delay, and behavior when the phone cannot reach the server. Google sign-in does not imply approval of cloud push or remote access. Candidate options are listed below. |
+| Alert mapping | Map each alert to its type and initial category and finalize notification presentation. |
 | Android versions and distribution | Minimum supported Android version and how users install and update the app. |
 | Server setup and sign-in | How the app finds or is configured with the greenhouse server, securely completes Google sign-in, and manages its session. |
-
-### Background notification options
-
-Battery cost below is relative and must be confirmed by testing on a real phone.
-
-| Option | Battery cost | Fit with local-only (API-001, API-005) | Trade-offs |
-| --- | --- | --- | --- |
-| Firebase Cloud Messaging | Lowest; Android shares one system push connection across all apps. | Conflicts: notifications pass through Google's cloud. | Works off the greenhouse network, but requires approving a cloud dependency and outbound access from the server. |
-| Self-hosted push (UnifiedPush with an ntfy server on the greenhouse server) | Moderate; the phone holds its own persistent connection, with cost depending on its keepalive and network. | Fits. | Works only while the phone can reach the server (greenhouse network) unless remote access is added. Requires an extra service and the distributor app on the phone. |
-| App-held background WebSocket (foreground service) | Highest; keeps a connection and radio wakeups going at all times. | Fits. | Requires a permanent notification and must not restart itself after a force stop. Not recommended. |
-| Periodic background check (WorkManager) | Low. | Fits. | Runs at most every 15 minutes, and Android may delay it further when idle, so alerts can arrive late. |
 
 ## Verification expectations
 
@@ -210,12 +191,12 @@ Battery cost below is relative and must be confirmed by testing on a real phone.
 - Verify notification preferences: a category turned off on one phone stays
   off on another phone signed in to the same account, produces no popup with
   the app open or closed, and still appears on the Alerts screen. With all
-  notifications off, no alert notifies, including important errors. A category
+  notifications off, no alert notifies, including error alerts. A category
   turned off in Android settings shows as off in the app (MOB-033).
-- With the app swiped closed, verify an important alert notifies and an
-  informational one does not. After a force stop, verify no notification
-  arrives and no app work runs until the app is opened, and that the missed
-  alerts then appear on the Alerts screen (MOB-032).
+- Verify an allowed alert is delivered only when the app is listening and the
+  relevant closed-app preference and device settings permit it. An absent or
+  force-stopped app receives no repeated attempts; missed alerts appear in
+  history after reopening (MOB-032).
 - Verify soft delete and restore, and that rejected or unconfirmed control
   actions are not shown as successful or resent on reconnect.
 - Test the main flows on a phone-width Android device with large text, TalkBack,

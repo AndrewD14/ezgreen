@@ -6,8 +6,9 @@ choices are not treated as approved.
 
 Tasks: [tasks.md](tasks.md).
 
-Soil-moisture views remain in scope. Watering automation and tank-level
-controls and displays described below are deferred pending design.
+Soil-moisture views remain in scope. The backend will support explicitly
+configured watering and tank hardware, but mobile controls for populating
+those settings remain out of scope.
 
 ## Application shape and trust boundary
 
@@ -138,18 +139,15 @@ keeps live refresh out of a permanent background service.
 
 ## Alerts and notification preferences
 
-The Alerts screen and history are the durable in-app source of truth. A user
-preference suppresses popups, banners, sounds, and vibration for a disabled
-category whether the app is open or closed. A global mute suppresses all
-notifications, including important errors. Suppression never deletes or hides
-the alert from the Alerts screen/history.
+The Alerts screen and history are the durable in-app source of truth. Alarms
+and alerts show in-app banners regardless of notification preferences. A user
+preference or global mute suppresses notification popups, sounds, and vibration
+without deleting or hiding alerts. Warnings can update live but never notify.
 
 When notifications are enabled:
 
-- Error categories designated important can be delivered while the app is
-  backgrounded or normally closed, using a separate background delivery
-  mechanism.
-- Informational notifications are foreground-only.
+- A user chooses which categories may notify while the app is closed; delivery
+  requires an authorized listening app and is best-effort.
 - Per-account category preferences and the all-notifications switch apply on
   all phones signed into that account.
 - Android notification channels expose category controls. The app reads
@@ -162,21 +160,15 @@ After Android force stop, no app-owned service or scheduled task runs and no
 notification is expected until the user opens the app again. On the next open,
 the app fetches missed alerts from server history.
 
-The background delivery technology is unresolved. Firebase Cloud Messaging
-uses Google's cloud and requires a separate decision from Google sign-in; self-hosted
-push requires a reachable server and additional phone/server setup; a
-permanent app-owned socket is not recommended; periodic WorkManager checks
-trade latency for lower activity. The final choice depends on whether alerts
-must work off the greenhouse LAN and the acceptable delay.
+The Controller does not repeatedly send notifications to an absent listener.
+No independent push service or guaranteed closed-app delivery is assumed.
+Device silent and notification settings must be respected.
 
 ## Unresolved design decisions
 
 - Android minimum version and app installation/update method.
 - How users configure/discover the greenhouse server and sign in.
-- Complete alert taxonomy and which categories count as important.
-- Background delivery mechanism, off-LAN behavior, and latency target.
-- Exact notification preferences UI and category definitions; alert count/
-  indicator behavior for disabled categories also needs confirmation.
+- Individual alert-to-category mappings and notification preferences UI.
 - Final side-menu labels, icons, and regular-user capability matrix.
 
 ## Requirement traceability

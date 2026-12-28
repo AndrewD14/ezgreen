@@ -6,10 +6,10 @@ has no implementation yet.
 
 Companion design: [design.md](design.md). Tasks: [tasks.md](tasks.md).
 
-**Current scope:** Soil-moisture monitoring remains in scope. Automated
-watering, pumps, valves, and tank-level monitoring are deferred pending their
-design. References to those controls and displays below describe future work,
-not features to implement now.
+**Current scope:** Soil-moisture monitoring remains in scope. The Controller
+and parser will support explicitly configured watering and tank hardware, but
+website controls for populating those settings are not in scope yet.
+References to those controls below describe future client work.
 
 ## Purpose
 
@@ -84,7 +84,7 @@ implementation.
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| WEB-020 | The dashboard shall display the current greenhouse temperature and humidity in large, prominent text with units above their respective charts. Each measurement's daily day and night averages over the last 30 days shall be shown as a chart and table, viewed in seven-day windows. Prefer scrolling within the chart to move through history; if chart scrolling is not practical, provide Previous and Next buttons to change the displayed week. | A user can read the current temperature above the temperature chart and the current humidity above the humidity chart at a glance. History navigation follows the user action below. |
+| WEB-020 | The dashboard shall display current temperature and humidity separately for each zone, with units and correct zone labels. Daily day and night averages over the last 30 days shall remain separate per zone, with correctly labelled lines in the grid/chart and expandable or collapsible zone history sections, viewed in seven-day windows. Prefer scrolling within the chart to move through history; if chart scrolling is not practical, provide Previous and Next buttons. | A user can identify each zone's current values and history without mistaking another zone's readings for its own. |
 | WEB-021 | Day and night shall be split by that date's stored sunrise and sunset. Where a date has no sun times, the split shall fall back to 06:00–18:00 local time, and those days shall be marked. | Each day's day and night averages match the sun times the boards were using. |
 | WEB-022 | The dashboard shall show today's sunrise and sunset and the current time. | A user can see today's daylight window at a glance. |
 | WEB-023 | The dashboard shall summarize anything needing attention: open alerts and board errors, disconnected boards, and plants out of their moisture range. | A user opening the site sees problems without visiting each page. |
@@ -186,7 +186,7 @@ the chart history.
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| WEB-060 | The website shall show open alerts: board errors, board disconnections, maintenance pauses, database or parser failures (PAR-017, PAR-027), and triggered alarms. New alerts shall appear live. | A board error or outage reaches users on any open page without reloading. |
+| WEB-060 | The website shall show alarms and alerts as in-app banners and list open alerts, including board errors, board disconnections, maintenance pauses, database or parser failures (PAR-017, PAR-027), and triggered alarms. Warnings are shown as warnings and can refresh live, but never generate notification popups, sounds, or vibrations. Notification preferences do not hide in-app alert banners or history. | A board error or outage reaches users on any open page without reloading; a warning refreshes without a notification. |
 | WEB-061 | Authorized users shall be able to acknowledge alerts and clear board errors; clearing a board error also sends the board's clear-error command. | A cleared error stops showing as open, and the board is told to clear it. |
 | WEB-062 | Alarms are managed on the Environment page (WEB-047). Alerts opened by alarms shall show which alarm and measurement triggered them, the reading, and the alarm's range. | An alert from a zone 1 temperature alarm shows the zone, the reading, and the acceptable range. |
 | WEB-063 | Alert and alarm history shall be kept and viewable (WEB-050). | A user can see what went wrong last night after it has cleared. |
@@ -211,7 +211,7 @@ so a board can be disabled for swapping or removed from the same place.
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| WEB-080 | Developers shall be able to add, edit, enable, disable, and remove boards on the Config page: board ID (its udev symlink path, which is also the port path the parser opens), name, type (plant, environmental, window), and baud rate (PAR-010, PAR-021). Disabling a board stops reading from its port and releases the port so the board can be safely unplugged for swapping or repair (WEB-073, API-023); enabling it resumes the connection and the board is initialized again (PAR-030). Removing a board soft deletes it (WEB-009) and flags every device on it as having no board, so neither the parser nor the Controller/API sends their configuration or reading requests anywhere, and every page shows them as having no board; they keep their names, settings, and plant or zone assignments until a developer moves them to another board or removes them. | A new or replacement board is registered without editing files, and the parser connects to it. After a board is removed, each of its devices is listed with a "no board" flag and is not read. |
+| WEB-080 | Developers shall be able to add, edit, enable, disable, and remove boards on the Config page: board ID (its udev symlink path, which is also the port path the parser opens), name, type (plant, environmental, window), and baud rate (PAR-010, PAR-021). Maintenance stops reading and releases the port while retaining sensor settings and assignments; resuming reinitializes the board. Removing a board soft deletes it (WEB-009), flags its devices as having no board, and detaches its sensors from board and port while retaining their plant or zone assignments. No detached device is configured or read. Config and the relevant plant or environment pages show the missing-board/port indicator. | Maintenance retains configuration. After removal, a moisture sensor remains assigned to its plant and a temperature sensor to its zone, but each shows that its board and port are missing. |
 | WEB-081 | Developers shall be able to add, edit, enable, disable, and remove devices on the Config page: a name, the board, and its serial bus, IO-expander board, and port or relay. Configure a heater's stage count and, for two stages, the second stage's serial bus, IO-expander board, and relay as well. Device types are moisture sensors, water-level sensors, humidity/temperature sensors (with type and I2C address), luminosity sensors, water pumps, valves, fans, heaters, humidifiers, and lights. Disabling a device keeps it in the database but removes it from its board so it is no longer read or switched; enabling it sends it to the board again. Removing a device soft deletes it and releases any plant or zone assignment. | Registered devices become available to choose when adding plants and zones (WEB-032, WEB-045). A disabled device stops reporting and is shown as disabled. |
 | WEB-082 | Developers shall be able to calibrate moisture and water-level sensors on their Config page and store the calibration values. | A sensor can be calibrated and then assigned without touching the board directly. |
 | WEB-083 | Developers shall be able to set board-wide settings on a board's Config page: relay-expander counts and plant reading interval. | Board-wide settings are stored and sent to the board. |
@@ -241,7 +241,7 @@ so a board can be disabled for swapping or removed from the same place.
 | WEB-080, WEB-081 | Selects Enable on a device. | Saves it as enabled, sends it to its board again, and removes the disabled indicator once the board accepts it. |
 | WEB-080 | Selects Disable on a board. | Stops reading from the board's port and releases the port so the board can be safely unplugged (WEB-073), then marks all readings from its devices disabled (WEB-089). The button becomes Enable. |
 | WEB-080 | Selects Enable on a board. | Resumes the serial connection; the board is initialized again when it connects (PAR-030), and the disabled indicators are removed. |
-| WEB-080 | Selects Remove on a board. | Asks for confirmation. If the user confirms, soft deletes the board and flags every device on it as having no board, then returns to the Devices page. If the user cancels, nothing changes. |
+| WEB-080 | Selects Remove on a board. | Asks for confirmation. If confirmed, soft deletes the board, flags its devices as having no board, and detaches sensors from board and port while retaining plant or zone assignments. Shows the missing-board/port indication on affected pages and returns to Devices. If canceled, nothing changes. |
 | WEB-081 | Selects Remove on a device. | Asks for confirmation. If the user confirms, soft deletes the device, removes it from its board, releases any plant or zone assignment, and returns to the Devices page. If the user cancels, nothing changes. |
 | WEB-082 | Calibrates a moisture or water-level sensor. | Sends the calibration command and stores the resulting values once the board reports them. |
 
@@ -269,11 +269,8 @@ differ from these requirements in ways that must not carry over:
 | --- | --- |
 | Live topic mapping | Complete the mapping from stored changes to the agreed core and per-resource topics, including history and ADMIN views. |
 | Sign-in setup | Initial ADMIN bootstrap, approved-account onboarding, Google configuration, sessions, secure outage detection, passkey recovery, and HTTPS for the local network. |
-| Alarm rules | Alarms are acceptable ranges checked by the Controller/API (WEB-047). Still needed: whether alarm alerts count as important for mobile background notifications (MOB-032), and whether a reading must stay out of range for some time before an alert opens. |
 | Plant images | Users upload plant pictures (WEB-037). Still needed: where pictures are stored, accepted file types, maximum size, and whether to keep a smaller copy for the Plants page cards and the full-size picture for Plant detail. To be settled closer to finishing the code. |
-| Multiple zones | How the dashboard combines zones: greenhouse-wide averages, per zone, or both. |
 | Navigation | Final page labels, icons, and grouping in the navbar (WEB-016). |
-| Removing a board's devices | Whether devices left with no board after a board is removed should keep their plant or zone assignments (the current requirement, WEB-080) or be released. |
 
 ## Verification expectations
 

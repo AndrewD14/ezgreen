@@ -4,8 +4,9 @@ Implements [requirements.md](requirements.md) and [design.md](design.md) in
 `ezgreen-web`: a Next.js (App Router), React, TypeScript, and Tailwind CSS
 site whose server talks only to the Controller/API.
 
-Watering automation and tank-level controls and displays mentioned below are
-deferred pending design; soil-moisture monitoring remains in scope.
+Backend support for explicitly configured watering and tank hardware is in
+scope, but website controls for populating those settings are not yet in scope.
+Soil-moisture monitoring remains in scope.
 
 ## How to use this list
 
@@ -150,8 +151,9 @@ to use them (WEB-015).
   (CT-038); one shared formatting module converts every displayed
   temperature and converts entered temperatures and differentials back to
   °F before sending (WEB-017).
-- [B] **WT-036 Several zones on the dashboard.** Dashboard layout for more
-  than one zone (CT-039). Blocked on the "Multiple zones" decision.
+- [ ] **WT-036 Several zones on the dashboard.** Show each zone separately,
+  with correctly named lines in the grid/chart and expandable/collapsible
+  history sections (CT-039).
 
 ## 4. Deployment
 
@@ -220,6 +222,3 @@ phone and computer sizes in light and dark appearance.
 | --- | --- |
 | Plant images | WT-025 |
 | Navigation labels, icons, and grouping | WT-015 |
-| Multiple zones on the dashboard | WT-036 |
-| Alarm rules (important category, delay before alerting) | CT-051; the website shows whatever alerts it produces |
-| Removing a board's devices | CT-052; WT-031 shows whatever assignments it leaves |

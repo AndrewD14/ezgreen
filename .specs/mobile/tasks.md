@@ -4,8 +4,9 @@ Implements [requirements.md](requirements.md) and [design.md](design.md) in
 `ezgreen-mobile`: a React Native app built with Expo for Android that uses
 only the website server's client-facing routes and live connection.
 
-Watering automation and tank-level controls and displays mentioned below are
-deferred pending design; soil-moisture monitoring remains in scope.
+Backend support for explicitly configured watering and tank hardware is in
+scope, but mobile controls for populating those settings are not yet in scope.
+Soil-moisture monitoring remains in scope.
 
 ## How to use this list
 
@@ -110,29 +111,28 @@ effects as the matching website page.
   WT-034).
 - [ ] **MT-036 Temperature unit.** Same choice and conversions as WT-035,
   using the unit saved with the account (MOB-043).
-- [B] **MT-037 Several zones on the dashboard.** Same as WT-036, laid out
-  for phone width. Blocked on the "Multiple zones" decision.
+- [ ] **MT-037 Several zones on the dashboard.** Same as WT-036, laid out
+  for phone width, with separately labelled lines and collapsible history.
 
 ## 4. Alerts and notifications
 
 - [ ] **MT-030 Alerts screen.** Global indicator, open alerts and history,
   acknowledge, clear board error (MOB-030, MOB-031).
-- [ ] **MT-031 Notification settings.** Per-category switches and the
-  all-off switch stored on the server; only categories the user may see;
+- [ ] **MT-031 Notification settings.** Per-category and closed-app switches
+  and the all-off switch stored on the server; only categories the user may see;
   shows when Android settings have turned a category or all notifications
   off and how to turn them back on (MOB-033).
 - [ ] **MT-032 Foreground notifications.** While the app is open, show a
   notification for a new alert only if its category and the all-off switch
   allow it; one Android notification channel per category (MOB-030,
   MOB-033).
-- [B] **MT-033 Alert categories.** Final categories and channels. Blocked on
-  the "Alert list and categories" decision; one temporary category is used
-  meanwhile.
-- [B] **MT-034 Background delivery.** Important error alerts while the app
-  is closed, respecting preferences, nothing running after a force stop,
-  and opening an alert from a notification only after sign-in and
-  permission checks (MOB-032). Blocked on the "Background delivery"
-  decision.
+- [ ] **MT-033 Alert categories.** Implement category and closed-app
+  preferences for plants, temperature, windows, custom alarms, and reading
+  errors; individual alert mapping remains.
+- [ ] **MT-034 Background delivery.** When the app is listening, allow
+  user-selected categories while closed, respecting device settings and
+  force-stop behavior. Do not promise delivery while it is not listening;
+  open notification links only after sign-in and permission checks (MOB-032).
 
 ## 5. Build and distribution
 
@@ -187,10 +187,5 @@ with the app built for the e2e environment.
 | --- | --- |
 | Server discovery | Final form of MT-003; required by MT-010 |
 | Plant images | Upload in MT-024 |
-| Alert list and categories | MT-033 |
-| Background delivery | MT-034 |
 | Android versions and distribution | MT-040 |
 | Navigation labels, icons, and grouping | MT-014 |
-| Multiple zones on the dashboard | MT-037 |
-| Alarm rules (important category, delay before alerting) | CT-051; also which alarm alerts MT-034 may deliver in the background |
-| Removing a board's devices | CT-052 |

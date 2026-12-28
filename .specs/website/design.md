@@ -6,8 +6,9 @@ It is not approval of implementation details that remain unresolved.
 
 Tasks: [tasks.md](tasks.md).
 
-Soil-moisture views remain in scope. Watering automation and tank-level
-controls and displays described below are deferred pending design.
+Soil-moisture views remain in scope. The backend will support explicitly
+configured watering and tank hardware, but website controls for populating
+those settings remain out of scope.
 
 ## Application boundary
 
@@ -198,7 +199,7 @@ stage's bus, expander board, and relay.
 | Enable device | Enabled | The type's add command again |
 | Remove device | Deleted; assignment released | The type's remove command |
 | Disable or enable board | Maintenance state | None; the parser closes or reopens the port (API-023, API-024), and re-initializes on connect |
-| Remove board | Board deleted; its devices flagged no board | None; the port is closed |
+| Remove board | Board soft-deleted; devices flagged no board; sensors detached from board and port but retain plant/zone assignments | None; the port is closed |
 | Calibrate | Calibration values once reported | `cs;m;...` or `cs;w;...` |
 
 A moisture sensor can be requested only through its plant (`sp;p#`), so
@@ -271,10 +272,8 @@ requirements.
 - Topic names and the mapping of persisted changes to broad/narrow topics.
 - Authentication and session method.
 - Regular-user page/action permissions.
-- Alert categories, alarm alert importance, and whether website alerts notify
-  outside the app.
-- Plant image upload/storage (including a smaller copy for cards), and
-  dashboard treatment of multiple zones.
+- Individual alert-to-category mappings and notification presentation.
+- Plant image upload/storage (including a smaller copy for cards).
 - Final navigation labels, icons, and grouping.
 
 ## Requirement traceability

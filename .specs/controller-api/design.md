@@ -112,9 +112,11 @@ snapshot. The parser serializes board commands and reports the result; it does
 not read PostgreSQL or decide that a database mutation succeeded.
 
 The current plant configuration includes soil-moisture sensing but excludes
-watering enablement, pumps, valves, and tank-level sensors. Those operations
-remain protocol-only until the watering design is complete. Existing database
-records are preserved; they do not activate the deferred feature.
+watering enablement, pumps, valves, and tank-level sensors. The target planner
+must include their documented settings and commands when explicitly configured
+and enabled in committed database records; no settings or hardware are
+invented or enabled when absent. Website and mobile controls for populating them remain out of scope.
+This planner change has not yet been implemented or verified on hardware.
 
 The environmental configuration planner combines hardware, zone settings,
 and schedules from one repeatable-read database snapshot. It rejects missing
@@ -424,6 +426,13 @@ invalidations prompt clients to fetch another snapshot; delivery is
 best-effort. Last readings, error history, and client refresh remain to be
 implemented.
 
+## Dashboard zones
+
+The dashboard read must provide each zone's current measurements and history
+separately, with its identity and name; it must not combine them into a
+greenhouse-wide average. Clients label each zone's line and can expand or
+collapse history. This read is not implemented yet.
+
 ## Environment configuration
 
 `GET /internal/environment/config` returns stored active zone settings and
@@ -563,21 +572,21 @@ reset, disconnect, or maintenance state closes it. Alert topic refreshes follow
 the database write. A snapshot from an older parser without output status does
 not clear an existing inactivity alert.
 
-Persist alerts independently from notification delivery. Connected website and mobile clients receive authorized alert refresh
-signals. The database-outage notice described above is the exception while
-persistence is unavailable. Background mobile notification is a separate
-delivery path and follows all three constraints:
+Persist alerts independently from notification delivery. Connected website and
+mobile clients receive authorized refresh signals; the database-outage notice
+above is the exception while persistence is unavailable. Warnings can signal a
+refresh but never generate notification popups, sounds, or vibrations. All
+alarms and alerts appear as in-app banners, independent of notification
+preferences. Initial categories are plants, temperature, windows, custom
+alarms, and reading errors such as unresponsive boards or out-of-spec sensors;
+individual alert mappings still need implementation.
 
-1. Only categories designated important may be delivered while the app is
-   backgrounded or closed.
-2. The account's per-category preference and all-notifications switch suppress
-   delivery when disabled, without removing alerts from history.
-3. Android force-stop behavior must not be bypassed by scheduled work or a
-   self-restarting background service.
-
-Notification delivery mechanism and offline/remote behavior are unresolved.
-The deployment remains local-network-first. Google is approved for sign-in;
-cloud background notification delivery remains a separate decision.
+Users choose notification categories and which may notify when the app is
+closed. Send only to an authorized app that is listening; an absent listener
+does not cause retry or repeated delivery. Respect device notification and
+silent settings, including Android force-stop, without altering saved alerts.
+No independent push service or guaranteed closed-app delivery is assumed.
+Category preferences and notification delivery are not yet implemented.
 
 ## Temperature unit (API-034)
 
@@ -626,8 +635,11 @@ command; enabling sends its add command again. A failed command is reported
 as a partial failure (API-019), and the board catches up on its next
 initialization because only enabled devices with a board are sent (PAR-030).
 Removing a board soft deletes it and flags its devices as having no board in
-one database change, then the parser drops the board from its configured
-list (PAR-021). Every reading returned to a client carries a disabled flag
+one database change. Sensors are detached from their board and port but retain
+their plant or zone assignments. Maintenance mode instead retains all sensor
+settings and assignments. The parser drops a removed board from its configured
+list (PAR-021). Config and the relevant plant or environment page show the
+unconfigured indicator. Every reading returned to a client carries a disabled flag
 computed from the device's state and its board's maintenance or removal
 state, so the website and app show the same indicator. Board and device
 changes signal `boards` or `hardware`, the narrow topic for that board or
@@ -664,8 +676,7 @@ timeouts remain deployment decisions.
 - Command confirmation, reply correlation, timeout, ordering, and safe retry
   rules.
 - Remaining event/topic mapping, relay placement, and WebSocket fallback.
-- Alert taxonomy, important categories, background delivery mechanism, delay,
-  and whether alerts should work away from the LAN.
+- Individual alert-to-category mappings and notification presentation details.
 - Database transaction strategy for persisted configuration and board sync.
 - Deployment limits, startup dependencies, and listener verification.
 

@@ -211,7 +211,7 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
 - [ ] **CT-030 Dashboard.** Current temperature and humidity, 30 days of
   day and night averages split by sun times (06:00–18:00 fallback, marked),
   today's sun times, and the attention summary (WEB-020–023). The dashboard
-  read is not implemented; how several zones are combined is CT-039.
+  read is not implemented; CT-039 specifies separate zones.
 - [ ] **CT-031 Plants.** Active plant list, plant history list with
   filters, plant detail with 30-day moisture and daily summary, and the
   plant flags in WEB-031 (WEB-030–036).
@@ -270,9 +270,10 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   user's own °F or °C display choice; every temperature in requests and
   responses stays in °F (API-034).
   ADMIN and USER can read and change only their own preference.
-- [B] **CT-039 Several zones on the dashboard.** How the dashboard read
-  combines zones: greenhouse-wide averages, per zone, or both. Blocked on
-  the "Multiple zones" decision.
+- [ ] **CT-039 Several zones on the dashboard.** Return each zone's current
+  values and history separately, without combining zones into a greenhouse-wide
+  average. Clients label each zone's line and can expand or collapse its
+  history section.
 
 ## 5. Actions
 
@@ -285,11 +286,14 @@ reports partial failures (API-015, API-019).
   (WEB-032, WEB-034, WEB-037–039, API-029).
   Progress: ADMIN and USER can rename active plants in PostgreSQL without a
   board command and signal plant list and detail topics. Other actions remain.
-  Watering on/off is deferred with CT-053.
-- [B] **CT-053 Automated watering and tank monitoring.** Retain protocol
-  definitions and existing data, but do not initialize or operate pumps,
-  valves, watering controls, or tank-level sensors until the watering design
-  is agreed. Soil-moisture monitoring remains in scope.
+  Watering configuration is addressed by CT-053; client settings are not
+  exposed yet.
+- [ ] **CT-053 Automated watering and tank monitoring.** Build and send
+  documented board configuration for explicitly configured pumps, valves,
+  watering settings, and tank-level sensors. Do not invent or enable settings or
+  hardware when none is configured. The website and mobile app do not expose
+  controls to populate these settings yet. Current plans omit this hardware;
+  implementation and simulator/physical-board validation remain.
 - [B] **CT-041 Plant pictures.** Upload and serve plant pictures. Blocked on
   the "Plant images" decision (storage, file types, size, smaller copy for
   cards).
@@ -327,27 +331,30 @@ reports partial failures (API-015, API-019).
 - [ ] **CT-049 Users.** Create, disable, and remove users and set their
   roles (WEB-091).
 - [ ] **CT-050 Notification preferences.** Read and change only your own
-  per-category preferences and the all-off switch (API-030).
+  per-category and closed-app preferences and the all-off switch (API-030).
   Progress: ADMIN and USER can read and change their own master switch.
   Category preferences and notification delivery are not implemented.
-- [B] **CT-051 Alarm alert rules.** Whether alarm alerts are important for
-  mobile background notifications, and whether a reading must stay out of
-  range for some time before an alert opens. CT-045 builds the alarm checks
-  as WEB-047 and API-031 describe them now. Blocked on the "Alarm rules"
-  decision.
-- [B] **CT-052 Assignments when a board is removed.** Whether devices left
-  with no board keep their plant or zone assignments or are released.
-  CT-048 follows WEB-080 as written. Blocked on the "Removing a board's
-  devices" decision.
+- [ ] **CT-051 Alarm alert rules.** Apply the existing immediate range checks;
+  distinguish warnings from alerts, show alarms and alerts as in-app banners,
+  and apply user-selected notification categories and closed-app preferences.
+  Warnings may trigger a live refresh but never a notification.
+- [ ] **CT-052 Assignments when a board is removed.** Preserve all sensor
+  settings in maintenance mode. On removal detach sensors from board and port,
+  retain their plant or zone assignments, and indicate the missing hardware on
+  Config and relevant plant or environment pages. Implement atomically with
+  CT-048 without deleting sensor records or history.
 
 ## 6. Mobile background notifications
 
-- [B] **CT-060 Alert categories.** Assign each alert a category and mark
-  which are important. Blocked on the "Alert list and categories" decision.
-  Until then, every alert is stored with an "uncategorized" category.
-- [B] **CT-061 Background delivery.** Deliver important alerts to phones
-  with the app closed, following API-030. Blocked on the "Background
-  delivery" decision.
+- [ ] **CT-060 Alert categories.** Categorize alerts as plants, temperature,
+  windows, custom alarms, or reading errors, with respective alert types and
+  user notification preferences. Map individual alerts explicitly; currently
+  the temporary category is `uncategorized`.
+- [ ] **CT-061 Background delivery.** Deliver user-enabled alerts to an
+  authorized listening app, including while closed if it is listening and the
+  user allows that category. Do not retry or spam absent listeners, and respect
+  device notification/silent settings. No guaranteed background delivery or
+  additional push service is assumed.
 
 ## 7. Deployment
 
@@ -394,8 +401,9 @@ reports partial failures (API-015, API-019).
   failure alerts, and reconnect fetch remain.
 - [ ] **CT-092** Soft delete: deleting and restoring keep all rows and
   history; no request removes rows.
-- [ ] **CT-093** Board removal flags its devices, and the next
-  initialization of any board does not send them.
+- [ ] **CT-093** Board removal flags its devices, detaches sensors from
+  board and port while retaining plant or zone assignments, and prevents
+  their initialization; maintenance retains sensor settings and assignments.
 - [ ] **CT-094** Return to automatic fires at the day/night change and
   catches up when the window board reconnects.
 - [ ] **CT-095** Database outage: previously authorized clients receive one
@@ -413,8 +421,3 @@ End-to-end tests through the website and app are in the
 | Decision | Blocks |
 | --- | --- |
 | Plant images (storage, file types, size, card copy) | CT-041 |
-| Alert list and categories | CT-060 |
-| Background delivery for mobile | CT-061 |
-| Multiple zones on the dashboard | CT-039 |
-| Alarm rules (important category, delay before alerting) | CT-051 |
-| Removing a board's devices | CT-052 |
