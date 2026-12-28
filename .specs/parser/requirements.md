@@ -20,7 +20,7 @@ present in PostgreSQL; absent configuration must not produce invented hardware
 or settings. The website and mobile app will not expose controls for populating
 those settings yet. A tank-level sensor measures water in the supply tank, not
 moisture in a plant's soil. Current configuration plans include enabled tank
-sensors, but not pump, valve, or watering settings.
+sensors and pumps, but not valve or watering settings.
 
 ## Confirmed constraints
 

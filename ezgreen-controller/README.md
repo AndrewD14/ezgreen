@@ -245,9 +245,9 @@ staleness flags, board confirmation, and live refresh are not provided.
 New plants default to watering disabled. Migration 023 changes the default
 without changing any existing plant's saved setting; review existing settings
 before enabling watering support on a non-fresh deployment.
-Plant initialization includes enabled water-level sensors with complete,
+Plant initialization includes enabled water-level sensors and pumps with complete,
 unique board-local numbers and hardware locations. Invalid or duplicate
-sensor configurations fail the plan. Pump, valve, and watering configuration
+sensor or pump configurations fail the plan. Valve and watering configuration
 remain unimplemented.
 
 `GET /internal/history/full` requires the trusted identity headers and permits

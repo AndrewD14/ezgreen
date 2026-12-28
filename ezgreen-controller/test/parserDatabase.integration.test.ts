@@ -359,7 +359,7 @@ describe.skipIf(!enabled)("database migrations", () =>
     }
   }, 30000);
 
-  it("plans soil-moisture and enabled water-level sensors without enabling watering", async () =>
+  it("plans sensors and enabled pumps without enabling watering", async () =>
   {
     runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[6] });
     const pool = new pg.Pool({ ...settings, database: databases[6] });
@@ -386,6 +386,8 @@ describe.skipIf(!enabled)("database migrations", () =>
         VALUES ('moisture', 'moisture_sensor', $1, NULL, 1, 2, 3, NULL, 1, 3, $2, true),
                ('valve', 'valve', $1, NULL, 1, 2, NULL, 5, NULL, NULL, $2, true),
                ('pump', 'water_pump', $1, 7, 1, 2, NULL, 6, NULL, NULL, NULL, true),
+               ('disabled pump', 'water_pump', $1, 9, 1, 2, NULL, 7, NULL, NULL, NULL, false),
+               ('unassigned pump', 'water_pump', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true),
                ('water', 'water_level_sensor', $1, 8, 1, 2, 4, NULL, NULL, NULL, NULL, true),
                ('disabled water', 'water_level_sensor', $1, 9, 1, 2, 5, NULL, NULL, NULL, NULL, false),
                ('unassigned water', 'water_level_sensor', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true),
@@ -396,7 +398,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       await pool.query("INSERT INTO plant_water_pumps (plant_id, pump_device_id) VALUES ($1, $2)", [plantId(1), pumpId]);
       const plan = await loadPlantConfiguration(pool, boardId);
       expect(plan.commands).toEqual([
-        "re;1;2;4\n", "pt;60\n", "aw;8;1;2;4\n", "ap;1;1;2;3;1;3;40;70\n",
+        "re;1;2;4\n", "pt;60\n", "aw;8;1;2;4\n", "aW;7;1;2;6\n", "ap;1;1;2;3;1;3;40;70\n",
       ]);
       expect(plan.moistureIdentities).toEqual([{ plant: 1, plantId: plantId(1) }]);
       expect(plan.notices).toEqual([{ plant: 2, message: expect.stringContaining("No enabled moisture sensor") }]);
@@ -411,6 +413,8 @@ describe.skipIf(!enabled)("database migrations", () =>
         await once(socket, "connect");
         socket.write(plan.commands.join("") + "dn\n");
         await vi.waitFor(() => expect(lines).toContain("cfgok"));
+        socket.write("di;W;7\n");
+        await vi.waitFor(() => expect(lines).toContain("dW;7;1;2;6"));
         expect(lines.some((line) => line.startsWith("U101;"))).toBe(false);
         expect(simulator.boards[0].plantConfiguration()).toEqual({
           intervalSeconds: 60, expanders: [{ serialBus: 1, board: 2, count: 4 }],
@@ -461,7 +465,9 @@ describe.skipIf(!enabled)("database migrations", () =>
         const history = liveSimulator.boards[0].commandHistory().commands.map((entry) => entry.line);
         expect(history).toContain("aw;8;1;2;4");
         expect(history).not.toContain("aw;9;1;2;5");
-        expect(history.some((command) => /^(?:aW|pv|pe);/.test(command))).toBe(false);
+        expect(history).toContain("aW;7;1;2;6");
+        expect(history).not.toContain("aW;9;1;2;7");
+        expect(history.some((command) => /^(?:pv|pe);/.test(command))).toBe(false);
         expect(history.at(-1)).toBe("dn");
       }
       finally
@@ -481,6 +487,15 @@ describe.skipIf(!enabled)("database migrations", () =>
       expect(missingPump.notices).not.toContainEqual({ plant: 1, message: expect.stringContaining("watering") });
       expect(missingPump.moistureIdentities).toEqual([{ plant: 1, plantId: plantId(1) }]);
       await pool.query("UPDATE devices SET enabled = true WHERE id = $1", [pumpId]);
+      await pool.query(`
+        INSERT INTO devices (name, device_type, board_id, device_number, serial_bus, expander_board, relay)
+        VALUES ('duplicate pump', 'water_pump', $1, 7, 1, 2, 8)
+      `, [boardId]);
+      await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("Duplicate water-pump number 7");
+      await pool.query("UPDATE devices SET deleted_at = now() WHERE name = 'duplicate pump'");
+      await pool.query("UPDATE devices SET relay = NULL WHERE id = $1", [pumpId]);
+      await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("pump relay");
+      await pool.query("UPDATE devices SET relay = 6 WHERE id = $1", [pumpId]);
       await pool.query("UPDATE devices SET assigned_plant_id = NULL WHERE name = 'orphan sensor'");
       await pool.query("UPDATE devices SET assigned_plant_id = $1 WHERE name = 'moisture'", [plantId(2)]);
       const reassigned = await loadPlantConfiguration(pool, boardId);

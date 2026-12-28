@@ -16,7 +16,8 @@ documented watering and tank-level settings when explicitly configured in
 PostgreSQL, and must not invent configuration when none exists. The website
 and mobile app will not expose controls to populate those settings yet. A
 tank-level sensor measures the water supply, not soil moisture. The current
-configuration planner includes enabled tank sensors but not watering hardware.
+configuration planner includes enabled tank sensors and pumps, but not valve
+or watering settings.
 New plants default to watering disabled; changing the database default does
 not overwrite existing plants' saved values.
 

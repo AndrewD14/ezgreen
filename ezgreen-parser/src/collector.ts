@@ -741,7 +741,8 @@ export class Collector extends EventEmitter<CollectorEvents>
     for(const command of snapshot.commands)
     {
       const parsed = parseCommand(config.boardType, command);
-      if(!parsed || (deferredWateringCommand(parsed) && parsed.name !== "plant.addWaterLevelSensor"))
+      if(!parsed || (deferredWateringCommand(parsed) &&
+        parsed.name !== "plant.addWaterLevelSensor" && parsed.name !== "plant.addPump"))
         throw new Error("Board configuration contains an invalid or deferred command");
       if(["plant.addPlant", "plant.addWaterLevelSensor", "environment.addDht22", "environment.addCht832x",
         "environment.addSht45", "environment.addLuminositySensor"].includes(parsed.name)) hasOutputSensor = true;
