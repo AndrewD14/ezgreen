@@ -1,4 +1,4 @@
-import { messageKey, parseMessage } from "../serial/serialProtocol.js";
+import { messageKey, parseLegacyZoneInfo, parseMessage } from "../serial/serialProtocol.js";
 import type { BoardType } from "../serial/boardType.js";
 import type { ConnectionRecord, ReadingRecord, UnparsedRecord } from "../sinks/sink.js";
 import { validPlantId } from "../sinks/sink.js";
@@ -47,7 +47,7 @@ export function decodeRecoveryEvent(serialized: string): RecoveryEvent
     const line = record.line;
     const boardTypes: (BoardType | undefined)[] = [undefined, "plant", "environment", "window"];
     const expected = JSON.stringify(record.message);
-    const message = boardTypes.map((type) => parseMessage(line, type))
+    const message = [...boardTypes.map((type) => parseMessage(line, type)), parseLegacyZoneInfo(line)]
       .find((candidate) => JSON.stringify(candidate) === expected);
     if(!message || message.kind !== record.kind || messageKey(message) !== record.key ||
       message.kind === "unknown" || message.kind === "ready")

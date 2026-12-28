@@ -806,6 +806,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         ["equipment-test", "zT;2;off;127"],
         ["equipment-test", "zH;2;off;128"],
         ["equipment-test", "dF;3;1;2;3;2"],
+        ["equipment-test", "dZ;1;0;0;0;0;0;0;0;0;0;0;0;0;0;9000;8000;9000;8000;6700;7000;6700;7000;500;600;0;0;0;0;0;0;0"],
         ["water-test", "gw;4;725;129"],
       ])
       {
@@ -828,9 +829,14 @@ describe.skipIf(!enabled)("database migrations", () =>
         FROM water_level_readings w JOIN boards b ON b.id = w.board_id WHERE b.name = 'water-test'`);
       expect(water.rows).toEqual([{ sensor_number: 4, value: 7.25, device_time: "129" }]);
       const info = await pool.query(`SELECT d.reply_type, d.source_number, d.fields, d.raw_line
-        FROM device_information_replies d JOIN boards b ON b.id = d.board_id WHERE b.name = 'equipment-test'`);
+        FROM device_information_replies d JOIN boards b ON b.id = d.board_id WHERE b.name = 'equipment-test' ORDER BY d.id`);
       expect(info.rows).toEqual([{
         reply_type: "fan", source_number: 3, fields: [1, 2, 3, 2], raw_line: "dF;3;1;2;3;2",
+      }, {
+        reply_type: "zone", source_number: 1,
+        fields: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 90, 80, 90, 80, 67, 70, 67, 70, 5, 600, 0, 0,
+          false, false, false, 0, false],
+        raw_line: "dZ;1;0;0;0;0;0;0;0;0;0;0;0;0;0;9000;8000;9000;8000;6700;7000;6700;7000;500;600;0;0;0;0;0;0;0",
       }]);
       const missing = parseMessage("gw;4;725;130");
       await expect(sink.reading({

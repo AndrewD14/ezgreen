@@ -110,6 +110,31 @@ describe("parseMessage", () =>
     }
   });
 
+  it("parses zone configuration fields, scales values, and validates time and mode encodings", () =>
+  {
+    const line = "dZ;1;0;0;0;0;0;0;0;0;0;0;0;0;0;9000;8000;9000;8000;6700;7000;6700;7000;500;600;0;0;0;0;0;0;0";
+    expect(parseMessage(line, "environment")).toEqual({
+      kind: "deviceInfo", device: "zone", id: 1,
+      fields: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 90, 80, 90, 80, 67, 70, 67, 70, 5, 600, 0, 0,
+        false, false, false, 0, false],
+    });
+    const fields = line.split(";");
+    fields[2] = "23"; fields[3] = "59"; fields[27] = "1"; fields[30] = "2"; fields[31] = "1";
+    const message = parseMessage(fields.join(";"), "environment");
+    expect(message).toMatchObject({ kind: "deviceInfo", fields: [
+      23, 59, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 90, 80, 90, 80, 67, 70, 67, 70, 5, 600, 0, 0,
+      true, false, false, 2, true,
+    ] });
+    for(const [index, invalid] of [[2, "24"], [3, "60"], [14, "1.5"], [27, "true"], [30, "3"], [31, "2"]] as const)
+    {
+      const bad = [...fields];
+      bad[index] = invalid;
+      expect(parseMessage(bad.join(";"), "environment").kind).toBe("unknown");
+    }
+    expect(parseMessage(fields.slice(0, -1).join(";"), "environment").kind).toBe("unknown");
+    expect(parseMessage(`${fields.join(";")};extra`, "environment").kind).toBe("unknown");
+  });
+
   it.each([
     ["P001", "Plant not found", "plant"],
     ["P002", "Water-level sensor not found", "waterLevelSensor"],

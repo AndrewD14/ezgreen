@@ -157,6 +157,18 @@
 | `cfgok\n` | None | Message from controller to acknowledge configuration is complete |
 | `dfcfg\n` | None | Message from controller is running a default configuration |
 
+For `dZ`, each hour is 0–23 and each minute is 0–59. The luminosity
+threshold, cooling and heating values, stage-2 temperature differential, and
+humidity set values are multiplied by 100. The stage-2 delay is in seconds.
+The `zCa`, `zTa`, `zMa`, and `zstg` flags are `0` or `1`. Lighting mode
+`zLm` is `0` for automatic with sensors, `1` for automatic timer only, and
+`2` for manual. A `zstg` value of `1` indicates two or more heating stages.
+
+Example request: `di;z;1\n`
+
+Example reply:
+`dZ;1;0;0;0;0;0;0;0;0;0;0;0;0;0;9000;8000;9000;8000;6700;7000;6700;7000;500;600;0;0;0;0;0;0;0\n`
+
 ### Environmental-controller error codes
 
 | Code | Parameters | Description |

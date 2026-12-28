@@ -37,7 +37,7 @@ export type ParsedMessage =
   | { kind: "zoneHumidifier"; zone: number; state: OnOff; timestamp: number }
   | { kind: "windowState"; position: WindowPosition; state: WindowState; timestamp: number }
   | { kind: "windowAutomatic"; frontOpen: boolean; frontClose: boolean; sideOpen: boolean; sideClose: boolean; topOpen: boolean; topClose: boolean; timestamp: number }
-  | { kind: "deviceInfo"; device: DeviceInfoType; id: number; fields: (string | number)[] }
+  | { kind: "deviceInfo"; device: DeviceInfoType; id: number; fields: (string | number | boolean)[] }
   | { kind: "ready" }
   | ErrorMessage
   | { kind: "unknown"; reason: string };
@@ -278,7 +278,35 @@ function parseError(code: string, fields: string[]): ParsedMessage
 
 function parseDeviceInfo(prefix: string, f: string[], boardType?: BoardType): ParsedMessage | null
 {
-  if(prefix === "dZ") return { kind: "deviceInfo", device: "zone", id: int(f, 1, "id"), fields: f.slice(2) };
+  if(prefix === "dZ")
+  {
+    if(f.length !== 32) throw new FieldError("expected 30 zone information fields");
+    const values: (number | boolean)[] = [];
+    for(let i = 2; i < 32; i++)
+    {
+      const label = `field ${i - 1}`;
+      if(i <= 13)
+      {
+        const value = int(f, i, label);
+        const maximum = i % 2 === 0 ? 23 : 59;
+        if(value < 0 || value > maximum) throw new FieldError(`${label} is outside 0-${maximum}`);
+        values.push(value);
+      }
+      else if((i >= 14 && i <= 23) || i === 25 || i === 26) values.push(scaled(f, i, label));
+      else if(i === 27 || i === 28 || i === 29 || i === 31)
+      {
+        if(f[i] !== "0" && f[i] !== "1") throw new FieldError(`${label} must be 0 or 1`);
+        values.push(f[i] === "1");
+      }
+      else
+      {
+        const value = int(f, i, label);
+        if(i === 30 && (value < 0 || value > 2)) throw new FieldError(`${label} must be 0, 1, or 2`);
+        values.push(value);
+      }
+    }
+    return { kind: "deviceInfo", device: "zone", id: int(f, 1, "id"), fields: values };
+  }
   let info = Object.hasOwn(DEVICE_INFO, prefix) ? DEVICE_INFO[prefix] : undefined;
 
   if(prefix === "dl")
@@ -434,15 +462,8 @@ export function parseMessage(line: string, boardType?: BoardType): ParsedMessage
 {
   if(line.includes("\0")) return { kind: "unknown", reason: "NUL character in message" };
 
-  // Some replies are documented wrapped in parens or with ':' after the prefix; normalize both.
-  const normalized = line.trim().replace(/^\((.*)\)$/, "$1").replace(/^([A-Za-z]{2}):/, "$1;");
-
-  if(normalized.length === 0) return { kind: "unknown", reason: "empty line" };
-
-  const fields = normalized.split(";").map((s) => s.trim());
-
-  if(fields.at(-1) === "") fields.pop();
-
+  const fields = messageFields(line);
+  if(fields.length === 0) return { kind: "unknown", reason: "empty line" };
   const prefix = fields[0];
 
   try
@@ -455,6 +476,35 @@ export function parseMessage(line: string, boardType?: BoardType): ParsedMessage
   {
     if(err instanceof FieldError) return { kind: "unknown", reason: `${prefix}: ${err.message}` };
 
+    throw err;
+  }
+}
+
+function messageFields(line: string): string[]
+{
+  // Some replies are documented wrapped in parens or with ':' after the prefix; normalize both.
+  const normalized = line.trim().replace(/^\((.*)\)$/, "$1").replace(/^([A-Za-z]{2}):/, "$1;");
+  if(normalized.length === 0) return [];
+
+  const fields = normalized.split(";").map((s) => s.trim());
+
+  if(fields.at(-1) === "") fields.pop();
+  return fields;
+}
+
+/** Reads the previous raw dZ representation only when validating existing recovery records. */
+export function parseLegacyZoneInfo(line: string): ParsedMessage | null
+{
+  if(line.includes("\0")) return null;
+  const fields = messageFields(line);
+  if(fields[0] !== "dZ") return null;
+  try
+  {
+    return { kind: "deviceInfo", device: "zone", id: int(fields, 1, "id"), fields: fields.slice(2) };
+  }
+  catch(err)
+  {
+    if(err instanceof FieldError) return null;
     throw err;
   }
 }

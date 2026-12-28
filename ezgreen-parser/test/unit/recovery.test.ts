@@ -76,6 +76,23 @@ describe("recovery records", () =>
     } }))).toThrow("plant identity");
   });
 
+  it("preserves previous raw zone-information recovery records", () =>
+  {
+    for(const line of ["dZ;1;old;fields", "dZ;1;0;0;0;0;0;0;0;0;0;0;0;0;0;9000;8000;9000;8000;6700;7000;6700;7000;500;600;0;0;0;0;0;0;0"])
+    {
+      const fields = line.split(";");
+      const event = { id: randomUUID(), type: "reading", record: {
+        device: "board", key: "deviceInfo:zone:1", kind: "deviceInfo", line,
+        message: { kind: "deviceInfo", device: "zone", id: 1, fields: fields.slice(2) },
+        receivedAt: new Date("2026-01-02T03:04:05.000Z"),
+      } };
+      expect(JSON.stringify(decodeRecoveryEvent(JSON.stringify(event)).record)).toBe(JSON.stringify(event.record));
+      expect(() => decodeRecoveryEvent(JSON.stringify({ ...event, record: {
+        ...event.record, line: "dZ;1;different",
+      } }))).toThrow("no longer matches");
+    }
+  });
+
   describe("recovery journal", () =>
   {
     it("orders staged events and retains them across reopening until removed", async () =>

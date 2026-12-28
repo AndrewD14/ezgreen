@@ -132,7 +132,7 @@ permission and confirmation policy before being exposed to clients.
 | Command completion | Which firmware replies confirm each action, how replies correlate with requests, and timeout behavior. |
 | Retry and concurrency | Duplicate submissions, ordering, simultaneous actions, and whether any commands may be queued or retried. Do not assume retries are safe. |
 | Configuration consistency | Database/board source-of-truth rules and recovery after partial failure or server restart. |
-| Protocol verification | Verify formats, numeric limits, units, and error mappings against firmware and the corrected command reference, which is being updated after conversion errors. The current `dZ` heating-field separators are ambiguous. |
+| Protocol verification | Verify formats, numeric limits, units, and error mappings against firmware and the corrected command reference. The `dZ` field order and encodings have been clarified. |
 | Alerts | Define alert rules and delivery separately. No cloud push service may be assumed; Android background delivery, connectivity, latency, and battery trade-offs remain unresolved. |
 | Deployment | Confirm server OS, runtime requirements, internal ports, service startup, and network binding verification. |
 

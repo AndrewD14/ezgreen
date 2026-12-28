@@ -137,18 +137,16 @@ then the [website tasks](../website/tasks.md) and
   Progress: `cfgok` is recognized as the board acknowledgement; `dn` is
   not treated as an incoming acknowledgement. Both `wc` window reply forms
   are parsed, as are documented plant and environmental device-information
-  replies other than the unresolved `dZ` fields. A typed command formatter
+  replies, including the clarified `dZ` fields. A typed command formatter
   covers the documented commands and is exported as `ezgreen-parser/protocol`.
-  Documented readings and device-information replies are validated, except
-  for the unresolved `dZ` fields. Controller integration is outstanding.
+  The new `ok` and `dfcfg` replies and controller integration remain.
 - [x] **PT-031 Error codes.** Parse every `P###`, `E###`, `W###`, and
   `U###` code with parameters read per the code's parameter column and the
   description from the command reference (PAR-014). Keep the existing
   error-code changes listed in the requirements.
-- [B] **PT-032 Zone configuration reply.** Parse `dZ`. Blocked on
-  the corrected command reference. Its conversion introduced formatting
-  errors, including ambiguity around the heating fields (Controller/API open
-  decision "Protocol verification").
+- [x] **PT-032 Zone configuration reply.** Parse `dZ` with documented field
+  order, scaling, time and mode validation, and flags. Existing recovery
+  records retain their original raw representation.
 - [x] **PT-033 Line framing and unparsed lines.** Assemble lines from
   serial chunks and store unparsed lines with raw text, reason, board, port
   path, time since the previous read, and chunk size (PAR-015, PAR-026).
@@ -365,6 +363,5 @@ End-to-end tests that cover the whole system are in the
 | --- | --- |
 | Window board `dn`/`cfgok` exchange (parser open decision) | PT-054 |
 | Test-request reply matching and timeout (parser open decision "Reply correlation") | PT-072 |
-| `dZ` field list (Controller/API open decision "Protocol verification") | PT-032 |
 | Unused stage-2 `aT` fields for one-stage heaters | PT-053 for those heaters |
 | Database retention policy | PT-021 |
