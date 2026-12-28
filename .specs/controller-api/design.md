@@ -205,8 +205,10 @@ re-fetch via normal routes.
 The internal endpoint is `POST /internal/parser/events`, on the loopback
 Controller/API listener (default parser URL `http://127.0.0.1:8781/internal/parser/events`).
 Record submissions use `{ eventId, type, record }` for `reading`, `unparsed`,
-or `connection`; after the Controller commits the record, the parser sends a
-separate notification with the same `eventId`. `change` carries `board`,
+or `connection`. The Controller commits the record and handles its mapped
+notifications, then responds with `{ accepted: true, changed,
+notificationsHandled: true }`. An updated parser sends a separate notification
+only when an older Controller omits `notificationsHandled`. `change` carries `board`,
 `kind`, `key`, `item`, and `at`; `alert` carries
 `source`, `board`, `kind`, `key`, `message`, `at`, and optional board-error
 `detail`; `status` carries a board or Controller/API link state. The endpoint must
@@ -219,14 +221,12 @@ outage staging remains CT-025.
 The parser sends a separate `PARSER_NOTIFICATION_SECRET` in
 `x-ezgreen-parser-secret` and refuses redirects. The controller endpoint and
 verification of this secret now reject invalid identities and malformed event
-envelopes. Committed board-error notifications are validated against the
-stored error and can create grouped alerts. Plant-moisture, water-level, and
-environmental sensor/zone measurements, equipment states, and window states
-are validated against stored readings and signal their broad page topics;
+envelopes. Committed board errors can create grouped alerts. Plant-moisture,
+water-level, and environmental sensor/zone measurements, equipment states, and
+window states signal their broad page topics after the record is stored;
 zone temperature and humidity also signal the dashboard. Board and Controller
 status notifications are accepted without persistence. Connection and unparsed
-notifications are checked against committed records, but some event types lack
-a client topic refresh mapping.
+records are stored, but some event types lack a client topic refresh mapping.
 Parser, parser API, and website secrets must be independently generated.
 Each parser event carries a stable ID reused when the parser retries an
 uncertain submission. Controller-owned recovery files preserve that ID during

@@ -216,11 +216,11 @@ The parser submits typed records to the loopback Controller/API at
 `http://127.0.0.1:8781/internal/parser/events`, using
 `{ eventId, type, record }` for `reading`, `unparsed`, and `connection` events.
 The Controller validates the event against the shared parser protocol, commits
-it through its event store, and replies `{ accepted: true, changed }`. The
-parser sends a separate `change` or `alert` notification with `board`, `kind`,
-`key`, `item`, and `at` only after event acceptance; the Controller verifies
-the committed row before signaling relevant topics. Status notifications
-report board state or the Controller/API link.
+it through its event store, handles mapped notifications, and replies
+`{ accepted: true, changed, notificationsHandled: true }`. If an older
+Controller omits `notificationsHandled`, the parser sends a separate `change`
+or `alert` notification after event acceptance. Status notifications report
+board state or the Controller/API link. Refresh delivery is best-effort.
 
 The current transition still has a parser-owned `RecoveryJournal` which retries
 events when the Controller/API rejects or cannot accept them. Controller-owned
