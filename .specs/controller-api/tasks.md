@@ -177,6 +177,10 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   replay them per board after recovery or restart; responses identify staged
   acceptance. Linux storage validation and sustained throughput testing, user
   change staging, recovery reconciliation, and board synchronization remain.
+- [ ] **CT-025A Parser persistence-failure alerts.** Report non-connection
+  parser-event write failures to clients without signaling a successful data
+  refresh. Automatically close an event's failure alert only after that same
+  event is successfully committed (PAR-017).
 - [ ] **CT-026 Parser database gateway.** Authenticate parser requests to
   Controller endpoints for board-registry/configuration snapshots, event
   submission, and command outcomes. The Controller owns all database

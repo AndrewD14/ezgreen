@@ -158,6 +158,11 @@ is an exception to store-before-signal: it cannot depend on a working database
 and is not a claim that data was committed. Do not repeatedly signal the same
 outage for each failed write.
 
+For a non-connection parser-event persistence failure, notify clients as an
+error or alert rather than a successful data refresh. A persistence-failure
+alert closes automatically only after the same event is successfully
+committed. This handling is not yet implemented.
+
 Parser events that cannot be committed are durably staged in Controller-owned
 recovery files and are acknowledged to the parser only after durable staging.
 On recovery, replay uses their stable event IDs and sends client refreshes only
