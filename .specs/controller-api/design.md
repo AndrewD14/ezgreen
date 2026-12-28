@@ -111,6 +111,11 @@ initialization and reconnect requests may use the cached last-committed
 snapshot. The parser serializes board commands and reports the result; it does
 not read PostgreSQL or decide that a database mutation succeeded.
 
+The current plant configuration includes soil-moisture sensing but excludes
+watering enablement, pumps, valves, and tank-level sensors. Those operations
+remain protocol-only until the watering design is complete. Existing database
+records are preserved; they do not activate the deferred feature.
+
 The environmental configuration planner combines hardware, zone settings,
 and schedules from one repeatable-read database snapshot. It rejects missing
 set points, flags, schedules, or usable automatic sun times rather than

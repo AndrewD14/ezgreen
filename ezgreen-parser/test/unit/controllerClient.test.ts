@@ -13,7 +13,7 @@ describe("parser Controller client", () =>
     let path: string | undefined;
     let auth: string | undefined;
     const snapshot = {
-      boardId: "12", boardType: "plant", commands: ["ap;1;1;1;1;1;2;40;70\n", "pe;1;1\n"],
+      boardId: "12", boardType: "plant", commands: ["ap;1;1;1;1;1;2;40;70\n", "pt;60\n"],
       notices: ["notice"], moistureIdentities: [{ plant: 1, plantId: "99" }],
       plannedDay: "2026-05-10", staleSchedule: false,
     };
@@ -38,6 +38,8 @@ describe("parser Controller client", () =>
         { ...snapshot, boardId: "13" },
         { ...snapshot, boardType: "window" },
         { ...snapshot, commands: ["ca;1;1;1;o\n"] },
+        { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "pe;1;1\n"] },
+        { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "aw;1;1;1;1\n"] },
         { ...snapshot, commands: ["pe;1;1\nsp;1\n"] },
         { ...snapshot, moistureIdentities: [] },
         { ...snapshot, moistureIdentities: [{ plant: 1, plantId: "99" }, { plant: 1, plantId: "100" }] },

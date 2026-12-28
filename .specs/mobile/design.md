@@ -6,6 +6,9 @@ choices are not treated as approved.
 
 Tasks: [tasks.md](tasks.md).
 
+Soil-moisture views remain in scope. Watering automation and tank-level
+controls and displays described below are deferred pending design.
+
 ## Application shape and trust boundary
 
 The proposed client is a React Native application written in TypeScript,

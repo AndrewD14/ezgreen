@@ -6,6 +6,9 @@ It is not approval of implementation details that remain unresolved.
 
 Tasks: [tasks.md](tasks.md).
 
+Soil-moisture views remain in scope. Watering automation and tank-level
+controls and displays described below are deferred pending design.
+
 ## Application boundary
 
 The website is a Next.js App Router application using React, TypeScript, and

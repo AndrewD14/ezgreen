@@ -34,8 +34,7 @@ export interface BoardConfigurationSnapshot
 }
 
 const configurationCommands: ReadonlySet<CommandName> = new Set([
-  "plant.addPlant", "plant.addWaterLevelSensor", "plant.addPump", "plant.watering", "plant.interval",
-  "plant.valve", "plant.relayExpanders",
+  "plant.addPlant", "plant.interval", "plant.relayExpanders",
   "environment.addFan", "environment.addDht22", "environment.addCht832x", "environment.addSht45",
   "environment.addHumidifier", "environment.addLuminositySensor", "environment.addLight", "environment.addHeater",
   "environment.addZone", "environment.autoCooling", "environment.autoHeating", "environment.autoHumidity",

@@ -343,7 +343,7 @@ describe.skipIf(!enabled)("database migrations", () =>
     }
   }, 30000);
 
-  it("plans plant configuration from active board assignments and reports unavailable hardware", async () =>
+  it("plans soil-moisture configuration without configuring deferred watering hardware", async () =>
   {
     runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[6] });
     const pool = new pg.Pool({ ...settings, database: databases[6] });
@@ -379,8 +379,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       await pool.query("INSERT INTO plant_water_pumps (plant_id, pump_device_id) VALUES ($1, $2)", [plantId(1), pumpId]);
       const plan = await loadPlantConfiguration(pool, boardId);
       expect(plan.commands).toEqual([
-        "re;1;2;4\n", "pt;60\n", "aW;7;1;2;6\n", "aw;8;1;2;4\n",
-        "ap;1;1;2;3;1;3;40;70\n", "pe;1;1\n", "pv;1;3;4;2;5;7\n",
+        "re;1;2;4\n", "pt;60\n", "ap;1;1;2;3;1;3;40;70\n",
       ]);
       expect(plan.moistureIdentities).toEqual([{ plant: 1, plantId: plantId(1) }]);
       expect(plan.notices).toEqual([{ plant: 2, message: expect.stringContaining("No enabled moisture sensor") }]);
@@ -398,7 +397,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         expect(lines.some((line) => line.startsWith("U101;"))).toBe(false);
         expect(simulator.boards[0].plantConfiguration()).toEqual({
           intervalSeconds: 60, expanders: [{ serialBus: 1, board: 2, count: 4 }],
-          plants: [{ number: 1, watering: true, valve: { potSize: 3, plantType: 4, board: 2, relay: 5, pump: 7 } }],
+          plants: [{ number: 1, watering: null, valve: null }],
         });
       }
       finally
@@ -411,8 +410,9 @@ describe.skipIf(!enabled)("database migrations", () =>
       expect((await loadPlantConfiguration(pool, boardId)).commands).toContain("ap;1;1;2;3;1;3;45;70\n");
       await pool.query("UPDATE devices SET enabled = false WHERE id = $1", [pumpId]);
       const missingPump = await loadPlantConfiguration(pool, boardId);
-      expect(missingPump.commands.some((command) => command.startsWith("aW;") || command.startsWith("pv;"))).toBe(false);
-      expect(missingPump.notices).toContainEqual({ plant: 1, message: expect.stringContaining("unavailable") });
+      expect(missingPump.commands).toContain("ap;1;1;2;3;1;3;45;70\n");
+      expect(missingPump.commands.some((command) => /^(?:aW|aw|pv|pe);/.test(command))).toBe(false);
+      expect(missingPump.notices).not.toContainEqual({ plant: 1, message: expect.stringContaining("watering") });
       expect(missingPump.moistureIdentities).toEqual([{ plant: 1, plantId: plantId(1) }]);
       await pool.query("UPDATE devices SET enabled = true WHERE id = $1", [pumpId]);
       await pool.query("UPDATE devices SET assigned_plant_id = NULL WHERE name = 'orphan sensor'");
@@ -428,7 +428,8 @@ describe.skipIf(!enabled)("database migrations", () =>
         INSERT INTO devices (name, device_type, board_id, device_number, serial_bus, expander_board, port)
         VALUES ('duplicate water', 'water_level_sensor', $1, 8, 1, 2, 9)
       `, [boardId]);
-      await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("Duplicate water_level_sensor number 8");
+      expect((await loadPlantConfiguration(pool, boardId)).commands)
+        .toContain("ap;1;1;2;3;1;3;45;70\n");
       await pool.query("UPDATE devices SET deleted_at = now() WHERE name = 'duplicate water'");
       await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [boardId]);
       await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("unavailable");

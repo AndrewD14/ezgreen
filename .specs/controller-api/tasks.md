@@ -242,12 +242,17 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
 Every action validates before saving, saves, then sends to the board, and
 reports partial failures (API-015, API-019).
 
-- [ ] **CT-040 Plants.** Add, rename, moisture range, watering on/off, add,
+- [ ] **CT-040 Plants.** Add, rename, moisture range, add,
   change, or remove sensor, clear error, remove (soft delete, `rd;p;p#`,
   sensor released), and restore with the hardware conflict rules
   (WEB-032, WEB-034, WEB-037–039, API-029).
   Progress: ADMIN and USER can rename active plants in PostgreSQL without a
   board command and signal plant list and detail topics. Other actions remain.
+  Watering on/off is deferred with CT-053.
+- [B] **CT-053 Automated watering and tank monitoring.** Retain protocol
+  definitions and existing data, but do not initialize or operate pumps,
+  valves, watering controls, or tank-level sensors until the watering design
+  is agreed. Soil-moisture monitoring remains in scope.
 - [B] **CT-041 Plant pictures.** Upload and serve plant pictures. Blocked on
   the "Plant images" decision (storage, file types, size, smaller copy for
   cards).

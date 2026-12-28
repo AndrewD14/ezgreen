@@ -11,6 +11,11 @@ Companion design: [design.md](design.md). Tasks: [tasks.md](tasks.md).
 Provide a common application boundary for the website and future Android client
 to read greenhouse data and request permitted actions.
 
+Soil-moisture monitoring is in scope. Automated watering and tank-level
+monitoring are deferred pending design; retain the protocol and existing data
+without configuring or operating watering hardware. A tank-level sensor
+measures the water supply, not soil moisture.
+
 ## Confirmed constraints
 
 | ID | Requirement |
@@ -113,7 +118,7 @@ Exact payloads and replies remain in the command reference.
 
 | Controller | Capability groups |
 | --- | --- |
-| Plant | Add/update/remove plants; register/remove water-level sensors and pumps; configure valves and pump assignments; enable/disable watering; calibrate sensors; control actuators; read device information and measurements; clear errors; set reading intervals and time; configure relay expanders; initialize plant configuration. |
+| Plant | Add/update/remove plants; calibrate and read soil-moisture sensors; read device information; clear errors; set reading intervals and time; configure relay expanders; initialize plant configuration. Pump, valve, watering, and tank-level operations are deferred. |
 | Environmental | Add/remove zones, sensors, fans, humidifiers, lights, and heaters; manually control cooling/heating/humidity and actuators; configure automatic modes, thresholds, schedules, and reading intervals; request measurements and device information; clear errors; set time and relay-expander counts. |
 | Window | Open/close/stop windows; configure automatic/manual opening and closing; set temperature thresholds and zone assignment; request automatic configuration; set time. |
 

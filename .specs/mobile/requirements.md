@@ -5,6 +5,11 @@ implementation.
 
 Companion design: [design.md](design.md). Tasks: [tasks.md](tasks.md).
 
+**Current scope:** Soil-moisture monitoring remains in scope. Automated
+watering, pumps, valves, and tank-level monitoring are deferred pending their
+design. References to those controls and displays below describe future work,
+not features to implement now.
+
 ## Purpose and constraints
 
 Give greenhouse users the website's monitoring, management, and control

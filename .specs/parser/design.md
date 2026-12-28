@@ -169,13 +169,13 @@ resuming a partial send. The user confirmed that a board's configuration is empt
 connection is reopened. Other boards continue reading while one board initializes.
 
 The Controller/API builds the plant snapshot from a repeatable-read database
-transaction and formats commands for relay expanders, reading intervals, enabled water sensors and
-pumps, and active plant/sensor/valve assignments. Plants without an enabled
-sensor on the board and unavailable watering hardware are omitted with
-notices; the board skips hardware that was not configured. Invalid required
-values and duplicate water-sensor or pump numbers fail the plan instead of
-being silently ignored. Confirmed plant identities are captured with subsequent
-moisture readings.
+transaction and formats commands for active plants and their soil-moisture
+sensors, relay expanders, and configured reading intervals. Plants without an
+enabled sensor on the board are omitted with notices; invalid required sensor
+values fail the plan. Confirmed plant identities are captured with subsequent
+moisture readings. Automated watering, pumps, valves, and tank-level sensors are
+deferred: their protocol definitions remain, but they are not initialized or
+controlled by the current runtime.
 
 The environmental planner uses one consistent Controller/API database snapshot
 and plans relay expanders, active zones, settings, schedules, and enabled
@@ -267,11 +267,14 @@ operations through ADMIN-only routes; application action-to-command mapping
 remains separate.
 
 For a connected, initialized board with at least one enabled sensor, track
-inactivity from initialization, a reading, or test initiation. If there is no
-reading or test initiation for 30 seconds, show a board-status warning without
-an alert notification; after another
-30 seconds, raise an alert. Suppress the watchdog while a test is pending and
-stop it when the board is no longer eligible. This watchdog is not implemented.
+the next expected reading following initialization, a reading, or test
+initiation. If there is still no reading or test initiation
+30 seconds after it is due, show a board-status warning without an alert
+notification; after another 30 seconds, raise an alert. Suppress the watchdog
+while a test is pending and stop it when the board is no longer eligible.
+The board continuously cycles through enabled sensors, and the expected timing
+must account for the full cycle; the bound when no interval is configured needs
+confirmation. Tank-level sensors are excluded. This watchdog is not implemented.
 
 ## Persistence and availability
 

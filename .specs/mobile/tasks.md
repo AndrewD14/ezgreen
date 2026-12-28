@@ -4,6 +4,9 @@ Implements [requirements.md](requirements.md) and [design.md](design.md) in
 `ezgreen-mobile`: a React Native app built with Expo for Android that uses
 only the website server's client-facing routes and live connection.
 
+Watering automation and tank-level controls and displays mentioned below are
+deferred pending design; soil-moisture monitoring remains in scope.
+
 ## How to use this list
 
 - `[ ]` to do, `[x]` done, `[B]` blocked on a decision listed under

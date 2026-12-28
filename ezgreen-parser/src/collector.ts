@@ -222,7 +222,12 @@ export class Collector extends EventEmitter<CollectorEvents>
 
     if(!device) return Promise.reject(new Error(`Unknown or disconnected device: ${name}`));
     const config = this.configs.find((item) => item.name === name);
-    const parsed = config?.boardType ? parseCommand(config.boardType, command) : null;
+    if(!config?.boardType) return Promise.reject(new ParserApiRequestError("unavailable", "Device board type is not configured"));
+    const parsed = parseCommand(config.boardType, command);
+    if(/[\r\n\0]/.test(command) || !parsed)
+      return Promise.reject(new ParserApiRequestError("invalid-command", "Command does not match the board protocol"));
+    if(parsed && deferredWateringCommand(parsed))
+      return Promise.reject(new ParserApiRequestError("unavailable", "Watering and tank-level controls are not available"));
     const receipt = this.trackCommand(name, device, parsed);
     return device.writeLine(command, () => {
       const allowed = this.running && !this.maintenanceDisabled.has(name);
@@ -259,6 +264,8 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(!config.boardType) throw new ParserApiRequestError("invalid-command", "Device board type is not configured");
     if(/[\r\n\0]/.test(commandLine)) throw new ParserApiRequestError("invalid-command", "Command must be one line");
     const parsed = parseCommand(config.boardType, commandLine);
+    if(parsed && deferredWateringCommand(parsed))
+      throw new ParserApiRequestError("unavailable", "Watering and tank-level controls are not available");
     const matches = parsed && testReplyMatcher(parsed);
     if(!parsed || !matches) throw new ParserApiRequestError("invalid-command", "Command is not a supported test request");
 
@@ -636,9 +643,17 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(snapshot.staleSchedule) notices.push(`Using cached schedules from ${snapshot.plannedDay}`);
     for(const notice of notices)
       this.emit("initializationIssue", { device: config.name, message: notice });
+    for(const command of snapshot.commands)
+    {
+      const parsed = parseCommand(config.boardType, command);
+      if(!parsed || deferredWateringCommand(parsed))
+        throw new Error("Board configuration contains an invalid or deferred command");
+    }
     for(const [index, command] of snapshot.commands.entries())
+    {
       await this.initializationExchange(config.name, state, command, "acknowledged",
         config.boardType === "window" && index === snapshot.commands.length - 1);
+    }
     if(config.boardType !== "window")
       await this.initializationExchange(config.name, state, "dn\n", "configurationComplete", true);
     if(!this.running || this.initialization.get(config.name) !== state || state.status !== "initializing")
@@ -944,6 +959,30 @@ export class Collector extends EventEmitter<CollectorEvents>
         error: err instanceof Error ? err : new Error(String(err)),
       });
     }
+  }
+}
+
+function deferredWateringCommand(command: ParsedCommand): boolean
+{
+  switch(command.name)
+  {
+    case "plant.addWaterLevelSensor":
+    case "plant.addPump":
+    case "plant.actuator":
+    case "plant.calibrateWaterLevel":
+    case "plant.watering":
+    case "plant.valve":
+    case "plant.removeValve":
+    case "plant.removeWaterLevelSensor":
+    case "plant.removePump":
+    case "plant.readWaterLevel":
+    case "plant.updateValve":
+    case "plant.updatePump":
+      return true;
+    case "plant.deviceInfo":
+      return ["v", "V", "w", "W"].includes(String(command.args[0]));
+    default:
+      return false;
   }
 }
 

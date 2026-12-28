@@ -4,6 +4,9 @@ Implements [requirements.md](requirements.md) and [design.md](design.md) in
 `ezgreen-web`: a Next.js (App Router), React, TypeScript, and Tailwind CSS
 site whose server talks only to the Controller/API.
 
+Watering automation and tank-level controls and displays mentioned below are
+deferred pending design; soil-moisture monitoring remains in scope.
+
 ## How to use this list
 
 - `[ ]` to do, `[x]` done, `[B]` blocked on a decision listed under

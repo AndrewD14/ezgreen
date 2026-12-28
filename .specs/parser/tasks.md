@@ -170,8 +170,8 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   API-033).
   Progress: plant-board settings and active assignments can be loaded as a
   consistent, validated command plan with the corresponding planned moisture
-  identities; missing moisture sensors and unavailable
-  watering hardware are omitted and reported. A separate environmental
+  identities; missing moisture sensors are omitted and reported. Automated
+  watering and tank-level hardware are deferred. A separate environmental
   configuration planner combines zones, expanders, sensors, equipment, settings,
   and schedules in one database snapshot. Missing settings or unusable automatic
   schedule times fail explicitly; fallback sun times and omitted hardware are
@@ -214,16 +214,24 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   Commands are rejected while disabled; parser failure after the Controller/API
   update returns an explicit partial failure rather than claiming release.
 - [ ] **PT-058 Board reading watchdog.** For connected, initialized boards
-  with enabled sensors, show a status-only warning after 30 seconds with no
-  reading or test initiation and raise an alert after another 30 seconds. Suppress the
-  watchdog while a test is pending; a test timeout is visible only to its
-  requester. Reset inactivity after initialization, a reading, or test
-  initiation. Do not monitor boards without enabled sensors (PAR-034).
+  with enabled sensors, determine when the next reading is due using the
+  confirmed sensor cadence. Show a status-only warning 30 seconds after that time without a
+  reading or test initiation, and raise an alert after another 30 seconds.
+  Suppress the watchdog while a test is pending; a test timeout is visible only
+  to its requester. Recalculate the expected reading after initialization, a
+  reading, or test initiation. Account for the continuous cycle through enabled
+  sensors, and do not monitor boards without enabled in-scope sensors
+  (PAR-034). The relationship between configured intervals and the sensor
+  cycle, including when no interval is configured, needs confirmation.
+- [ ] **PT-059 Deferred watering protocol.** Keep watering and tank-level
+  command definitions for the later design, but do not configure, control, or
+  test pumps, valves, or tank-level sensors now. Soil-moisture configuration,
+  readings, and developer tests remain in scope.
 
 ## 6. Event submission
 
 - [ ] **PT-060 Submit every message type.** Submit all documented readings,
-  equipment states, window positions, water levels, device information,
+  equipment states, window positions, device information,
   diagnostics, and board errors to the Controller/API for validation and
   persistence (PAR-016, PAR-017). The parser must not connect to PostgreSQL
   or decide whether a database write or change notification succeeded.

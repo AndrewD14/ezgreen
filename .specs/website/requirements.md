@@ -6,6 +6,11 @@ has no implementation yet.
 
 Companion design: [design.md](design.md). Tasks: [tasks.md](tasks.md).
 
+**Current scope:** Soil-moisture monitoring remains in scope. Automated
+watering, pumps, valves, and tank-level monitoring are deferred pending their
+design. References to those controls and displays below describe future work,
+not features to implement now.
+
 ## Purpose
 
 Give greenhouse users and developers a browser interface, on phones and
