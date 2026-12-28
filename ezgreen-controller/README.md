@@ -36,7 +36,9 @@ The Controller warms an in-memory board configuration cache at startup.
 The authenticated parser route `GET /internal/parser/boards/{id}/configuration`
 returns cached commands and notices; a stale environmental schedule is marked
 explicitly if a new-day reload fails because the database is unreachable.
-The parser does not yet consume these snapshots or initialize boards with them.
+The parser consumes these snapshots on board initialization. Initialization
+failures and warnings open an alert; a clean success closes it. Status
+notifications are best-effort until Controller-owned outage recovery is complete.
 
 When parser diagnostics are configured and enabled, the controller checks
 connection state about every five seconds. It opens an alert only when the

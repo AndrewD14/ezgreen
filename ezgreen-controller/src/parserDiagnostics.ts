@@ -8,6 +8,7 @@ export interface ParserSnapshot
     wasConnected: boolean;
     maintenanceDisabled: boolean;
     status: "disconnected" | "connecting" | "connected" | "error";
+    initialization?: "waiting" | "initializing" | "initialized" | "failed" | null;
     readings: object[];
     errors: object[];
   }[];
@@ -37,6 +38,9 @@ function validSnapshot(value: unknown): value is ParserSnapshot
       devices.has(board.device) || typeof board.path !== "string" ||
       typeof board.wasConnected !== "boolean" || typeof board.maintenanceDisabled !== "boolean" || typeof board.status !== "string" ||
       !["disconnected", "connecting", "connected", "error"].includes(board.status)) return false;
+    if(board.initialization !== undefined && board.initialization !== null &&
+      board.initialization !== "waiting" && board.initialization !== "initializing" &&
+      board.initialization !== "initialized" && board.initialization !== "failed") return false;
     const device = board.device;
     devices.add(device);
     return Array.isArray(board.readings) && board.readings.every((record: unknown) => validRecord(record, device, false)) &&

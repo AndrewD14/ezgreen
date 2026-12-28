@@ -1,5 +1,7 @@
 import type { BoardType } from "../serial/boardType.js";
 import type { RecoveryEvent } from "../recovery/record.js";
+import { validPlantId } from "../sinks/sink.js";
+import { parseCommand, type CommandName } from "../serial/commands.js";
 
 export class ControllerTransportError extends Error
 {
@@ -20,6 +22,30 @@ export interface ControllerBoard
   maintenanceDisabled: boolean;
 }
 
+export interface BoardConfigurationSnapshot
+{
+  boardId: string;
+  boardType: BoardType;
+  commands: string[];
+  notices: string[];
+  moistureIdentities: { plant: number; plantId: string }[];
+  plannedDay: string;
+  staleSchedule: boolean;
+}
+
+const configurationCommands: ReadonlySet<CommandName> = new Set([
+  "plant.addPlant", "plant.addWaterLevelSensor", "plant.addPump", "plant.watering", "plant.interval",
+  "plant.valve", "plant.relayExpanders",
+  "environment.addFan", "environment.addDht22", "environment.addCht832x", "environment.addSht45",
+  "environment.addHumidifier", "environment.addLuminositySensor", "environment.addLight", "environment.addHeater",
+  "environment.addZone", "environment.autoCooling", "environment.autoHeating", "environment.autoHumidity",
+  "environment.autoLighting", "environment.humiditySchedule", "environment.relayExpanders",
+  "environment.coolingTemperatures", "environment.lightThreshold", "environment.heatingTemperatures",
+  "environment.lightSchedule", "environment.humidityTargets", "environment.temperatureSchedule",
+  "environment.lightInterval", "environment.climateInterval",
+  "window.automatic", "window.temperatures", "window.zone",
+]);
+
 function isRecord(value: unknown): value is Record<string, unknown>
 {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -28,13 +54,17 @@ function isRecord(value: unknown): value is Record<string, unknown>
 function isBoard(value: unknown): value is ControllerBoard
 {
   if(!isRecord(value)) return false;
-  return typeof value.id === "string" && /^[1-9]\d{0,18}$/.test(value.id) &&
-    BigInt(value.id) <= 9223372036854775807n &&
+  return validDatabaseId(value.id) &&
     typeof value.name === "string" && value.name.length > 0 &&
     (value.type === "plant" || value.type === "environment" || value.type === "window") &&
     typeof value.portPath === "string" && value.portPath.length > 0 &&
     typeof value.baudRate === "number" && Number.isSafeInteger(value.baudRate) && value.baudRate > 0 &&
     typeof value.enabled === "boolean" && typeof value.maintenanceDisabled === "boolean";
+}
+
+function validDatabaseId(value: unknown): value is string
+{
+  return typeof value === "string" && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
 }
 
 export class ParserControllerClient
@@ -86,6 +116,82 @@ export class ParserControllerClient
     if(!isRecord(body) || !Array.isArray(body.boards) || !body.boards.every(isBoard))
       throw new Error("Controller returned an invalid board registry");
     return body.boards;
+  }
+
+  async configuration(boardId: string, boardType: BoardType): Promise<BoardConfigurationSnapshot>
+  {
+    if(!validDatabaseId(boardId)) throw new Error("Invalid board ID");
+    const url = new URL(`/internal/parser/boards/${boardId}/configuration`, this.url);
+    const response = await fetch(url, {
+      headers: { "x-ezgreen-parser-secret": this.secret },
+      redirect: "error",
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if(!response.ok)
+    {
+      if(response.body) await response.body.cancel();
+      throw new Error(`Controller board configuration request failed with HTTP ${response.status}`);
+    }
+    let body: unknown;
+    try { body = await response.json(); }
+    catch(error)
+    {
+      if(error instanceof SyntaxError) throw new Error("Controller returned invalid board configuration JSON");
+      throw error;
+    }
+    if(!isRecord(body) || body.boardId !== boardId || body.boardType !== boardType ||
+      !Array.isArray(body.commands) || !Array.isArray(body.notices) ||
+      !Array.isArray(body.moistureIdentities) || typeof body.plannedDay !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(body.plannedDay) || typeof body.staleSchedule !== "boolean" ||
+      (body.staleSchedule && boardType !== "environment"))
+      throw new Error("Controller returned an invalid board configuration");
+    const plannedDay = new Date(`${body.plannedDay}T00:00:00.000Z`);
+    if(!Number.isFinite(plannedDay.getTime()) || plannedDay.toISOString().slice(0, 10) !== body.plannedDay)
+      throw new Error("Controller returned an invalid board configuration date");
+    const notices: string[] = [];
+    const rawNotices: unknown[] = body.notices;
+    for(const notice of rawNotices)
+    {
+      if(typeof notice !== "string") throw new Error("Controller returned an invalid board configuration notice");
+      notices.push(notice);
+    }
+    const plants = new Set<number>();
+    const commands: string[] = [];
+    const rawCommands: unknown[] = body.commands;
+    for(const line of rawCommands)
+    {
+      if(typeof line !== "string" || !line.endsWith("\n") || /[\r\0]/.test(line) ||
+        line.slice(0, -1).includes("\n")) throw new Error("Controller returned an invalid board configuration command");
+      const command = parseCommand(boardType, line);
+      if(!command || !configurationCommands.has(command.name))
+        throw new Error("Controller returned an invalid board configuration command");
+      commands.push(line);
+      if(command.name === "plant.addPlant")
+      {
+        const plant = command.args[0];
+        if(typeof plant !== "number" || plants.has(plant)) throw new Error("Controller returned duplicate plant configuration");
+        plants.add(plant);
+      }
+    }
+    const identities = new Set<number>();
+    const plantIds = new Set<string>();
+    const moistureIdentities: BoardConfigurationSnapshot["moistureIdentities"] = [];
+    const rawIdentities: unknown[] = body.moistureIdentities;
+    for(const identity of rawIdentities)
+    {
+      if(!isRecord(identity) || typeof identity.plant !== "number" || !Number.isSafeInteger(identity.plant) ||
+        !validPlantId(identity.plantId) || !plants.has(identity.plant) || identities.has(identity.plant) ||
+        plantIds.has(identity.plantId))
+        throw new Error("Controller returned invalid moisture identities");
+      identities.add(identity.plant);
+      plantIds.add(identity.plantId);
+      moistureIdentities.push({ plant: identity.plant, plantId: identity.plantId });
+    }
+    if(identities.size !== plants.size) throw new Error("Controller returned incomplete moisture identities");
+    return {
+      boardId, boardType, commands, notices,
+      moistureIdentities, plannedDay: body.plannedDay, staleSchedule: body.staleSchedule,
+    };
   }
 
   async submitEvent(event: RecoveryEvent): Promise<boolean>

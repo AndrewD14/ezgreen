@@ -8,6 +8,54 @@ const secret = "controller-parser-secret-0123456789";
 
 describe("parser Controller client", () =>
 {
+  it("authenticates and validates board configuration snapshots before use", async () =>
+  {
+    let path: string | undefined;
+    let auth: string | undefined;
+    const snapshot = {
+      boardId: "12", boardType: "plant", commands: ["ap;1;1;1;1;1;2;40;70\n", "pe;1;1\n"],
+      notices: ["notice"], moistureIdentities: [{ plant: 1, plantId: "99" }],
+      plannedDay: "2026-05-10", staleSchedule: false,
+    };
+    let result: unknown = snapshot;
+    const server = createServer((request, response) => {
+      path = request.url;
+      auth = request.headers["x-ezgreen-parser-secret"] as string | undefined;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(result));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    try
+    {
+      const client = new ParserControllerClient(`http://127.0.0.1:${address.port}`, secret);
+      await expect(client.configuration("12", "plant")).resolves.toEqual(snapshot);
+      expect(path).toBe("/internal/parser/boards/12/configuration");
+      expect(auth).toBe(secret);
+      for(const invalid of [
+        { ...snapshot, boardId: "13" },
+        { ...snapshot, boardType: "window" },
+        { ...snapshot, commands: ["ca;1;1;1;o\n"] },
+        { ...snapshot, commands: ["pe;1;1\nsp;1\n"] },
+        { ...snapshot, moistureIdentities: [] },
+        { ...snapshot, moistureIdentities: [{ plant: 1, plantId: "99" }, { plant: 1, plantId: "100" }] },
+        { ...snapshot, staleSchedule: true },
+        { ...snapshot, plannedDay: "2026-02-30" },
+      ])
+      {
+        result = invalid;
+        await expect(client.configuration("12", "plant")).rejects.toThrow();
+      }
+      await expect(client.configuration("0", "plant")).rejects.toThrow("Invalid board ID");
+    }
+    finally
+    {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("requests and validates the registry using the shared parser secret", async () =>
   {
     let path: string | undefined;

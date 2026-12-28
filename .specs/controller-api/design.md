@@ -126,7 +126,14 @@ If a database connection failure prevents that reload, the previous plan is
 returned with `staleSchedule: true`; other reload errors are reported as
 unavailable instead of masked. Committed maintenance changes invalidate the
 affected entry and prevent an in-flight load from restoring it. Configuration
-mutation refresh, parser consumption, and board synchronization remain.
+mutation refresh and synchronization of changed configurations to running
+boards remain.
+
+The parser consumes these plans at initialization and sends status outcomes
+and notices to the Controller. The Controller records the latest status,
+deduplicates event IDs, and opens an initialization alert on failure or warning;
+clean success closes it. Notifications and reconciliation are not yet durable
+across Controller outages, so the recorded status is not a live guarantee.
 
 When PostgreSQL is unavailable, the Controller sends one database-outage
 notice to already-authorized website and mobile clients. This emergency notice

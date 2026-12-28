@@ -12,6 +12,7 @@ import {
   type BoardType,
 } from "./serial/serialUsb.js";
 import type { ConnectionEventKind, ConnectionRecord, ReadingRecord, UnparsedRecord } from "./sinks/sink.js";
+import type { BoardConfigurationSnapshot } from "./controller/client.js";
 
 export interface DeviceStatusEvent
 {
@@ -51,6 +52,8 @@ export interface CollectorEvents
   connection: [record: ConnectionRecord];
   status: [event: DeviceStatusEvent];
   deviceError: [event: DeviceErrorEvent];
+  initializationIssue: [event: { device: string; message: string }];
+  initializationStatus: [event: { device: string; state: "initialized" | "failed"; message: string | null; notices: string[] }];
 }
 
 export interface CollectorOptions
@@ -59,6 +62,8 @@ export interface CollectorOptions
   loadConfigs?: () => Promise<SerialDeviceConfig[]>;
   simulatorEnabled?: boolean;
   clockSyncOnConnect?: boolean;
+  loadConfiguration?: (boardId: string, boardType: BoardType) => Promise<BoardConfigurationSnapshot>;
+  initializationTimeoutMs?: number;
   /** How often to re-scan ports and (re)open configured devices. */
   discoveryIntervalMs?: number;
 }
@@ -70,10 +75,24 @@ export interface DeviceSnapshot
   status: SerialDeviceStatus;
   wasConnected: boolean;
   maintenanceDisabled: boolean;
+  initialization: "waiting" | "initializing" | "initialized" | "failed" | null;
   /** Latest non-error reading per key, most recent first. */
   readings: ReadingRecord[];
   /** Reported errors, which may have cleared since error-clear handling is not implemented. */
   errors: ReadingRecord[];
+}
+
+interface InitializationState
+{
+  device: SerialDevice;
+  status: "waiting" | "initializing" | "initialized" | "failed";
+  clock: Promise<void>;
+  readyTimer: NodeJS.Timeout | null;
+  waiter: { expected: "acknowledged" | "configurationComplete"; final: boolean;
+    resolve: () => void; reject: (error: Error) => void } | null;
+  identities: Map<number, string>;
+  confirmed: boolean;
+  pendingReadings: { line: string; receivedAt: Date }[];
 }
 
 /** Owns serial ports and emits every parsed reading. */
@@ -84,6 +103,9 @@ export class Collector extends EventEmitter<CollectorEvents>
   private readonly discoveryIntervalMs: number;
   private readonly simulatorEnabled: boolean;
   private readonly clockSyncOnConnect: boolean;
+  private readonly loadConfiguration?: CollectorOptions["loadConfiguration"];
+  private readonly initializationTimeoutMs: number;
+  private readonly initialization = new Map<string, InitializationState>();
   private readonly devices = new Map<string, SerialDevice>();
   private readonly latestByDevice = new Map<string, Map<string, ReadingRecord>>();
   private readonly errorsByDevice = new Map<string, Map<string, ReadingRecord>>();
@@ -112,6 +134,10 @@ export class Collector extends EventEmitter<CollectorEvents>
     this.discoveryIntervalMs = options.discoveryIntervalMs ?? 5000;
     this.simulatorEnabled = options.simulatorEnabled ?? false;
     this.clockSyncOnConnect = options.clockSyncOnConnect ?? false;
+    this.loadConfiguration = options.loadConfiguration;
+    this.initializationTimeoutMs = options.initializationTimeoutMs ?? 30000;
+    if(!Number.isSafeInteger(this.initializationTimeoutMs) || this.initializationTimeoutMs < 1)
+      throw new Error("Invalid initialization timeout");
     for(const config of this.configs)
       if(config.maintenanceDisabled) this.maintenanceDisabled.add(config.name);
     this.setMaxListeners(0);
@@ -173,6 +199,8 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(this.configs.find((config) => config.name === name)?.enabled === false)
       return Promise.reject(new Error(`Device disabled in board registry: ${name}`));
     if(this.maintenanceDisabled.has(name)) return Promise.reject(new Error(`Device disabled for maintenance: ${name}`));
+    if(this.loadConfiguration && this.initialization.get(name)?.status !== "initialized")
+      return Promise.reject(new ParserApiRequestError("unavailable", "Board is not initialized"));
     const device = this.devices.get(name);
 
     if(!device) return Promise.reject(new Error(`Unknown or disconnected device: ${name}`));
@@ -182,6 +210,8 @@ export class Collector extends EventEmitter<CollectorEvents>
 
   async test(name: string, commandLine: string): Promise<BoardTestResult>
   {
+    if(this.loadConfiguration && this.initialization.get(name)?.status !== "initialized")
+      throw new ParserApiRequestError("unavailable", "Board is not initialized");
     if(this.maintenanceDisabled.has(name)) throw new ParserApiRequestError("unavailable", "Device disabled for maintenance");
     const config = this.configs.find((item) => item.name === name);
     const device = this.devices.get(name);
@@ -230,6 +260,8 @@ export class Collector extends EventEmitter<CollectorEvents>
 
   async command(name: string, commandLine: string): Promise<void>
   {
+    if(this.loadConfiguration && this.initialization.get(name)?.status !== "initialized")
+      throw new ParserApiRequestError("unavailable", "Board is not initialized");
     const config = this.configs.find((item) => item.name === name);
     const device = this.devices.get(name);
     if(!config || config.enabled === false || !device || !device.isOpen || !this.running || this.maintenanceDisabled.has(name))
@@ -265,7 +297,8 @@ export class Collector extends EventEmitter<CollectorEvents>
     await Promise.all(this.configs.map(async (config) => {
       const device = this.devices.get(config.name);
       if(config.enabled === false || this.maintenanceDisabled.has(config.name) ||
-        !config.boardType || !device?.isOpen) return;
+        !config.boardType || !device?.isOpen ||
+        (this.loadConfiguration && this.initialization.get(config.name)?.status !== "initialized")) return;
       await this.writeClock(config, device);
     }));
   }
@@ -335,6 +368,7 @@ export class Collector extends EventEmitter<CollectorEvents>
         status: device?.status ?? "disconnected",
         wasConnected: this.everConnected.has(config.name),
         maintenanceDisabled: this.maintenanceDisabled.has(config.name),
+        initialization: this.initialization.get(config.name)?.status ?? null,
         readings,
         errors,
       };
@@ -476,6 +510,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     this.everConnected.delete(name);
     this.connectedNow.delete(name);
     this.maintenanceDisabled.delete(name);
+    this.initialization.delete(name);
   }
 
   private async openDevice(config: SerialDeviceConfig): Promise<void>
@@ -492,9 +527,20 @@ export class Collector extends EventEmitter<CollectorEvents>
       if(status === "connected")
       {
         this.everConnected.add(config.name);
-        if(this.clockSyncOnConnect) void this.writeClock(config, device);
+        if(this.loadConfiguration) this.startInitialization(config, device);
+        else if(this.clockSyncOnConnect) void this.writeClock(config, device);
       }
-      else this.tests.get(config.name)?.finish({ status: "disconnected" });
+      else
+      {
+        this.tests.get(config.name)?.finish({ status: "disconnected" });
+        const state = this.initialization.get(config.name);
+        if(state?.device === device)
+        {
+          if(state.readyTimer) clearTimeout(state.readyTimer);
+          state.waiter?.reject(new Error("Board disconnected during initialization"));
+          this.initialization.delete(config.name);
+        }
+      }
 
       this.recordConnection(config.name, device.path, status);
       this.emit("status", {
@@ -512,15 +558,106 @@ export class Collector extends EventEmitter<CollectorEvents>
     await this.tryOpen(device);
   }
 
-  private async writeClock(config: SerialDeviceConfig, device: SerialDevice): Promise<void>
+  private startInitialization(config: SerialDeviceConfig, device: SerialDevice): void
   {
-    if(!config.boardType) return;
+    if(!config.boardId || !config.boardType)
+    {
+      const message = "Board identity or type is missing";
+      this.emit("initializationIssue", { device: config.name, message });
+      this.emit("initializationStatus", { device: config.name, state: "failed", message, notices: [] });
+      void device.close().catch((error: unknown) => this.emit("deviceError", {
+        device: config.name, path: device.path, error: error instanceof Error ? error : new Error(String(error)),
+      }));
+      return;
+    }
+    const state: InitializationState = {
+      device, status: "waiting", clock: Promise.resolve(), readyTimer: null, waiter: null, identities: new Map(),
+      confirmed: false, pendingReadings: [],
+    };
+    this.initialization.set(config.name, state);
+    state.readyTimer = setTimeout(() => this.failInitialization(config.name, state, new Error("Board did not request configuration")),
+      this.initializationTimeoutMs);
+    state.clock = this.initializationExchange(config.name, state, this.clockCommand(config.boardType), "acknowledged");
+    void state.clock.catch((error: unknown) => this.failInitialization(config.name, state, error));
+  }
+
+  private async initialize(config: SerialDeviceConfig, state: InitializationState): Promise<void>
+  {
+    if(!this.loadConfiguration || !config.boardId || !config.boardType) throw new Error("Board configuration is unavailable");
+    await state.clock;
+    const snapshot = await this.loadConfiguration(config.boardId, config.boardType);
+    if(!this.running || this.initialization.get(config.name) !== state || state.status !== "initializing")
+      throw new Error("Board disconnected or initialization failed");
+    const notices = [...snapshot.notices];
+    if(snapshot.staleSchedule) notices.push(`Using cached schedules from ${snapshot.plannedDay}`);
+    for(const notice of notices)
+      this.emit("initializationIssue", { device: config.name, message: notice });
+    for(const [index, command] of snapshot.commands.entries())
+      await this.initializationExchange(config.name, state, command, "acknowledged",
+        config.boardType === "window" && index === snapshot.commands.length - 1);
+    if(config.boardType !== "window")
+      await this.initializationExchange(config.name, state, "dn\n", "configurationComplete", true);
+    if(!this.running || this.initialization.get(config.name) !== state || state.status !== "initializing")
+      throw new Error("Board disconnected or initialization failed");
+    state.identities = new Map(snapshot.moistureIdentities.map((identity) => [identity.plant, identity.plantId]));
+    state.status = "initialized";
+    for(const pending of state.pendingReadings)
+      this.handleLine(config.name, state.device, pending.line, config.boardType, pending.receivedAt);
+    state.pendingReadings.length = 0;
+    this.emit("initializationStatus", { device: config.name, state: "initialized", message: null, notices });
+  }
+
+  private initializationExchange(
+    name: string, state: InitializationState, command: string, expected: "acknowledged" | "configurationComplete",
+    final = false,
+  ): Promise<void>
+  {
+    if(state.waiter) return Promise.reject(new Error("Board initialization command already pending"));
+    let timer: NodeJS.Timeout;
+    let waiter: NonNullable<InitializationState["waiter"]>;
+    const reply = new Promise<void>((resolve, reject) => {
+      waiter = { expected, final, resolve, reject };
+      state.waiter = waiter;
+      timer = setTimeout(() => reject(new Error(`Board initialization timed out waiting for ${expected}`)),
+        this.initializationTimeoutMs);
+    });
+    const write = state.device.write(command, () =>
+      this.running && this.initialization.get(name) === state && state.status !== "failed" &&
+      !this.maintenanceDisabled.has(name));
+    return Promise.all([write, reply]).then(() => undefined).finally(() => {
+      clearTimeout(timer);
+      if(state.waiter === waiter) state.waiter = null;
+    });
+  }
+
+  private failInitialization(name: string, state: InitializationState, error: unknown): void
+  {
+    if(!this.running || this.initialization.get(name) !== state || state.status === "failed") return;
+    state.status = "failed";
+    if(state.readyTimer) clearTimeout(state.readyTimer);
+    state.waiter?.reject(error instanceof Error ? error : new Error(String(error)));
+    const message = `Board initialization failed: ${error instanceof Error ? error.message : String(error)}`;
+    this.emit("initializationIssue", { device: name, message });
+    this.emit("initializationStatus", { device: name, state: "failed", message, notices: [] });
+    void state.device.close().catch((closeError: unknown) => this.emit("deviceError", {
+      device: name, path: state.device.path, error: closeError instanceof Error ? closeError : new Error(String(closeError)),
+    }));
+  }
+
+  private clockCommand(boardType: BoardType): string
+  {
     const now = new Date();
     const args = [now.getFullYear(), now.getMonth() + 1, now.getDate(),
       now.getHours(), now.getMinutes(), now.getSeconds()] as const;
-    const command = config.boardType === "plant" ? formatCommand("plant.clock", ...args) :
-      config.boardType === "environment" ? formatCommand("environment.clock", ...args) :
+    return boardType === "plant" ? formatCommand("plant.clock", ...args) :
+      boardType === "environment" ? formatCommand("environment.clock", ...args) :
         formatCommand("window.clock", ...args);
+  }
+
+  private async writeClock(config: SerialDeviceConfig, device: SerialDevice): Promise<void>
+  {
+    if(!config.boardType) return;
+    const command = this.clockCommand(config.boardType);
     try
     {
       await device.write(command, () =>
@@ -537,10 +674,9 @@ export class Collector extends EventEmitter<CollectorEvents>
     }
   }
 
-  private handleLine(name: string, device: SerialDevice, line: string, boardType?: BoardType): void
+  private handleLine(name: string, device: SerialDevice, line: string, boardType?: BoardType, receivedAt = new Date()): void
   {
     if(this.maintenanceDisabled.has(name) || this.configs.find((config) => config.name === name)?.enabled === false) return;
-    const receivedAt = new Date();
     const message = parseMessage(line, boardType);
 
     if(message.kind === "unknown")
@@ -560,8 +696,59 @@ export class Collector extends EventEmitter<CollectorEvents>
       return;
     }
 
+    const state = this.initialization.get(name);
+    if(this.loadConfiguration && message.kind === "configurationComplete" &&
+      !(state?.device === device && state.status === "initializing" && state.waiter?.expected === "configurationComplete"))
+    {
+      const chunk = device.lastChunk;
+      this.emit("unparsed", {
+        device: name, path: device.path, line, reason: "Unexpected configuration completion",
+        receivedAt, gapMs: Math.round(chunk.gapMs), chunkBytes: chunk.bytes,
+      });
+      return;
+    }
+    if(state?.device === device)
+    {
+      if(message.kind === "error" && state.waiter)
+        state.waiter.reject(new Error(`Board reported ${message.code}: ${message.description}`));
+      else if(state.waiter && message.kind === state.waiter.expected)
+      {
+        if(state.waiter.final) state.confirmed = true;
+        state.waiter.resolve();
+      }
+      if(message.kind === "configurationRequested")
+      {
+        if(state.status === "waiting")
+        {
+          state.status = "initializing";
+          if(state.readyTimer) clearTimeout(state.readyTimer);
+          state.readyTimer = null;
+          const config = this.configs.find((item) => item.name === name);
+          if(config) void this.initialize(config, state).catch((error: unknown) => this.failInitialization(name, state, error));
+          else this.failInitialization(name, state, new Error("Board registry entry disappeared"));
+        }
+        else this.failInitialization(name, state, new Error("Board requested configuration unexpectedly"));
+      }
+    }
+    if(this.loadConfiguration && state?.status !== "initialized" &&
+      message.kind !== "error" && message.kind !== "defaultConfiguration" &&
+      message.kind !== "configurationComplete" && message.kind !== "acknowledged" &&
+      message.kind !== "configurationRequested")
+    {
+      if(state?.device === device && state.confirmed)
+      {
+        if(state.pendingReadings.length >= 1024)
+          this.failInitialization(name, state, new Error("Too many readings received during initialization"));
+        else state.pendingReadings.push({ line, receivedAt });
+      }
+      return;
+    }
+
     const key = messageKey(message);
-    const record: ReadingRecord = { device: name, key, kind: message.kind, line, message, receivedAt };
+    const plantId = message.kind === "plantMoisture" ? state?.identities.get(message.plant) : undefined;
+    const record: ReadingRecord = {
+      device: name, key, kind: message.kind, line, message, receivedAt, ...(plantId ? { plantId } : {}),
+    };
 
     const test = this.tests.get(name);
     if(test)

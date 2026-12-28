@@ -11,6 +11,7 @@ import { readParserDiagnostics } from "./parserDiagnostics.ts";
 import { ParserRequestError, requestParserTest, sendParserCommand, setParserMaintenance } from "./parserClient.ts";
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
+import { InitializationBoardNotFound, initializationNotification, storeInitializationStatus } from "./parserInitialization.ts";
 import { reconcileConfigurationAlerts } from "./configurationAlerts.ts";
 import { decodeRecoveryEvent } from "ezgreen-parser/events";
 import { ParserEventStore } from "./parser/eventStore.ts";
@@ -84,6 +85,7 @@ function validParserNotificationEnvelope(value: unknown): boolean
   const text = (value: unknown): value is string => typeof value === "string" && value.length > 0;
   if(event.type === "status")
   {
+    if(event.component === "initialization") return initializationNotification(event) !== null;
     if(event.component === "controller")
       return only(["eventId", "type", "component", "state", "at"]) &&
         (event.state === "connected" || event.state === "disconnected");
@@ -364,6 +366,25 @@ export async function createServer(
           return reply.code(409).send({ error: { code: "conflict", message: "Notification ID was already used" } });
         if(error instanceof BoardErrorNotStored)
           return reply.code(409).send({ error: { code: "conflict", message: "Board error report is not stored" } });
+        await databaseFailure(request, reply, error);
+        return reply;
+      }
+    }
+    if(isRecord(request.body) && request.body.type === "status" && request.body.component === "initialization")
+    {
+      const event = initializationNotification(request.body);
+      if(!event) return reply.code(400).send({ error: { code: "validation", message: "Invalid initialization status" } });
+      try
+      {
+        if(await storeInitializationStatus(pool, event))
+          void topicHub.publish(["alert"]).catch((error: unknown) =>
+            request.log.error({ err: error }, "Failed to publish initialization alert refresh"));
+        return { accepted: true };
+      }
+      catch(error)
+      {
+        if(error instanceof InitializationBoardNotFound || error instanceof NotificationConflict)
+          return reply.code(409).send({ error: { code: "conflict", message: "Initialization status cannot be applied" } });
         await databaseFailure(request, reply, error);
         return reply;
       }

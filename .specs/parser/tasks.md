@@ -175,16 +175,18 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   configuration planner combines zones, expanders, sensors, equipment, settings,
   and schedules in one database snapshot. Missing settings or unusable automatic
   schedule times fail explicitly; fallback sun times and omitted hardware are
-  reported. The Controller now caches and exposes these plans, but the
-  parser does not request or send them yet. Snapshot consumption and the
-  handshake remain.
+  reported. The parser now fetches and validates cached snapshots, waits for
+  each acknowledgement and `cfgok`, gates readings until completion, and
+  reports failures and notices. A failed attempt closes the connection before
+  retry. Simulator and Controller/PostgreSQL integration cover this path;
+  physical-board verification and durable status delivery remain.
 - [ ] **PT-054 Window board initialization.** When the window board requests
   configuration with `ready`, resend its saved settings and handle each `ok`
   or error. Its protocol does not specify a `dn`/`cfgok` completion exchange.
   Progress: a repeatable-read planner produces the zone, thresholds, and
-  automatic settings and is tested with the simulator. It fails on missing
-  settings or inactive zones; it is not connected to initialization or hardware.
-  Acknowledgement handling and reporting remain.
+  automatic settings and is tested with the simulator. The parser sends them after `ready`
+  and awaits each `ok` or error without `dn`. Physical-board verification and
+  durable status delivery remain.
 - [ ] **PT-055 Daily 02:00 update.** Send `ts` to every connected board
   near 02:00, plus `Tt`, `Ht`, and `sL` with today's sun times for each zone
   schedule set to automatic. Manual schedules are never overwritten. If
@@ -193,7 +195,8 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   reports missing or fallback sun times. Its database loader now resides in the
   Controller/API. The parser sets `ts` after each
   serial open and has a local-time 02:00 clock-sync scheduler with simulator
-  coverage. Schedule-command delivery and initialization remain unconnected.
+  coverage. Initialization delivers the planned schedules; daily schedule
+  updates remain unconnected.
 - [ ] **PT-056 Sun times.** Move sun-time fetching and storage to the
   Controller/API; the parser requests needed sun-time data through its API.
   Keep a rolling 30 days from today, fetch only missing days, and retry failed
@@ -232,7 +235,7 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   [design.md](design.md). The API is opt-in, authenticated, and binds only to
   loopback. Canonical commands are serialized per board; write success means
   only that the serial write drained, not that the board confirmed it.
-- [x] **PT-072 Test-request replies.** Return the matching reply, error,
+- [ ] **PT-072 Test-request replies.** Return the matching reply, error,
   or timeout to the test request that asked for it (PAR-019). Wait for `ok`
   and then the requested reading, or return a matching board error instead;
   use a 30-second timeout, without an alert
@@ -240,7 +243,10 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   risk of confusing a late reply with a subsequent test for now; request IDs
   may be added later. The authenticated loopback endpoint returns `reply`,
   `boardError`, `timeout` (HTTP 504), or disconnect results. The Controller/API
-  client and user-facing test action remain.
+  client and user-facing test action remain. Outstanding: a preceding ordinary
+  command or clock update can still have an `ok` in flight when a test begins;
+  board operations must be sequenced through their acknowledgements so that
+  this receipt cannot be mistaken for the test's.
 - [ ] **PT-073 Controller event client.** Submit readings, diagnostics,
   connection-state changes, board errors, and command outcomes to the
   Controller/API for validation and persistence. The Controller/API sends

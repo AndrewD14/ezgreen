@@ -139,13 +139,17 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   unsubscribe, permission rechecks, and refresh delivery. Plant renames, alert
   acknowledgements, plant and environmental readings, equipment and window states, and newly opened board alerts signal
   internal topics after saving. Moisture changes also signal a narrow plant
-  topic when the stored ID is unambiguous, but the live parser does not yet
-  capture that ID. Remaining parser-event mapping, other mutations, website forwarding,
+  topic when the stored ID is unambiguous; the parser now captures that ID from
+  the confirmed initialization snapshot. Remaining parser-event mapping, other mutations, website forwarding,
   remaining topics, and reconnect refresh remain. Subscription role checks
   use a separate pool with a server-side statement timeout and concurrent
   revalidation, without applying that timeout to history downloads.
 - [ ] **CT-024 Board initialization status.** Expose each board's
   initialization and connection state from the parser (API-017).
+  Progress: live ADMIN diagnostics now include the parser's initialization
+  phase. The Controller stores initialization outcomes and opens or closes
+  alerts for failures and warnings. Notifications remain best-effort, and the
+  board inventory does not yet expose the persisted status.
 - [ ] **CT-025 Database outage recovery.** Send one emergency outage notice
   to previously authorized website and mobile clients; durably stage parser
   events and eligible user changes in Controller-owned files. Acknowledge

@@ -72,8 +72,8 @@ it selects the most recent usable earlier day and reports the fallback. Daily
 updates skip manual schedules and report missing current-day sun times instead
 of falling back. The Controller/API provides the environmental board's active
 zone schedules and sun times from a consistent database snapshot. The parser
-caller must report notices and deliver commands only to appropriately
-initialized boards; delivery is not implemented yet.
+caller reports initialization notices and delivers the initial commands.
+Daily schedule delivery is not implemented yet.
 
 On parser startup or board reconnect, the Controller/API supplies the current
 committed configuration snapshot from its in-memory cache. A user configuration
@@ -119,8 +119,7 @@ and reply parser without starting the parser or opening a serial port.
 An `ok` is a receipt acknowledgement, not evidence that an operation
 succeeded or that configuration is complete; it is not stored as a reading.
 The `ready` line requests configuration and is distinct from `cfgok`, which
-reports completed configuration. Receipt of `ready` is recognized but does
-not yet trigger initialization.
+reports completed configuration. Receipt of `ready` triggers initialization.
 Command names include the board type, and formatting validates field types,
 documented ranges, and the calendar date before appending the newline.
 `sim://` transports connect only to loopback TCP addresses and require
@@ -148,20 +147,21 @@ its unused I2C fields. Unsupported information types return `U101`.
 
 ### Board initialization
 
-Every successful serial open starts a fresh initialization generation. Wait
-for the board's `ready` request before sending its initialization:
+Every successful serial open starts a fresh initialization generation and
+sends `ts` using server local time. After `ready` and the clock's `ok`, the
+parser requests and validates the Controller/API's cached configuration,
+then sends its commands sequentially, awaiting `ok` or an error for each.
+Plant and environmental boards receive `dn` and must return `cfgok`; window
+boards complete after their final `ok`. Normal readings and user commands are
+gated until initialization completes. An unsolicited `cfgok` is recorded as
+an unparsed diagnostic rather than a successful configuration.
 
-1. Mark the board initializing and send `ts` using server local time.
-2. Request the complete current board configuration snapshot from the
-   Controller/API.
-3. Send applicable configuration commands sequentially through that board's
-   command sequencer.
-4. For plant and environmental boards, send `dn\n`, then wait for `cfgok\n`
-   from that same board before treating initialization as complete or allowing
-   normal data collection.
-5. On Controller/API failure, command failure, timeout, or disconnect, keep the board
-   uninitialized, report an alert, and retry initialization while it remains
-   connected.
+On configuration, command, or timeout failure the parser reports the failure,
+closes the connection, and retries on a later discovery cycle rather than
+replaying uncertain commands on the same connection. Readiness and each reply
+have a 30-second timeout. Successful initialization and warnings are reported
+to the Controller. These status notifications are currently best-effort;
+Controller-owned durable outage recovery remains unfinished.
 
 A disconnect invalidates outstanding initialization work. A reconnect always
 requests a fresh configuration snapshot from the Controller/API rather than
@@ -169,36 +169,31 @@ resuming a partial send. The user confirmed that a board's configuration is empt
 connection is reopened. Other boards continue reading while one board initializes.
 
 The Controller/API builds the plant snapshot from a repeatable-read database
-transaction. The parser-side planner consumes that snapshot and formats
-commands for relay expanders, reading intervals, enabled water sensors and
+transaction and formats commands for relay expanders, reading intervals, enabled water sensors and
 pumps, and active plant/sensor/valve assignments. Plants without an enabled
 sensor on the board and unavailable watering hardware are omitted with
 notices; the board skips hardware that was not configured. Invalid required
 values and duplicate water-sensor or pump numbers fail the plan instead of
-being silently ignored. Planning does not send commands or signal
-initialization success.
+being silently ignored. Confirmed plant identities are captured with subsequent
+moisture readings.
 
-The separate environmental hardware planner consumes the Controller/API's
-consistent snapshot and plans relay expanders, active zones, and enabled
+The environmental planner uses one consistent Controller/API database snapshot
+and plans relay expanders, active zones, settings, schedules, and enabled
 equipment and sensors assigned to that board, including one-stage heaters
 with zeroed stage-2 fields. Missing board or zone assignments are reported
 and omitted; invalid required fields and
 duplicate device numbers for the same type fail the plan. I2C addresses use
-two hexadecimal characters, optionally prefixed by `0x`. This partial planner
-does not include zone settings or schedules and is not connected to serial
-initialization; all initialization data must ultimately share one consistent
-snapshot. Review both planners and the simulator against the corrected command
-reference before connecting them to hardware.
+two hexadecimal characters, optionally prefixed by `0x`. Missing required
+settings or schedules fail the plan. Review the planners and simulator against
+the hardware before deployment.
 
 The window board requests configuration with `ready`; resend its saved
 settings, with an `ok` received for each command. The reference does not
-specify a separate `dn`/`cfgok` exchange for this board. The actual
-initialization supervisor and its handling of errors and acknowledgements are
-not implemented yet. A planning-only component consumes the Controller/API
-snapshot and formats the active zone, temperature thresholds, and automatic-mode flags.
+specify a separate `dn`/`cfgok` exchange for this board. The Controller
+formats the active zone, temperature thresholds, and automatic-mode flags.
 It rejects unavailable boards, missing or deleted zones, missing window
 settings, and missing or invalid thresholds rather than planning a partial
-configuration. It does not open a serial connection or send commands.
+configuration.
 
 An environmental board may send `dfcfg` after starting without configuration
 and falling back to defaults. This must open an alert and display an indicator
@@ -237,8 +232,9 @@ An opt-in read-only API listens on `127.0.0.1` at `PARSER_API_PORT` (default
 one `x-ezgreen-parser-api-secret` header matching `PARSER_API_SECRET`, a
 separate random secret from `PARSER_NOTIFICATION_SECRET`. It returns `boards`
 from the collector snapshot and `controllerState` (`connected`, `disconnected`,
-or null when unknown). Board status describes the serial connection, not
-initialization; `maintenanceDisabled` reflects the persistent board registry
+or null when unknown). Board status describes the serial connection; a separate
+`initialization` field reports the current initialization phase when known.
+`maintenanceDisabled` reflects the persistent board registry
 and retained errors may already be clear. `POST /internal/test` accepts exactly `board` and
 `command`, validates the command against the board protocol, and waits for its
 test result. `POST /internal/command` accepts the same shape, validates any

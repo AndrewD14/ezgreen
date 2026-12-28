@@ -39,6 +39,7 @@ async function main(): Promise<void>
     discoveryIntervalMs,
     simulatorEnabled: simulatorEnabledFromEnv(),
     clockSyncOnConnect: true,
+    loadConfiguration: (boardId, boardType) => controller.configuration(boardId, boardType),
     loadConfigs: async () => (await controller.boards()).map((board) => ({
       name: board.name,
       boardId: board.id,
@@ -104,6 +105,8 @@ async function main(): Promise<void>
   });
   collector.on("status", (event) => processor.boardStatus(event));
   collector.on("deviceError", (event) => processor.deviceError(event));
+  collector.on("initializationIssue", (event) => processor.initializationIssue(event));
+  collector.on("initializationStatus", (event) => processor.initializationStatus(event));
 
   const diagnostics = diagnosticsSettings
     ? createDiagnosticsServer(diagnosticsSettings.secret, () => ({

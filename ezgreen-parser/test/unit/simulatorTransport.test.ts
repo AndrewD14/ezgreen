@@ -1,15 +1,291 @@
 import { once } from "node:events";
 import { createServer, type Socket } from "node:net";
+import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SerialPort } from "serialport";
 import { Collector } from "../../src/collector.js";
 import { SerialDevice, type SerialDeviceConfig } from "../../src/serial/serialUsb.js";
 import { simulatorEnabledFromEnv } from "../../src/serial/simulatorTransport.js";
+import { Simulator } from "../../src/simulator/simulator.js";
 
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe("simulator transport", () =>
 {
+  it("initializes on every plant connection before collecting and captures plant identity", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100000);
+    await simulator.start();
+    const loadConfiguration = vi.fn(async () => ({
+      boardId: "1", boardType: "plant" as const, commands: ["ap;1;1;2;3;1;2;40;70\n", "pe;1;1\n"],
+      notices: [], moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
+    }));
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000, loadConfiguration,
+      configs: [{ name: "plant", boardId: "1", boardType: "plant",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+    });
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+      let history = simulator.boards[0].commandHistory().commands;
+      expect(history.map((command) => command.line)).toEqual([
+        expect.stringMatching(/^ts;/), "ap;1;1;2;3;1;2;40;70", "pe;1;1", "dn",
+      ]);
+      simulator.boards[0].send("pm;1;225;0;42");
+      await vi.waitFor(() => expect(collector.snapshot()[0].readings)
+        .toContainEqual(expect.objectContaining({ kind: "plantMoisture", plantId: "42" })));
+      simulator.boards[0].disconnect();
+      await vi.waitFor(() => expect(collector.snapshot()[0].status).toBe("disconnected"));
+      await collector.sync();
+      await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+      history = simulator.boards[0].commandHistory().commands;
+      expect(history.filter((command) => command.line === "dn")).toHaveLength(2);
+      expect(history.filter((command) => command.line.startsWith("ts;"))).toHaveLength(2);
+      expect(loadConfiguration).toHaveBeenCalledTimes(2);
+    }
+    finally
+    {
+      await collector.stop();
+      await simulator.stop();
+    }
+  });
+
+  it("waits for acknowledgements and cfgok and ignores early readings", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 3000,
+      loadConfiguration: async () => ({
+        boardId: "1", boardType: "plant", commands: ["ap;1;1;2;3;1;2;40;70\n", "pe;1;1\n"],
+        notices: [], moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
+      }),
+      configs: [{ name: "plant", boardId: "1", boardType: "plant",
+        port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    const unparsed = vi.fn();
+    collector.on("unparsed", unparsed);
+    const connection = once(server, "connection");
+    let peer: Socket | undefined;
+    try
+    {
+      await collector.start();
+      [peer] = await connection;
+      const reader = createInterface({ input: peer });
+      const commands: string[] = [];
+      reader.on("line", (line) => commands.push(line));
+      await vi.waitFor(() => expect(commands).toHaveLength(1));
+      expect(commands[0]).toMatch(/^ts;/);
+      peer.write("ready\ncfgok\npm;1;225;0;42\n");
+      await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initializing"));
+      expect(unparsed).toHaveBeenCalledWith(expect.objectContaining({ reason: "Unexpected configuration completion" }));
+      await expect(collector.test("plant", "sp;1")).rejects.toMatchObject({ code: "unavailable" });
+      expect(collector.snapshot()[0].readings).toHaveLength(0);
+      peer.write("ok\n");
+      await vi.waitFor(() => expect(commands).toHaveLength(2));
+      expect(commands[1]).toBe("ap;1;1;2;3;1;2;40;70");
+      peer.write("ok\n");
+      await vi.waitFor(() => expect(commands).toHaveLength(3));
+      expect(commands[2]).toBe("pe;1;1");
+      peer.write("ok\n");
+      await vi.waitFor(() => expect(commands).toHaveLength(4));
+      expect(commands[3]).toBe("dn");
+      expect(collector.snapshot()[0].initialization).toBe("initializing");
+      peer.write("cfgok\npm;1;225;0;42\n");
+      await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+      expect(collector.snapshot()[0].readings)
+        .toContainEqual(expect.objectContaining({ kind: "plantMoisture", plantId: "42" }));
+      reader.close();
+    }
+    finally
+    {
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("reports missing cfgok and reconnects instead of replaying uncertain commands", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100000);
+    await simulator.start();
+    simulator.boards[0].setSkipCfgok(true);
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 200,
+      loadConfiguration: async () => ({
+        boardId: "1", boardType: "plant", commands: ["ap;1;1;2;3;1;2;40;70\n"],
+        notices: [], moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
+      }),
+      configs: [{ name: "plant", boardId: "1", boardType: "plant",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+    });
+    const issues = vi.fn();
+    const statuses = vi.fn();
+    collector.on("initializationIssue", issues);
+    collector.on("initializationStatus", statuses);
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(issues).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining("configurationComplete") }),
+      ));
+      expect(statuses).toHaveBeenCalledWith(expect.objectContaining({ state: "failed" }));
+      await vi.waitFor(() => expect(collector.snapshot()[0].status).toBe("disconnected"));
+      const before = simulator.boards[0].commandHistory().commands;
+      expect(before.filter((entry) => entry.line.startsWith("ap;"))).toHaveLength(1);
+      simulator.boards[0].setSkipCfgok(false);
+      await collector.sync();
+      await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+      expect(statuses).toHaveBeenCalledWith(expect.objectContaining({ state: "initialized", message: null }));
+      const after = simulator.boards[0].commandHistory().commands;
+      expect(after.filter((entry) => entry.line.startsWith("ap;")).map((entry) => entry.connection)).toEqual([1, 2]);
+    }
+    finally
+    {
+      await collector.stop();
+      await simulator.stop();
+    }
+  });
+
+  it("does not report success when the board requests configuration again immediately after cfgok", async () =>
+  {
+    const server = createServer((peer) => {
+      const reader = createInterface({ input: peer });
+      reader.on("line", (line) => {
+        if(line.startsWith("ts;")) peer.write("ok\nready\n");
+        else if(line === "dn") peer.write("cfgok\nready\n");
+      });
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      loadConfiguration: async () => ({
+        boardId: "1", boardType: "plant", commands: [], notices: [], moistureIdentities: [],
+        plannedDay: "2026-05-10", staleSchedule: false,
+      }),
+      configs: [{ name: "plant", boardId: "1", boardType: "plant",
+        port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    const statuses = vi.fn();
+    collector.on("initializationStatus", statuses);
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(statuses).toHaveBeenCalledWith(expect.objectContaining({ state: "failed" })));
+      await vi.waitFor(() => expect(collector.snapshot()[0].status).toBe("disconnected"));
+      expect(statuses).not.toHaveBeenCalledWith(expect.objectContaining({ state: "initialized" }));
+    }
+    finally
+    {
+      await collector.stop();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("initializes window settings using ok without sending dn", async () =>
+  {
+    const simulator = new Simulator([{ name: "window", type: "window", port: 0 }], 0, 100000);
+    await simulator.start();
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      loadConfiguration: async () => ({
+        boardId: "2", boardType: "window", commands: ["sz;1\n", "st;f;80;70\n", "am;f;o;1\n"],
+        notices: [], moistureIdentities: [], plannedDay: "2026-05-10", staleSchedule: false,
+      }),
+      configs: [{ name: "window", boardId: "2", boardType: "window",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+    });
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+      expect(simulator.boards[0].windowConfiguration()).toMatchObject({
+        zone: 1, temperatures: { f: { open: 80, close: 70 } },
+      });
+      expect(simulator.boards[0].commandHistory().commands.map((entry) => entry.line)).toEqual([
+        expect.stringMatching(/^ts;/), "sz;1", "st;f;80;70", "am;f;o;1",
+      ]);
+    }
+    finally
+    {
+      await collector.stop();
+      await simulator.stop();
+    }
+  });
+
+  it("rejects a board configuration error without sending subsequent commands", async () =>
+  {
+    const simulator = new Simulator([{ name: "window", type: "window", port: 0 }], 0, 100000);
+    await simulator.start();
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      loadConfiguration: async () => ({
+        boardId: "2", boardType: "window", commands: ["sz;1\n", "st;f;70;80\n", "am;f;o;1\n"],
+        notices: [], moistureIdentities: [], plannedDay: "2026-05-10", staleSchedule: false,
+      }),
+      configs: [{ name: "window", boardId: "2", boardType: "window",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+    });
+    const issues = vi.fn();
+    collector.on("initializationIssue", issues);
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(issues).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining("W001") }),
+      ));
+      expect(simulator.boards[0].commandHistory().commands.map((entry) => entry.line)).toEqual([
+        expect.stringMatching(/^ts;/), "sz;1", "st;f;70;80",
+      ]);
+      expect(collector.snapshot()[0].initialization).not.toBe("initialized");
+    }
+    finally
+    {
+      await collector.stop();
+      await simulator.stop();
+    }
+  });
+
+  it("reports a missing ready request without sending configuration", async () =>
+  {
+    const server = createServer((peer) => {
+      peer.once("data", () => peer.write("ok\n"));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const loadConfiguration = vi.fn();
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 200, loadConfiguration,
+      configs: [{ name: "plant", boardId: "1", boardType: "plant",
+        port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    const issues = vi.fn();
+    collector.on("initializationIssue", issues);
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(issues).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining("did not request configuration") }),
+      ));
+      expect(loadConfiguration).not.toHaveBeenCalled();
+    }
+    finally
+    {
+      await collector.stop();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("matches a test reply only after its receipt acknowledgement", async () =>
   {
     const server = createServer();

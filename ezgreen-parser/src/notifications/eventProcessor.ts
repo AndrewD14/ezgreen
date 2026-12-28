@@ -7,6 +7,7 @@ import { ControllerTransportError } from "../controller/client.js";
 export class EventProcessor
 {
   private controllerState: "connected" | "disconnected" | null = null;
+  private readonly initializationTimes = new Map<string, number>();
 
   constructor(
     private readonly eventSink: ReadingSink | null,
@@ -42,6 +43,21 @@ export class EventProcessor
     this.notify({
       type: "alert", source: "serial", board: event.device, kind: "serial", key: event.path,
       message: "Serial connection error", at: new Date().toISOString(),
+    });
+  }
+
+  initializationIssue(event: { device: string; message: string }): void
+  {
+    console.error(`[${event.device}] ${event.message}`);
+  }
+
+  initializationStatus(event: { device: string; state: "initialized" | "failed"; message: string | null; notices: string[] }): void
+  {
+    const timestamp = Math.max(Date.now(), (this.initializationTimes.get(event.device) ?? 0) + 1);
+    this.initializationTimes.set(event.device, timestamp);
+    this.notify({
+      type: "status", component: "initialization", board: event.device, state: event.state,
+      message: event.message, notices: event.notices, at: new Date(timestamp).toISOString(),
     });
   }
 

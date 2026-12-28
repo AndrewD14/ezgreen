@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { NotificationClient, type ParserNotification } from "../../src/notifications/client.js";
+import { EventProcessor } from "../../src/notifications/eventProcessor.js";
 
 const notificationSecret = "test-parser-notification-secret-0123456789";
 
@@ -9,6 +10,23 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("Controller notification client", () =>
 {
+  it("orders initialization failure and recovery notifications for the same board", () =>
+  {
+    vi.useFakeTimers();
+    try
+    {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      const send = vi.fn();
+      const processor = new EventProcessor(null, { send });
+      processor.initializationStatus({ device: "board", state: "failed", message: "Failed", notices: [] });
+      processor.initializationStatus({ device: "board", state: "initialized", message: null, notices: [] });
+      expect(send.mock.calls.map(([event]) => [event.state, event.at])).toEqual([
+        ["failed", "2026-01-01T00:00:00.000Z"], ["initialized", "2026-01-01T00:00:00.001Z"],
+      ]);
+    }
+    finally { vi.useRealTimers(); }
+  });
+
   it("rejects timed-out notifications after one attempt", async () =>
   {
     const request = vi.fn((_url: URL, options: RequestInit) => new Promise<Response>((_resolve, reject) => {

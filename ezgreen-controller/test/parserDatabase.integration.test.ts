@@ -25,7 +25,9 @@ import { loadBoardRegistry } from "../src/parser/boardRegistry.ts";
 import { loadPlantConfiguration } from "../src/parser/plantConfiguration.ts";
 import { loadEnvironmentConfiguration, loadEnvironmentHardware } from "../src/parser/environmentHardware.ts";
 import { BoardConfigurationCache } from "../src/parser/configurationCache.ts";
+import { createServer as createControllerServer } from "../src/server.ts";
 import { loadWindowConfiguration } from "../src/parser/windowConfiguration.ts";
+import { ParserControllerClient } from "../../ezgreen-parser/src/controller/client.js";
 import { RecoveryJournal } from "../../ezgreen-parser/src/recovery/journal.js";
 import { RecoveryQueue } from "../../ezgreen-parser/src/recovery/queue.js";
 import type { RecoveryEvent } from "../../ezgreen-parser/src/recovery/record.js";
@@ -118,7 +120,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }]);
       await client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP1MCU', 1000000)");
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-1', 'plant', '/dev/ttyP2MCU', 1000000)")).rejects.toThrow();
       await expect(client.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('plant-2', 'plant', '/dev/ttyP1MCU', 1000000)")).rejects.toThrow();
@@ -682,6 +684,68 @@ describe.skipIf(!enabled)("database migrations", () =>
         reader.close();
         socket.destroy();
         await simulator.stop();
+      }
+      const liveSimulator = new Simulator([{ name: "environment-plan", type: "environment", port: 0 }], 0, 100000);
+      await liveSimulator.start();
+      const apiPool = new pg.Pool({ ...settings, database: databases[6] });
+      const apiCache = new BoardConfigurationCache(apiPool, { lat: 1, lng: 2 }, () => {});
+      await apiCache.warm();
+      const parserSecret = "parser-secret-for-controller-tests-012345";
+      const app = await createControllerServer(apiPool, "website-secret-for-controller-tests-012345", apiPool, null,
+        parserSecret, apiPool, apiCache);
+      let liveCollector: Collector | undefined;
+      try
+      {
+        await app.listen({ host: "127.0.0.1", port: 0 });
+        const address = app.server.address();
+        if(!address || typeof address === "string") throw new Error("Expected TCP address");
+        const controller = new ParserControllerClient(`http://127.0.0.1:${address.port}`, parserSecret);
+        liveCollector = new Collector({
+          simulatorEnabled: true, discoveryIntervalMs: 100000,
+          loadConfiguration: (id, type) => controller.configuration(id, type),
+          configs: [{ name: "environment-plan", boardId: board, boardType: "environment",
+            port: `sim://127.0.0.1:${liveSimulator.boards[0].port}`, baudRate: 1000000 }],
+        });
+        const processor = new EventProcessor(null, new NotificationClient(`http://127.0.0.1:${address.port}/internal/parser/events`, parserSecret));
+        liveCollector.on("initializationStatus", (event) => processor.initializationStatus(event));
+        await liveCollector.start();
+        await vi.waitFor(() => expect(liveCollector?.snapshot()[0].initialization).toBe("initialized"));
+        const history = liveSimulator.boards[0].commandHistory().commands.map((entry) => entry.line);
+        expect(history[0]).toMatch(/^ts;/);
+        expect(history).toContain("sC;3;83;75;78;73");
+        expect(history).toContain("Tt;3;6;35;20;45");
+        expect(history).not.toContain("aF;9;3;1;2;6");
+        expect(history.at(-1)).toBe("dn");
+        await vi.waitFor(async () => {
+          const current = await pool.query(`SELECT state FROM parser_initialization_status WHERE board_id = $1`, [board]);
+          expect(current.rows).toEqual([{ state: "initialized" }]);
+        });
+        const warning = await pool.query(`SELECT message FROM alerts WHERE board_id = $1
+          AND kind = 'initialization' AND closed_at IS NULL`, [board]);
+        expect(warning.rows).toHaveLength(1);
+        expect(warning.rows[0].message).toContain("plan-missing-board");
+        const send = (payload: object) => app.inject({
+          method: "POST", url: "/internal/parser/events", headers: { "x-ezgreen-parser-secret": parserSecret }, payload,
+        });
+        const failure = { eventId: randomUUID(), type: "status", component: "initialization", board: "environment-plan",
+          state: "failed", message: "Configuration failed", notices: [], at: "2030-01-01T00:00:00.000Z" };
+        expect((await send(failure)).statusCode).toBe(200);
+        expect((await send(failure)).statusCode).toBe(200);
+        expect((await send({ ...failure, message: "different" })).statusCode).toBe(409);
+        const success = { ...failure, eventId: randomUUID(), state: "initialized", message: null,
+          at: "2030-01-01T00:00:01.000Z" };
+        expect((await send(success)).statusCode).toBe(200);
+        expect((await send({ ...failure, eventId: randomUUID() })).statusCode).toBe(200);
+        expect((await pool.query(`SELECT count(*)::int AS count FROM alerts WHERE board_id = $1
+          AND kind = 'initialization' AND closed_at IS NULL`, [board])).rows[0].count).toBe(0);
+        expect((await pool.query(`SELECT state FROM parser_initialization_status WHERE board_id = $1`, [board])).rows)
+          .toEqual([{ state: "initialized" }]);
+      }
+      finally
+      {
+        await liveCollector?.stop();
+        await liveSimulator.stop();
+        await app.close();
       }
       await pool.query("UPDATE devices SET i2c_address = 'invalid' WHERE name = 'plan-cht'");
       await expect(loadEnvironmentHardware(pool, board)).rejects.toThrow("I2C address");

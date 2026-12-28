@@ -7,6 +7,8 @@ export type ParserNotification = (
   | { type: "alert"; source: "board" | "database" | "serial"; board: string; message: string; kind: string; key: string; at: string; detail?: ParsedMessage }
   | { type: "status"; component: "board"; board: string; state: SerialDeviceStatus; path: string; wasConnected: boolean; at: string }
   | { type: "status"; component: "controller"; state: "connected" | "disconnected"; at: string }
+  | { type: "status"; component: "initialization"; board: string; state: "initialized" | "failed";
+      message: string | null; notices: string[]; at: string }
 ) & { eventId?: string };
 
 export interface NotificationPublisher

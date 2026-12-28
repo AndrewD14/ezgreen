@@ -47,6 +47,12 @@ before the parser receives acceptance. After accepting a changed record, the
 parser sends a separate change or alert notification for Controller-side topic
 refresh. PostgreSQL configuration, writes, and client notifications belong to
 `ezgreen-controller`; see its README for database setup and commands.
+On serial open the parser sets the board clock, waits for `ready`, obtains the
+board's cached configuration, and sends it with acknowledgements before
+accepting readings or user commands. Plant and environmental boards must also
+return `cfgok`. Initialization failures close the connection for a later retry.
+Initialization status notifications are best-effort until Controller-owned
+outage recovery is complete.
 The parser accepts `sim://127.0.0.1:PORT` (or loopback IPv6) only with
 `SIMULATOR_ENABLED=1` and `NODE_ENV=development` or `test`; it refuses
 simulator connections in production or when the environment is unspecified.
@@ -88,7 +94,8 @@ printable ASCII characters without spaces, distinct from the notification
 secret. It binds only to `127.0.0.1`. The trusted controller can use
 `GET /internal/diagnostics` with `x-ezgreen-parser-api-secret`; it must
 authorize its own callers before forwarding this information. Board status
-does not imply initialization, and error reports may have cleared. The
+does not imply initialization; a separate field reports its initialization
+phase. Error reports may have cleared. The
 Controller/API's ADMIN diagnostics route can fetch this snapshot using the
 same API secret. Its command and test routes are also available to the
 Controller/API.
