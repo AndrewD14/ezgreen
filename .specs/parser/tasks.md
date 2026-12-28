@@ -201,6 +201,9 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   Controller/API; the parser requests needed sun-time data through its API.
   Keep a rolling 30 days from today, fetch only missing days, and retry failed
   days (PAR-028). Internet loss must not affect anything else.
+  Progress: the Controller owns the tested 30-day updater and includes sun
+  times in initialization plans. The daily automatic schedule request and
+  delivery remain.
 - [x] **PT-057 Maintenance disable and resume.** Stop reading, close the
   port, and do not reopen it until resumed; report "disabled for
   maintenance" separately from "disconnected" (PAR-008, API-023, API-024).

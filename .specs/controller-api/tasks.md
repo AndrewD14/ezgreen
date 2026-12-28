@@ -206,8 +206,8 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   events, unparsed lines, and database link status (WEB-070–071).
   Progress: ADMIN can page through persisted connection events,
   unparsed messages, or board-error reports, filtered by recorded board name.
-  ADMIN can also fetch the parser's opt-in request-time diagnostics snapshot.
-  Push updates, initialization state, and historical board-ID matching remain.
+  ADMIN can also fetch the parser's opt-in request-time diagnostics snapshot,
+  including initialization state. Push updates and historical board-ID matching remain.
 - [ ] **CT-036 Devices and Config.** Boards and devices grouped by type
   with board, port, and assignment; one board or device with its last
   reading and error history (WEB-084–088).
@@ -215,8 +215,8 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   assignments, including shared pumps and disabled/no-board flags. Diagnostic
   error history is pageable by recorded board name, not stable board ID. Live
   board state, last readings, device-specific history, and client grouping
-  remain. Board inventory exposes the last reported configuration state and
-  its time; the website and mobile indicators are not yet built.
+  remain. Board inventory exposes the last reported configuration and initialization
+  states and their times; the website and mobile indicators are not yet built.
 - [ ] **CT-037 Full History download.** Stream all retained history in bounded
   chunks from one consistent PostgreSQL snapshot when the page opens, releasing
   database resources after transfer or disconnect. The client stores and
