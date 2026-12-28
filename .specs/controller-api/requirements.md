@@ -127,7 +127,7 @@ permission and confirmation policy before being exposed to clients.
 | Authorization | ADMIN and USER capabilities are defined in API-010. Implementation details for revoking existing subscriptions when access changes remain to be worked out. |
 | Process layout | Concurrency limits for the target server (database pool size, maximum client connections) and whether any CPU-heavy work needs worker threads. |
 | API contracts | Remaining routes, request/response shapes, and versioning. |
-| Serial maintenance | Handling commands already in flight, whether disablement survives parser or server restarts, and how a replacement board is matched to the configuration. |
+| Serial maintenance | Handling commands already in flight and how a replacement board is matched to the configuration. Maintenance state persistence across restarts is resolved: the database flag is authoritative. |
 | Live refresh | The core topics are dashboard, plant, environment, alert, and per-resource topics such as plant/{id}. Finish the mapping for every event and view, WebSocket fallback, latency, and coalescing. |
 | Command completion | Which firmware replies confirm each action, how replies correlate with requests, and timeout behavior. |
 | Retry and concurrency | Duplicate submissions, ordering, simultaneous actions, and whether any commands may be queued or retried. Do not assume retries are safe. |

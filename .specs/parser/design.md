@@ -216,8 +216,8 @@ one `x-ezgreen-parser-api-secret` header matching `PARSER_API_SECRET`, a
 separate random secret from `PARSER_NOTIFICATION_SECRET`. It returns `boards`
 from the collector snapshot and `databaseState` (`connected`, `disconnected`,
 or null when unknown). Board status describes the serial connection, not
-initialization; `maintenanceDisabled` is a separate in-memory flag and retained
-errors may already be clear. `POST /internal/test` accepts exactly `board` and
+initialization; `maintenanceDisabled` reflects the persistent board registry
+and retained errors may already be clear. `POST /internal/test` accepts exactly `board` and
 `command`, validates the command against the board protocol, and waits for its
 test result. `POST /internal/command` accepts the same shape, validates any
 canonical command for that board, and returns `{ status: "written" }` only

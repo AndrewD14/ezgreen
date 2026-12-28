@@ -240,12 +240,14 @@ then the [website tasks](../website/tasks.md) and
 - [x] **PT-056 Sun times.** Review the existing `sunTimes.ts` against
   PAR-028: keep a rolling 30 days from today, fetch only missing days, and
   retry failed days. Internet loss must not affect anything else.
-- [ ] **PT-057 Maintenance disable and resume.** Stop reading, close the
+- [x] **PT-057 Maintenance disable and resume.** Stop reading, close the
   port, and do not reopen it until resumed; report "disabled for
   maintenance" separately from "disconnected" (PAR-008, API-023, API-024).
-  Progress: the collector implements in-memory disable/resume and exposes
-  the maintenance flag in diagnostics. It is not connected to the command
-  API or persisted board registry and does not survive parser restart.
+  Done: ADMIN maintenance requests persist `maintenance_disabled` on the
+  active board row before forwarding to the parser. The parser closes the
+  port and honors the registry state on each refresh and after restart.
+  Commands are rejected while disabled; parser failure after the database
+  update returns an explicit partial failure rather than claiming release.
 
 ## 6. Storing data
 

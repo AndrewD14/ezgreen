@@ -74,7 +74,9 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   board (API-014, API-028). ADMIN-only routes use the authenticated parser
   client for commands, tests, and maintenance. Test reply, board-error,
   timeout, and disconnect outcomes are preserved; writes are not reported as
-  board-confirmed. Application action-to-command mapping remains CT-021.
+  board-confirmed. Maintenance state is saved in PostgreSQL before the parser
+  call; an unconfirmed parser result reports persisted partial failure.
+  Application action-to-command mapping remains CT-021.
 - [ ] **CT-021 Command mapping.** Turn each application action into the
   right board command with the protocol module, for plant, environmental,
   and window boards (API-011, API-015, API-016).

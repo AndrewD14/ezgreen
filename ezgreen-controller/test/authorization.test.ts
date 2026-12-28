@@ -139,6 +139,7 @@ describe("trusted identity and roles", () =>
     const forwarded: {
       secret: string | undefined; board: string; command?: string; disabled?: boolean;
     }[] = [];
+    let maintenanceUnavailable = false;
     const parser = createHttpServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -156,7 +157,9 @@ describe("trusted identity and roles", () =>
         }
         if(request.url === "/internal/maintenance")
         {
-          const result = { status: 200, body: { status: payload.disabled ? "disabled" : "resumed" } };
+          const result = maintenanceUnavailable
+            ? { status: 503, body: { error: { code: "unavailable" } } }
+            : { status: 200, body: { status: payload.disabled ? "disabled" : "resumed" } };
           response.writeHead(result.status, { "content-type": "application/json" });
           response.end(JSON.stringify(result.body));
           return;
@@ -180,8 +183,9 @@ describe("trusted identity and roles", () =>
     if(!address || typeof address === "string") throw new Error("Expected parser test server address");
 
     const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
-    const query = vi.spyOn(pool, "query").mockResolvedValue({ rows: [{ allowed: true }] });
+    const query = vi.spyOn(pool, "query").mockResolvedValue({ rows: [{ allowed: true, board_type: "plant" }] });
     const app = await createServer(pool, secret, pool, { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret });
+    const publish = vi.spyOn(app.topicHub, "publish").mockResolvedValue();
     const headers = { ...trusted, "x-ezgreen-user-id": "12" };
     const send = (command: string) => app.inject({
       method: "POST", url: "/internal/admin/parser/test", headers, payload: { board: "plant-board", command },
@@ -208,11 +212,29 @@ describe("trusted identity and roles", () =>
       expect((await sendCommand("bad")).statusCode).toBe(400);
       expect((await sendMaintenance(true)).json()).toEqual({ status: "disabled" });
       expect((await sendMaintenance(false)).json()).toEqual({ status: "resumed" });
+      maintenanceUnavailable = true;
+      const partial = await sendMaintenance(true);
+      maintenanceUnavailable = false;
+      expect(partial.statusCode).toBe(502);
+      expect(partial.json()).toMatchObject({
+        status: "partial_failure", persisted: true, maintenanceDisabled: true,
+        error: { code: "parser" },
+      });
+      const maintenanceWrites = query.mock.calls.filter(([statement]) =>
+        typeof statement === "string" && statement.includes("UPDATE boards SET maintenance_disabled"));
+      expect(maintenanceWrites.map(([, values]) => values)).toEqual([
+        ["plant-board", true], ["plant-board", false], ["plant-board", true],
+      ]);
+      expect(publish.mock.calls).toEqual([
+        [["plant", "dashboard"]],
+        [["plant", "dashboard"]],
+        [["plant", "dashboard"]],
+      ]);
       expect(forwarded.every((entry) => entry.secret === parserSecret && entry.board === "plant-board")).toBe(true);
 
       query.mockResolvedValueOnce({ rows: [{ allowed: false }] });
       expect((await send("sp;1")).statusCode).toBe(403);
-      expect(forwarded).toHaveLength(10);
+      expect(forwarded).toHaveLength(11);
     }
     finally
     {

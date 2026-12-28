@@ -262,11 +262,17 @@ an exact `{ board, command }` sensor-test request to the authenticated parser
 loopback API. `POST /internal/admin/parser/command` forwards a canonical board
 command and returns `written` only after serial write/drain.
 `POST /internal/admin/parser/maintenance` accepts `{ board, disabled }` and
-waits for disable/resume to complete. These routes never accept a caller-supplied
-role or parser credential. Test reply, board-error, timeout, and disconnect
-outcomes are forwarded with their corresponding HTTP status; unavailable
-parser calls return sanitized errors. The parser validates commands by board
-type and allows only its supported test-request commands on the test route.
+updates `boards.maintenance_disabled` before forwarding. It reports success
+only after the parser confirms disable/resume; if that confirmation fails, it
+returns `partial_failure` with `persisted: true`, and the parser will reconcile
+the database state on its next registry refresh. The saved maintenance change
+refreshes the plant and dashboard topics for plant boards, or the environment
+and dashboard topics for environmental/window boards. These routes never
+accept a caller-supplied role or parser credential. Test reply, board-error,
+timeout, and disconnect outcomes are forwarded with their corresponding HTTP
+status; unavailable parser calls return sanitized errors. The parser validates
+commands by board type and allows only its supported test-request commands on
+the test route.
 Application action-to-command mapping and the developer UI remain
 unimplemented.
 

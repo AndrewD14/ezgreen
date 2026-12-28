@@ -124,9 +124,16 @@ board-error clear handling is not implemented.
 current diagnostics snapshot. It requires the parser API secret and returns
 503 if the API is disabled, unavailable, malformed, exceeds 1 MiB, or does
 not respond within two seconds. Connection state does not imply board
-initialization; `maintenanceDisabled` is currently in-memory only, retained
-errors may already be clear, and database state may be unknown. This is a
-request-time snapshot, not a live subscription.
+initialization; `maintenanceDisabled` is persisted in the board registry and
+survives parser restarts. Retained errors may already be clear, and database
+state may be unknown. This is a request-time snapshot, not a live subscription.
+
+`POST /internal/admin/parser/maintenance` requires ADMIN and accepts
+`{ "board": "<configured board name>", "disabled": true|false }`. The
+maintenance flag is saved in PostgreSQL before the parser is called. A
+successful response confirms the parser operation; if the parser cannot
+confirm it, the response is `502` with `status: "partial_failure"` and
+`persisted: true`.
 
 `GET /internal/admin/inventory` requires ADMIN and returns `boards` and
 `devices` arrays from one database snapshot, excluding soft-deleted boards

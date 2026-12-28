@@ -339,11 +339,46 @@ export async function createServer(
       typeof body.board !== "string" || !body.board.trim() || body.board.length > 128 || /[\0\r\n]/.test(body.board) ||
       typeof body.disabled !== "boolean")
       return reply.code(400).send({ error: { code: "validation", message: "Invalid parser maintenance request" } });
+    let updated: pg.QueryResult<{ id: string; board_type: "plant" | "environment" | "window" }>;
+    try
+    {
+      updated = await pool.query<{ id: string; board_type: "plant" | "environment" | "window" }>(`
+        UPDATE boards SET maintenance_disabled = $2, updated_at = now()
+        WHERE name = $1 AND deleted_at IS NULL
+        RETURNING id, board_type
+      `, [body.board, body.disabled]);
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    const boardType = updated.rows[0]?.board_type;
+    if(!boardType)
+      return reply.code(404).send({ error: { code: "not_found", message: "Board is not configured" } });
+    const affectedTopics = boardType === "plant" ? ["plant", "dashboard"] : ["environment", "dashboard"];
+    void topicHub.publish(affectedTopics).catch((error: unknown) => {
+      request.log.error({ err: error }, "Failed to publish maintenance refresh");
+    });
+
     try
     {
       return await setParserMaintenance(parserDiagnostics.url, parserDiagnostics.secret, body.board, body.disabled);
     }
-    catch(error) { return parserRequestFailure(request, reply, error, "maintenance operation"); }
+    catch(error)
+    {
+      request.log.warn({
+        board: body.board,
+        maintenanceDisabled: body.disabled,
+        code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN",
+      }, "Maintenance state was saved but parser confirmation failed");
+      return reply.code(502).send({
+        status: "partial_failure",
+        persisted: true,
+        maintenanceDisabled: body.disabled,
+        error: { code: "parser", message: "Maintenance state was saved, but the parser did not confirm the operation" },
+      });
+    }
   });
   const diagnostics = [
     { path: "connections", table: "connection_events", time: "at",

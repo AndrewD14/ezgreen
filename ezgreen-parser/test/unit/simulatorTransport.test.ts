@@ -280,6 +280,48 @@ describe("simulator transport", () =>
     }
   });
 
+  it("starts from persisted maintenance state and resumes when the registry clears it", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const persistedConfig: SerialDeviceConfig = {
+      name: "board", boardId: "board-id", boardType: "plant",
+      port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000,
+      enabled: true, maintenanceDisabled: true,
+    };
+    let registry: SerialDeviceConfig[] = [persistedConfig];
+    const collector = new Collector({
+      simulatorEnabled: true,
+      discoveryIntervalMs: 60000,
+      loadConfigs: async () => registry,
+    });
+    const connection = once(server, "connection");
+    let peer: Socket | undefined;
+    try
+    {
+      await collector.start();
+      expect(collector.snapshot()[0]).toMatchObject({
+        status: "disconnected", maintenanceDisabled: true,
+      });
+
+      registry = [{ ...persistedConfig, maintenanceDisabled: false }];
+      await collector.sync();
+      [peer] = await connection;
+      await vi.waitFor(() => expect(collector.snapshot()[0]).toMatchObject({
+        status: "connected", maintenanceDisabled: false,
+      }));
+    }
+    finally
+    {
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("requires explicit development or test configuration", () =>
   {
     expect(simulatorEnabledFromEnv({})).toBe(false);

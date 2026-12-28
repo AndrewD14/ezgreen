@@ -401,7 +401,6 @@ export class Collector extends EventEmitter<CollectorEvents>
     {
       const next = await this.loadConfigs();
       validateConfigs(next);
-      const currentByName = new Map(this.configs.map((config) => [config.name, config]));
       const nextByName = new Map(next.map((config) => [config.name, config]));
 
       for(const current of this.configs)
@@ -418,13 +417,8 @@ export class Collector extends EventEmitter<CollectorEvents>
 
       for(const config of next)
       {
-        const previous = currentByName.get(config.name);
-        if(!previous || previous.boardId !== config.boardId ||
-          previous.maintenanceDisabled !== config.maintenanceDisabled)
-        {
-          if(config.maintenanceDisabled) this.maintenanceDisabled.add(config.name);
-          else this.maintenanceDisabled.delete(config.name);
-        }
+        if(config.maintenanceDisabled) this.maintenanceDisabled.add(config.name);
+        else this.maintenanceDisabled.delete(config.name);
       }
 
       this.configs = next;
