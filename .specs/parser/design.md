@@ -73,7 +73,12 @@ updates skip manual schedules and report missing current-day sun times instead
 of falling back. The Controller/API provides the environmental board's active
 zone schedules and sun times from a consistent database snapshot. The parser
 caller reports initialization notices and delivers the initial commands.
-Daily schedule delivery is not implemented yet.
+Near 02:00 the parser requests a fresh daily plan for each initialized
+environmental board, waits for previous command replies, and sends each
+automatic schedule in sequence, waiting for its acknowledgement. Missing sun
+times leave existing schedules untouched. Current daily-plan failures and
+notices are logged; Controller-owned client alerts and coordination with
+future schedule mutations remain incomplete.
 
 On parser startup or board reconnect, the Controller/API supplies the current
 committed configuration snapshot from its in-memory cache. A user configuration

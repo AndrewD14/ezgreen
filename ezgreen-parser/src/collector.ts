@@ -12,7 +12,7 @@ import {
   type BoardType,
 } from "./serial/serialUsb.js";
 import type { ConnectionEventKind, ConnectionRecord, ReadingRecord, UnparsedRecord } from "./sinks/sink.js";
-import type { BoardConfigurationSnapshot } from "./controller/client.js";
+import type { BoardConfigurationSnapshot, DailySchedulePlan } from "./controller/client.js";
 
 export interface DeviceStatusEvent
 {
@@ -52,6 +52,7 @@ export interface CollectorEvents
   connection: [record: ConnectionRecord];
   status: [event: DeviceStatusEvent];
   deviceError: [event: DeviceErrorEvent];
+  dailyScheduleIssue: [event: { device: string; message: string }];
   initializationIssue: [event: { device: string; message: string }];
   initializationStatus: [event: { device: string; state: "initialized" | "failed"; message: string | null; notices: string[] }];
 }
@@ -63,6 +64,7 @@ export interface CollectorOptions
   simulatorEnabled?: boolean;
   clockSyncOnConnect?: boolean;
   loadConfiguration?: (boardId: string, boardType: BoardType) => Promise<BoardConfigurationSnapshot>;
+  loadDailySchedules?: (boardId: string) => Promise<DailySchedulePlan>;
   initializationTimeoutMs?: number;
   /** How often to re-scan ports and (re)open configured devices. */
   discoveryIntervalMs?: number;
@@ -107,6 +109,7 @@ interface ReceiptState
   device: SerialDevice;
   pending: CommandReceipt[];
   uncertain: boolean;
+  changed: Set<() => void>;
 }
 
 /** Owns serial ports and emits every parsed reading. */
@@ -118,9 +121,11 @@ export class Collector extends EventEmitter<CollectorEvents>
   private readonly simulatorEnabled: boolean;
   private readonly clockSyncOnConnect: boolean;
   private readonly loadConfiguration?: CollectorOptions["loadConfiguration"];
+  private readonly loadDailySchedules?: CollectorOptions["loadDailySchedules"];
   private readonly initializationTimeoutMs: number;
   private readonly initialization = new Map<string, InitializationState>();
   private readonly receipts = new Map<string, ReceiptState>();
+  private readonly dailyUpdates = new Map<string, SerialDevice>();
   private readonly devices = new Map<string, SerialDevice>();
   private readonly latestByDevice = new Map<string, Map<string, ReadingRecord>>();
   private readonly errorsByDevice = new Map<string, Map<string, ReadingRecord>>();
@@ -151,6 +156,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     this.simulatorEnabled = options.simulatorEnabled ?? false;
     this.clockSyncOnConnect = options.clockSyncOnConnect ?? false;
     this.loadConfiguration = options.loadConfiguration;
+    this.loadDailySchedules = options.loadDailySchedules;
     this.initializationTimeoutMs = options.initializationTimeoutMs ?? 30000;
     if(!Number.isSafeInteger(this.initializationTimeoutMs) || this.initializationTimeoutMs < 1)
       throw new Error("Invalid initialization timeout");
@@ -218,6 +224,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(this.loadConfiguration && this.initialization.get(name)?.status !== "initialized")
       return Promise.reject(new ParserApiRequestError("unavailable", "Board is not initialized"));
     if(this.tests.has(name)) return Promise.reject(new ParserApiRequestError("busy", "A test request is in progress for this device"));
+    if(this.dailyUpdates.has(name)) return Promise.reject(new ParserApiRequestError("busy", "A daily schedule update is in progress"));
     const device = this.devices.get(name);
 
     if(!device) return Promise.reject(new Error(`Unknown or disconnected device: ${name}`));
@@ -256,6 +263,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(!config || config.enabled === false || !device || !device.isOpen || !this.running)
       throw new ParserApiRequestError("unavailable", "Unknown or disconnected device");
     if(this.tests.has(name)) throw new ParserApiRequestError("busy", "A test request is already in progress for this device");
+    if(this.dailyUpdates.has(name)) throw new ParserApiRequestError("busy", "A daily schedule update is in progress");
     const receipt = this.receipts.get(name);
     if(receipt?.device === device && receipt.uncertain)
       throw new ParserApiRequestError("unavailable", "Earlier board responses are uncertain; reconnect the board before testing");
@@ -346,6 +354,70 @@ export class Collector extends EventEmitter<CollectorEvents>
         !config.boardType || !device?.isOpen ||
         (this.loadConfiguration && this.initialization.get(config.name)?.status !== "initialized")) return;
       await this.writeClock(config, device);
+    }));
+  }
+
+  async syncDailySchedules(): Promise<void>
+  {
+    const loadDailySchedules = this.loadDailySchedules;
+    if(!loadDailySchedules) return;
+    await Promise.all(this.configs.map(async (config) => {
+      const device = this.devices.get(config.name);
+      const state = this.initialization.get(config.name);
+      if(config.boardType !== "environment" || !config.boardId || config.enabled === false ||
+        this.maintenanceDisabled.has(config.name) || !device?.isOpen || state?.status !== "initialized" ||
+        state.device !== device || this.dailyUpdates.has(config.name)) return;
+      this.dailyUpdates.set(config.name, device);
+      let sending = false;
+      let applied = false;
+      try
+      {
+        const test = this.tests.get(config.name);
+        if(test)
+        {
+          const result = await test.done;
+          if(result.status === "timeout" || result.status === "disconnected")
+            throw new Error("Cannot update daily schedules after an incomplete board test");
+        }
+        const receipts = this.receipts.get(config.name);
+        if(!receipts || receipts.device !== device) throw new Error("Board disconnected before the daily schedule update");
+        await this.waitForReceipts(config.name, receipts);
+        const plan = await loadDailySchedules(config.boardId);
+        if(plan.boardId !== config.boardId || plan.plannedDay !== localDay(new Date()))
+          throw new Error("Controller returned a daily schedule for a different board or day");
+        for(const command of plan.commands)
+        {
+          const parsed = parseCommand("environment", command);
+          if(!command.endsWith("\n") || /[\r\0]/.test(command) || command.slice(0, -1).includes("\n") ||
+            !parsed || !["environment.temperatureSchedule", "environment.humiditySchedule", "environment.lightSchedule"]
+              .includes(parsed.name)) throw new Error("Controller returned an invalid daily schedule command");
+        }
+        for(const notice of plan.notices)
+          this.emit("dailyScheduleIssue", { device: config.name, message: `Zone ${notice.zone} ${notice.type}: ${notice.message}` });
+        for(const command of plan.commands)
+        {
+          if(!this.running || this.devices.get(config.name) !== device || this.initialization.get(config.name) !== state ||
+            state.status !== "initialized" || this.maintenanceDisabled.has(config.name))
+            throw new Error("Board disconnected or was disabled during the daily schedule update");
+          if(plan.plannedDay !== localDay(new Date()))
+            throw new Error("Daily schedule plan is no longer for today");
+          sending = true;
+          await this.initializationExchange(config.name, state, command, "acknowledged");
+          sending = false;
+          applied = true;
+        }
+      }
+      catch(error)
+      {
+        if(sending || applied) this.failInitialization(config.name, state, error);
+        this.emit("dailyScheduleIssue", {
+          device: config.name, message: error instanceof Error ? error.message : String(error),
+        });
+      }
+      finally
+      {
+        if(this.dailyUpdates.get(config.name) === device) this.dailyUpdates.delete(config.name);
+      }
     }));
   }
 
@@ -572,7 +644,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     device.on("status", (status) => {
       if(status === "connected")
       {
-        this.receipts.set(config.name, { device, pending: [], uncertain: false });
+        this.receipts.set(config.name, { device, pending: [], uncertain: false, changed: new Set() });
         this.everConnected.add(config.name);
         if(this.loadConfiguration) this.startInitialization(config, device);
         else if(this.clockSyncOnConnect) void this.writeClock(config, device);
@@ -585,6 +657,7 @@ export class Collector extends EventEmitter<CollectorEvents>
         {
           for(const pending of receipts.pending) if(pending.timer) clearTimeout(pending.timer);
           this.receipts.delete(config.name);
+          for(const notify of receipts.changed) notify();
         }
         const state = this.initialization.get(config.name);
         if(state?.device === device)
@@ -740,6 +813,27 @@ export class Collector extends EventEmitter<CollectorEvents>
     for(const pending of state.pending) if(pending.timer) clearTimeout(pending.timer);
     state.pending.length = 0;
     state.uncertain = true;
+    for(const notify of state.changed) notify();
+  }
+
+  private waitForReceipts(name: string, state: ReceiptState): Promise<void>
+  {
+    return new Promise<void>((resolve, reject) => {
+      const check = (): void => {
+        if(this.receipts.get(name) !== state || state.uncertain)
+          finish(new Error("Earlier board command responses are unavailable"));
+        else if(state.pending.length === 0) finish();
+      };
+      const timer = setTimeout(() => finish(new Error("Timed out waiting for earlier board commands")), this.initializationTimeoutMs);
+      const finish = (error?: Error): void => {
+        clearTimeout(timer);
+        state.changed.delete(check);
+        if(error) reject(error);
+        else resolve();
+      };
+      state.changed.add(check);
+      check();
+    });
   }
 
   private trackCommand(name: string, device: SerialDevice, command: ParsedCommand | null):
@@ -772,6 +866,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       {
         if(entry.timer) clearTimeout(entry.timer);
         state.pending.shift();
+        for(const notify of state.changed) notify();
       }
       else
       {
@@ -789,12 +884,14 @@ export class Collector extends EventEmitter<CollectorEvents>
       }
       if(entry.timer) clearTimeout(entry.timer);
       state.pending.shift();
+      for(const notify of state.changed) notify();
       return message.kind === "configurationComplete";
     }
     if(entry.acknowledged && entry.matches?.(message))
     {
       if(entry.timer) clearTimeout(entry.timer);
       state.pending.shift();
+      for(const notify of state.changed) notify();
     }
     return false;
   }
@@ -960,6 +1057,11 @@ export class Collector extends EventEmitter<CollectorEvents>
       });
     }
   }
+}
+
+function localDay(now: Date): string
+{
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
 function deferredWateringCommand(command: ParsedCommand): boolean

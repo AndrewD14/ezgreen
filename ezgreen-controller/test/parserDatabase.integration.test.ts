@@ -709,6 +709,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         liveCollector = new Collector({
           simulatorEnabled: true, discoveryIntervalMs: 100000,
           loadConfiguration: (id, type) => controller.configuration(id, type),
+          loadDailySchedules: (id) => controller.dailySchedules(id),
           configs: [{ name: "environment-plan", boardId: board, boardType: "environment",
             port: `sim://127.0.0.1:${liveSimulator.boards[0].port}`, baudRate: 1000000 }],
         });
@@ -722,6 +723,17 @@ describe.skipIf(!enabled)("database migrations", () =>
         expect(history).toContain("Tt;3;6;35;20;45");
         expect(history).not.toContain("aF;9;3;1;2;6");
         expect(history.at(-1)).toBe("dn");
+        const now = new Date();
+        const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+        await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
+          VALUES ($1::date, 1, 2, 'UTC', '+00:00', 'normal', $2, $3, '{}')
+          ON CONFLICT (day, lat, lng) DO UPDATE SET sunrise = EXCLUDED.sunrise, sunset = EXCLUDED.sunset`, [
+          today, new Date(now.getFullYear(), now.getMonth(), now.getDate(), 5, 45),
+          new Date(now.getFullYear(), now.getMonth(), now.getDate(), 21, 15),
+        ]);
+        await liveCollector.syncDailySchedules();
+        expect(liveSimulator.boards[0].commandHistory().commands.slice(history.length).map((entry) => entry.line))
+          .toEqual(["Tt;3;5;45;21;15"]);
         await vi.waitFor(async () => {
           const current = await pool.query(`SELECT state FROM parser_initialization_status WHERE board_id = $1`, [board]);
           expect(current.rows).toEqual([{ state: "initialized" }]);

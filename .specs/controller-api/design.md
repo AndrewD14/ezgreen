@@ -138,8 +138,11 @@ Authenticated `GET /internal/parser/boards/{id}/daily-schedules` returns the
 board ID, planned local day, automatic schedule commands using today's sun times, and notices
 identifying any unavailable sun times. Manual schedules and prior-day fallback
 are excluded. The plan is read from a consistent database snapshot; an
-unavailable database or board returns an error. Parser delivery is not yet
-connected.
+unavailable database or board returns an error. The parser requests and sends
+the plan daily; its failures and missing-sun notices are currently logged, not
+persisted or sent as client alerts. Future schedule mutations need coordination
+with daily delivery to prevent a stale automatic plan from overwriting a newly
+selected manual schedule.
 
 The parser consumes these plans at initialization and sends status outcomes
 and notices to the Controller. The Controller records the latest status,

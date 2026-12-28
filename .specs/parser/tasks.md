@@ -197,15 +197,19 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   Controller/API. The parser sets `ts` after each
   serial open and has a local-time 02:00 clock-sync scheduler with simulator
   coverage. Initialization delivers the planned schedules. The Controller
-  exposes an authenticated daily schedule plan, and the parser client
-  validates the response. Parser delivery remains unconnected.
+  exposes an authenticated daily schedule plan, and the parser validates and
+  sends the plan sequentially after earlier replies. PostgreSQL-to-simulator
+  coverage verifies that manual schedules are not sent. Missing sun times and
+  delivery failures are logged, but Controller-owned client alerts and
+  coordination with future schedule mutations remain.
 - [ ] **PT-056 Sun times.** Move sun-time fetching and storage to the
   Controller/API; the parser requests needed sun-time data through its API.
   Keep a rolling 30 days from today, fetch only missing days, and retry failed
   days (PAR-028). Internet loss must not affect anything else.
   Progress: the Controller owns the tested 30-day updater and includes sun
-  times in initialization plans. The daily automatic schedule request and
-  delivery remain.
+  times in initialization plans. The parser requests and delivers the daily
+  automatic plan; reporting and configuration-mutation coordination remain
+  under PT-055.
 - [x] **PT-057 Maintenance disable and resume.** Stop reading, close the
   port, and do not reopen it until resumed; report "disabled for
   maintenance" separately from "disconnected" (PAR-008, API-023, API-024).
@@ -316,7 +320,7 @@ before the parser is considered done:
   times, manual schedules keep their times, and the missing-sun-times
   fallback works.
   Progress: selection, fallback, and location-specific data retrieval are
-  tested in the Controller-owned database test suite; daily delivery remains
+  tested in the Controller-owned database test suite; daily reporting remains
   outstanding.
 - [x] **PT-094** Controller client delivery: authenticate loopback requests,
   time out without blocking serial reads, and report failed delivery.

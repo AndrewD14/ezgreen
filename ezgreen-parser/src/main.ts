@@ -40,6 +40,7 @@ async function main(): Promise<void>
     simulatorEnabled: simulatorEnabledFromEnv(),
     clockSyncOnConnect: true,
     loadConfiguration: (boardId, boardType) => controller.configuration(boardId, boardType),
+    loadDailySchedules: (boardId) => controller.dailySchedules(boardId),
     loadConfigs: async () => (await controller.boards()).map((board) => ({
       name: board.name,
       boardId: board.id,
@@ -80,7 +81,7 @@ async function main(): Promise<void>
   let dailyClockTimer: NodeJS.Timeout | null = null;
   const scheduleDailyClockSync = (): void => {
     dailyClockTimer = setTimeout(() => {
-      void collector.syncClocks().catch(reportFailure);
+      void collector.syncClocks().then(() => collector.syncDailySchedules()).catch(reportFailure);
       scheduleDailyClockSync();
     }, millisecondsUntilNextClockSync(new Date()));
     dailyClockTimer.unref();
@@ -105,6 +106,7 @@ async function main(): Promise<void>
   });
   collector.on("status", (event) => processor.boardStatus(event));
   collector.on("deviceError", (event) => processor.deviceError(event));
+  collector.on("dailyScheduleIssue", (event) => console.error(`[${event.device}] Daily schedule: ${event.message}`));
   collector.on("initializationIssue", (event) => processor.initializationIssue(event));
   collector.on("initializationStatus", (event) => processor.initializationStatus(event));
 

@@ -93,7 +93,7 @@ Recorded from `ezgreen-parser` for later tasks; not requirements by themselves.
 - Parser database access and sun-time work have moved to the Controller/API; Controller-owned recovery remains incomplete (CT-025, CT-026).
 - The parser still handles persistence failure and notification sequencing locally; it must instead submit events and command outcomes to the Controller/API, which owns persistence, recovery files, and client alerts (PAR-017, PAR-033).
 - The parser submits reading, diagnostic, and connection records; complete message coverage and Controller-owned post-commit notifications remain to be verified (PAR-016, PAR-017).
-- Initialization waits for `ready`, sends the clock, configuration, and schedules, and waits for `cfgok` where specified. Daily schedule updates are not connected (PAR-030, PAR-031).
+- Initialization waits for `ready`, sends the clock, configuration, and schedules, and waits for `cfgok` where specified. Daily automatic schedule updates are connected, but their failures and missing-sun notices are logged rather than sent as client alerts; coordination with future schedule mutations remains (PAR-030, PAR-031).
 - The developer view keeps only the latest message per source, so an error is replaced by the next normal message (PAR-025).
 - The parser reports its Controller/API link; Controller/API database-health reporting remains incomplete (PAR-027).
 

@@ -12,6 +12,121 @@ afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe("simulator transport", () =>
 {
+  it("waits for prior replies and acknowledges each daily schedule before sending the next", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const now = new Date();
+    const plannedDay = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const loadDailySchedules = vi.fn(async () => ({
+      boardId: "1", plannedDay, commands: ["Tt;1;6;20;20;40\n", "sL;1;6;20;20;40\n"], notices: [],
+    }));
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 500,
+      loadConfiguration: async () => ({
+        boardId: "1", boardType: "environment", commands: [], notices: [], moistureIdentities: [],
+        plannedDay, staleSchedule: false,
+      }),
+      loadDailySchedules,
+      configs: [{ name: "environment", boardId: "1", boardType: "environment",
+        port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    const connection = once(server, "connection");
+    const errors = vi.fn();
+    const initializationStatus = vi.fn();
+    collector.on("dailyScheduleIssue", errors);
+    collector.on("initializationStatus", initializationStatus);
+    let peer: Socket | undefined;
+    try
+    {
+      await collector.start();
+      [peer] = await connection;
+      const reader = createInterface({ input: peer });
+      const commands: string[] = [];
+      reader.on("line", (line) => commands.push(line));
+      peer.write("ready\n");
+      await vi.waitFor(() => expect(commands).toHaveLength(1));
+      peer.write("ok\n");
+      await vi.waitFor(() => expect(commands[1]).toBe("dn"));
+      peer.write("cfgok\n");
+      await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+
+      await collector.command("environment", "Tt;1;7;0;19;0");
+      await vi.waitFor(() => expect(commands).toHaveLength(3));
+      const update = collector.syncDailySchedules();
+      await expect(collector.command("environment", "Ht;1;7;0;19;0")).rejects.toMatchObject({ code: "busy" });
+      expect(loadDailySchedules).not.toHaveBeenCalled();
+      peer.write("ok\n");
+      await vi.waitFor(() => expect(commands[3]).toBe("Tt;1;6;20;20;40"));
+      expect(commands).toHaveLength(4);
+      peer.write("ok\n");
+      await vi.waitFor(() => expect(commands[4]).toBe("sL;1;6;20;20;40"));
+      peer.write("ok\n");
+      await update;
+      expect(loadDailySchedules).toHaveBeenCalledOnce();
+      loadDailySchedules.mockResolvedValueOnce({
+        boardId: "1", plannedDay: "2000-01-01", commands: ["Tt;1;6;20;20;40\n"], notices: [],
+      });
+      await collector.syncDailySchedules();
+      expect(commands).toHaveLength(5);
+      expect(errors).toHaveBeenCalledWith(expect.objectContaining({
+        message: expect.stringContaining("different board or day"),
+      }));
+      const timedOut = collector.syncDailySchedules();
+      await vi.waitFor(() => expect(commands).toHaveLength(6));
+      await timedOut;
+      expect(commands).toHaveLength(6);
+      expect(initializationStatus).toHaveBeenCalledWith(expect.objectContaining({ state: "failed" }));
+      reader.close();
+    }
+    finally
+    {
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("leaves existing schedules untouched when today's sun times are missing", async () =>
+  {
+    const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 100000);
+    await simulator.start();
+    const now = new Date();
+    const plannedDay = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      loadConfiguration: async () => ({
+        boardId: "1", boardType: "environment", commands: [], notices: [], moistureIdentities: [],
+        plannedDay, staleSchedule: false,
+      }),
+      loadDailySchedules: async () => ({
+        boardId: "1", plannedDay, commands: [],
+        notices: [{ zone: 1, type: "temperature", message: "No usable sunrise and sunset" }],
+      }),
+      configs: [{ name: "environment", boardId: "1", boardType: "environment",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+    });
+    const issues = vi.fn();
+    collector.on("dailyScheduleIssue", issues);
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+      const before = simulator.boards[0].commandHistory().commands.length;
+      await collector.syncDailySchedules();
+      expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
+      expect(issues).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("No usable sunrise") }));
+    }
+    finally
+    {
+      await collector.stop();
+      await simulator.stop();
+    }
+  });
+
   it("initializes on every plant connection before collecting and captures plant identity", async () =>
   {
     const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100000);
