@@ -21,6 +21,9 @@ import { ParserControllerClient } from "../../ezgreen-parser/src/controller/clie
 import { ControllerEventSink } from "../../ezgreen-parser/src/controller/eventSink.ts";
 import { RecoveryJournal } from "../../ezgreen-parser/src/recovery/journal.ts";
 import { NotificationClient, type ParserNotification } from "../../ezgreen-parser/src/notifications/client.ts";
+import { Collector } from "../../ezgreen-parser/src/collector.ts";
+import { createDiagnosticsServer } from "../../ezgreen-parser/src/diagnostics/server.ts";
+import { Simulator } from "../../ezgreen-parser/src/simulator/simulator.ts";
 import { ParserEventStore } from "../src/parser/eventStore.ts";
 import { ParserEventProcessor } from "../src/parser/eventProcessor.ts";
 import { ParserEventRecovery } from "../src/parser/eventRecovery.ts";
@@ -1816,7 +1819,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally { await app.close(); }
   }, 30000);
 
-  it("tests only eligible assigned moisture sensors through their plant", async () =>
+  it("tests eligible sensors using configured numbers and database IDs", async () =>
   {
     const forwarded: { secret: string | undefined; board: string; command: string }[] = [];
     let response: { status: number; body: object } = {
@@ -1919,11 +1922,123 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const unavailable = await send(sensor);
       expect(unavailable.statusCode).toBe(409);
       expect(unavailable.json().error.code).toBe("board-unavailable");
+
+      const envBoard = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('sensor-test-environment', 'environment', 'sensor-test-environment-port', 1000000) RETURNING id`)).rows[0].id;
+      const zone = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('sensor-test-zone', $1, 1) RETURNING id`, [envBoard])).rows[0].id;
+      const envSensors = await pool.query(`INSERT INTO devices (name, device_type, board_id, assigned_zone_id, device_number)
+        VALUES ('sensor-test-climate', 'humidity_temperature_sensor', $1, $2, 314159),
+          ('sensor-test-light', 'luminosity_sensor', $1, $2, 271828),
+          ('sensor-test-no-zone', 'luminosity_sensor', $1, NULL, 3) RETURNING id, name`, [envBoard, zone]);
+      const climate = envSensors.rows.find((row) => row.name === "sensor-test-climate").id;
+      const light = envSensors.rows.find((row) => row.name === "sensor-test-light").id;
+      const noZone = envSensors.rows.find((row) => row.name === "sensor-test-no-zone").id;
+      expect((await send(climate)).statusCode).toBe(400);
+      expect((await send(climate, { payload: { measurement: "luminosity" } })).statusCode).toBe(400);
+      expect((await send(light, { payload: { measurement: "temperature" } })).statusCode).toBe(400);
+      expect((await send(climate, { payload: { measurement: ["temperature"] } })).statusCode).toBe(400);
+      expect((await send(sensor, { payload: { measurement: "temperature" } })).statusCode).toBe(400);
+      expect((await send(noZone, { payload: { measurement: "luminosity" } })).json().error.code).toBe("unassigned");
+      await pool.query("UPDATE zones SET board_id = $1 WHERE id = $2", [otherBoard, zone]);
+      expect((await send(climate, { payload: { measurement: "temperature" } })).json().error.code).toBe("invalid-assignment");
+      await pool.query("UPDATE zones SET board_id = $1, deleted_at = now() WHERE id = $2", [envBoard, zone]);
+      expect((await send(climate, { payload: { measurement: "temperature" } })).json().error.code).toBe("unassigned");
+      await pool.query("UPDATE zones SET deleted_at = NULL WHERE id = $1", [zone]);
+      await pool.query("UPDATE devices SET device_number = NULL WHERE id = $1", [climate]);
+      expect((await send(climate, { payload: { measurement: "temperature" } })).json().error.code).toBe("invalid-assignment");
+      await pool.query("UPDATE devices SET device_number = 314159 WHERE id = $1", [climate]);
+      const unsafe = "9007199254740992";
+      await pool.query(`INSERT INTO devices (id, name, device_type, board_id, assigned_zone_id, device_number)
+        VALUES ($1, 'sensor-test-unsafe-id', 'luminosity_sensor', $2, $3, 10)`, [unsafe, envBoard, zone]);
+      expect((await send(unsafe, { payload: { measurement: "luminosity" } })).json().error.code).toBe("invalid-assignment");
+      const before = forwarded.length;
+      for(const [deviceId, measurement, command, kind] of [
+        [climate, "temperature", `st;314159;${climate}`, "temperature"],
+        [climate, "humidity", `sh;314159;${climate}`, "humidity"],
+        [light, "luminosity", `sl;271828;${light}`, "light"],
+      ])
+      {
+        response = { status: 200, body: { status: "reply", message: { kind, sensor: measurement === "luminosity" ? 271828 : 314159 } } };
+        expect((await send(deviceId, { payload: { measurement } })).json()).toEqual(response.body);
+        expect(forwarded.at(-1)).toEqual({ secret: parserSecret, board: "sensor-test-environment", command });
+      }
+      expect(forwarded).toHaveLength(before + 3);
     }
     finally
     {
       await app.close();
       await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+    }
+  }, 30000);
+
+  it("tests environmental sensors through the real parser and simulator", async () =>
+  {
+    const simulator = new Simulator([{ name: "device-test-environment", type: "environment", port: 0 }], 0, 100000);
+    await simulator.start();
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "device-test-environment", boardId: "1", boardType: "environment",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      loadConfiguration: async () => ({ boardId: "1", boardType: "environment", notices: [], moistureIdentities: [],
+        commands: ["az;1\n", "ah;71;d;1;1;1;1\n", "al;72;1;1;1;2;4;4\n"], plannedDay: "2026-01-02", staleSchedule: false }),
+    });
+    const parserSecret = "p".repeat(32);
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
+      { test: (board, command) => collector.test(board, command) });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret, pool, { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret });
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('sensor-parser-admin', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'ADMIN' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('ADMIN') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('device-test-environment', 'environment', 'device-test-environment-port', 1000000) RETURNING id`)).rows[0].id;
+      const zone = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('device-test-zone', $1, 1) RETURNING id`, [board])).rows[0].id;
+      const devices = await pool.query(`INSERT INTO devices (name, device_type, board_id, assigned_zone_id, device_number)
+        VALUES ('device-test-climate', 'humidity_temperature_sensor', $1, $2, 71),
+          ('device-test-light', 'luminosity_sensor', $1, $2, 72),
+          ('device-test-missing', 'humidity_temperature_sensor', $1, $2, 73) RETURNING id, name`, [board, zone]);
+      const id = (name: string) => devices.rows.find((row) => row.name === name).id;
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      for(const [name, measurement, kind, sensor, value, prefix] of [
+        ["device-test-climate", "temperature", "temperature", 71, 72, "st"],
+        ["device-test-climate", "humidity", "humidity", 71, 55, "sh"],
+        ["device-test-light", "luminosity", "light", 72, 500, "sl"],
+      ] as const)
+      {
+        const deviceId = id(name);
+        const result = await app.inject({
+          method: "POST", url: `/internal/admin/devices/${deviceId}/test`, headers, payload: { measurement },
+        });
+        expect(result.statusCode).toBe(200);
+        expect(result.json()).toMatchObject({ status: "reply", message: { kind, sensor, value } });
+        expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`${prefix};${sensor};${deviceId}`);
+      }
+      const missing = await app.inject({
+        method: "POST", url: `/internal/admin/devices/${id("device-test-missing")}/test`,
+        headers, payload: { measurement: "temperature" },
+      });
+      expect(missing.statusCode).toBe(422);
+      expect(missing.json()).toMatchObject({ status: "boardError", message: { code: "E013", targetId: 73 } });
+    }
+    finally
+    {
+      await app.close();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      await collector.stop();
+      await simulator.stop();
     }
   }, 30000);
 

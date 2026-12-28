@@ -269,9 +269,10 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   risk of confusing a late reply with a subsequent test for now; request IDs
   may be added later. The authenticated loopback endpoint returns `reply`,
   `boardError`, `timeout` (HTTP 504), or disconnect results. The Controller/API
-  has an ADMIN parser-test client and route, plus an assigned-moisture-sensor
-  test action; other device-specific test actions remain. Environmental sensor
-  replies and sensor errors match the first command argument (`s#`). The
+  has an ADMIN parser-test client and route, plus moisture and environmental
+  sensor test actions; other device-specific test actions remain.
+  Environmental sensor replies and sensor errors match the first command
+  argument (`s#`). The
   parser rejects a test while
   prior command replies are pending and waits to send daily clock updates
   until an active test finishes. Unattributable or timed-out earlier replies

@@ -538,8 +538,11 @@ export async function createServer(
   app.post<{ Params: { id: string } }>("/internal/admin/devices/:id/test", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
     if(userId === null) return reply;
-    if(!validDatabaseId(request.params.id) ||
-      (request.body !== undefined && (!isRecord(request.body) || Object.keys(request.body).length !== 0)))
+    const body = request.body === undefined ? {} : request.body;
+    if(!validDatabaseId(request.params.id) || !isRecord(body) ||
+      Object.keys(body).some((key) => key !== "measurement") ||
+      (body.measurement !== undefined && (typeof body.measurement !== "string" ||
+        !["temperature", "humidity", "luminosity"].includes(body.measurement))))
       return reply.code(400).send({ error: { code: "validation", message: "Invalid device test request" } });
     if(!parserDiagnostics)
       return reply.code(503).send({ error: { code: "parser", message: "Parser command API is not configured" } });
@@ -548,17 +551,19 @@ export async function createServer(
       boardEnabled: boolean | null; boardMaintenance: boolean | null; boardDeleted: Date | null;
       plantNumber: number | null; plantBoardId: string | null; deviceBoardId: string | null;
       recordedBoard: string | null; plantDeleted: Date | null;
+      deviceNumber: number | null; zoneId: string | null; zoneBoardId: string | null; zoneDeleted: Date | null;
     } | undefined;
     try
     {
       const { rows } = await pool.query<NonNullable<typeof device>>(`
-        SELECT d.device_type AS type, d.enabled, d.board_id AS "deviceBoardId",
+        SELECT d.device_type AS type, d.enabled, d.board_id AS "deviceBoardId", d.device_number AS "deviceNumber",
           b.name AS "boardName", b.board_type AS "boardType", b.enabled AS "boardEnabled",
           b.maintenance_disabled AS "boardMaintenance", b.deleted_at AS "boardDeleted",
           p.plant AS "plantNumber", p.board_id AS "plantBoardId", p.device AS "recordedBoard",
-          p.deleted_at AS "plantDeleted"
+          p.deleted_at AS "plantDeleted", z.id AS "zoneId", z.board_id AS "zoneBoardId", z.deleted_at AS "zoneDeleted"
         FROM devices d LEFT JOIN boards b ON b.id = d.board_id
           LEFT JOIN plants p ON p.id = d.assigned_plant_id
+          LEFT JOIN zones z ON z.id = d.assigned_zone_id
         WHERE d.id = $1::bigint AND d.deleted_at IS NULL
       `, [request.params.id]);
       device = rows[0];
@@ -569,7 +574,7 @@ export async function createServer(
       return reply;
     }
     if(!device) return reply.code(404).send({ error: { code: "not_found", message: "Device not found" } });
-    if(device.type !== "moisture_sensor")
+    if(!["moisture_sensor", "humidity_temperature_sensor", "luminosity_sensor"].includes(device.type))
       return reply.code(409).send({ error: { code: "unsupported-device", message: "Device test is not available for this type" } });
     if(!device.enabled)
       return reply.code(409).send({ error: { code: "disabled", message: "Device is disabled" } });
@@ -577,15 +582,37 @@ export async function createServer(
       return reply.code(409).send({ error: { code: "no-board", message: "Device has no active board" } });
     if(!device.boardEnabled || device.boardMaintenance)
       return reply.code(409).send({ error: { code: "board-disabled", message: "Board is disabled" } });
-    if(device.plantNumber === null || device.plantDeleted)
-      return reply.code(409).send({ error: { code: "unassigned", message: "Moisture sensor is not assigned to an active plant" } });
-    if(device.boardType !== "plant" || device.plantBoardId !== device.deviceBoardId ||
-      device.recordedBoard !== device.boardName || !Number.isSafeInteger(device.plantNumber) || device.plantNumber < 0)
-      return reply.code(409).send({ error: { code: "invalid-assignment", message: "Plant and sensor board assignments do not match" } });
+    let command: string;
+    if(device.type === "moisture_sensor")
+    {
+      if(body.measurement !== undefined)
+        return reply.code(400).send({ error: { code: "validation", message: "Moisture sensor test does not accept a measurement" } });
+      if(device.plantNumber === null || device.plantDeleted)
+        return reply.code(409).send({ error: { code: "unassigned", message: "Moisture sensor is not assigned to an active plant" } });
+      if(device.boardType !== "plant" || device.plantBoardId !== device.deviceBoardId ||
+        device.recordedBoard !== device.boardName || !Number.isSafeInteger(device.plantNumber) || device.plantNumber < 0)
+        return reply.code(409).send({ error: { code: "invalid-assignment", message: "Plant and sensor board assignments do not match" } });
+      command = formatCommand("plant.readPlant", device.plantNumber);
+    }
+    else
+    {
+      if((device.type === "humidity_temperature_sensor" && body.measurement !== "temperature" && body.measurement !== "humidity") ||
+        (device.type === "luminosity_sensor" && body.measurement !== "luminosity"))
+        return reply.code(400).send({ error: { code: "validation", message: "Select a measurement supported by this sensor" } });
+      if(!device.zoneId || device.zoneDeleted)
+        return reply.code(409).send({ error: { code: "unassigned", message: "Sensor is not assigned to an active zone" } });
+      const sensor = device.deviceNumber;
+      const id = Number(request.params.id);
+      if(device.boardType !== "environment" || device.zoneBoardId !== device.deviceBoardId ||
+        sensor === null || !Number.isSafeInteger(sensor) || sensor < 0 || !Number.isSafeInteger(id))
+        return reply.code(409).send({ error: { code: "invalid-assignment", message: "Sensor configuration cannot be tested" } });
+      command = body.measurement === "temperature" ? formatCommand("environment.readTemperature", sensor, id) :
+        body.measurement === "humidity" ? formatCommand("environment.readHumidity", sensor, id) :
+          formatCommand("environment.readLuminosity", sensor, id);
+    }
     try
     {
-      const command = formatCommand("plant.readPlant", device.plantNumber).slice(0, -1);
-      const result = await requestParserTest(parserDiagnostics.url, parserDiagnostics.secret, device.boardName, command);
+      const result = await requestParserTest(parserDiagnostics.url, parserDiagnostics.secret, device.boardName, command.slice(0, -1));
       return reply.code(parserTestStatus(result)).send(result);
     }
     catch(error) { return parserRequestFailure(request, reply, error, "device test"); }

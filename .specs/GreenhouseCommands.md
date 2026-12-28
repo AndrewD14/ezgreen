@@ -150,8 +150,11 @@
 | `zl;z#;#\n` | Zone: int; interval: int milliseconds (`0`–`4294967296`) | Set the zone light-reading interval |
 | `zt;z#;#\n` | Zone: int; interval: int milliseconds (`0`–`4294967296`) | Set the zone humidity and temperature-reading interval |
 
-For `sh`, `st`, and `sl`, the sensor number reported in a reading or sensor
-error is the first argument (`s#`), not the second (`id#`).
+For `sh`, `st`, and `sl`, the first argument (`s#`) is the configured sensor
+number and the second (`id#`) is the sensor's database row ID. A reading or
+sensor error reports the sensor number, not the database ID. For example,
+sensor 5 stored as row 12 is requested with `st;5;12` and replies
+`gt;5;value;timestamp`.
 
 ### Replies from the Arduino
 

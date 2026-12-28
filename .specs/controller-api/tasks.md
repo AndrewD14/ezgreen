@@ -317,7 +317,8 @@ reports partial failures (API-015, API-019).
   type's remove command and enable sends its add command; Test; calibration;
   board-wide settings (WEB-080–089, API-023, API-024, API-033).
   Progress: ADMIN can test an eligible moisture sensor through its assigned
-  plant, with reply, board-error, timeout, and disconnect outcomes. Other
+  plant, or a humidity/temperature or luminosity sensor through its active zone,
+  with reply, board-error, timeout, and disconnect outcomes. Other
   device-specific tests and management actions remain.
 - [ ] **CT-049 Users.** Create, disable, and remove users and set their
   roles (WEB-091).
