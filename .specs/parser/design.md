@@ -265,7 +265,8 @@ remains separate.
 
 For a connected, initialized board with at least one enabled sensor, track
 inactivity from initialization, a reading, or test initiation. If there is no
-reading or test initiation for 30 seconds, report a warning; after another
+reading or test initiation for 30 seconds, show a board-status warning without
+an alert notification; after another
 30 seconds, raise an alert. Suppress the watchdog while a test is pending and
 stop it when the board is no longer eligible. This watchdog is not implemented.
 

@@ -214,8 +214,8 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   Commands are rejected while disabled; parser failure after the Controller/API
   update returns an explicit partial failure rather than claiming release.
 - [ ] **PT-058 Board reading watchdog.** For connected, initialized boards
-  with enabled sensors, warn after 30 seconds with no reading or test
-  initiation and raise an alert after another 30 seconds. Suppress the
+  with enabled sensors, show a status-only warning after 30 seconds with no
+  reading or test initiation and raise an alert after another 30 seconds. Suppress the
   watchdog while a test is pending; a test timeout is visible only to its
   requester. Reset inactivity after initialization, a reading, or test
   initiation. Do not monitor boards without enabled sensors (PAR-034).
