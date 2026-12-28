@@ -180,7 +180,7 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   reports failures and notices. A failed attempt closes the connection before
   retry. Simulator and Controller/PostgreSQL integration cover this path;
   physical-board verification and durable status delivery remain. The initial
-  clock command still needs to move after `ready`.
+  clock command now waits for `ready`.
 - [ ] **PT-054 Window board initialization.** When the window board requests
   configuration with `ready`, resend its saved settings and handle each `ok`
   or error. Its protocol does not specify a `dn`/`cfgok` completion exchange.

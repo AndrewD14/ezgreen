@@ -59,12 +59,13 @@ describe("simulator transport", () =>
     await once(server, "listening");
     const address = server.address();
     if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const loadConfiguration = vi.fn(async () => ({
+      boardId: "1", boardType: "plant" as const, commands: ["ap;1;1;2;3;1;2;40;70\n", "pe;1;1\n"],
+      notices: [], moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
+    }));
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 3000,
-      loadConfiguration: async () => ({
-        boardId: "1", boardType: "plant", commands: ["ap;1;1;2;3;1;2;40;70\n", "pe;1;1\n"],
-        notices: [], moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
-      }),
+      loadConfiguration,
       configs: [{ name: "plant", boardId: "1", boardType: "plant",
         port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
     });
@@ -79,13 +80,18 @@ describe("simulator transport", () =>
       const reader = createInterface({ input: peer });
       const commands: string[] = [];
       reader.on("line", (line) => commands.push(line));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(commands).toEqual([]);
+      expect(collector.snapshot()[0].initialization).toBe("waiting");
+      expect(loadConfiguration).not.toHaveBeenCalled();
+      peer.write("ready\ncfgok\npm;1;225;0;42\n");
       await vi.waitFor(() => expect(commands).toHaveLength(1));
       expect(commands[0]).toMatch(/^ts;/);
-      peer.write("ready\ncfgok\npm;1;225;0;42\n");
       await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initializing"));
       expect(unparsed).toHaveBeenCalledWith(expect.objectContaining({ reason: "Unexpected configuration completion" }));
       await expect(collector.test("plant", "sp;1")).rejects.toMatchObject({ code: "unavailable" });
       expect(collector.snapshot()[0].readings).toHaveLength(0);
+      expect(loadConfiguration).not.toHaveBeenCalled();
       peer.write("ok\n");
       await vi.waitFor(() => expect(commands).toHaveLength(2));
       expect(commands[1]).toBe("ap;1;1;2;3;1;2;40;70");
@@ -157,9 +163,10 @@ describe("simulator transport", () =>
     const server = createServer((peer) => {
       const reader = createInterface({ input: peer });
       reader.on("line", (line) => {
-        if(line.startsWith("ts;")) peer.write("ok\nready\n");
+        if(line.startsWith("ts;")) peer.write("ok\n");
         else if(line === "dn") peer.write("cfgok\nready\n");
       });
+      peer.write("ready\n");
     });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -254,11 +261,10 @@ describe("simulator transport", () =>
     }
   });
 
-  it("reports a missing ready request without sending configuration", async () =>
+  it("reports a missing ready request without sending the clock or configuration", async () =>
   {
-    const server = createServer((peer) => {
-      peer.once("data", () => peer.write("ok\n"));
-    });
+    const received = vi.fn();
+    const server = createServer((peer) => { peer.on("data", received); });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const address = server.address();
@@ -277,6 +283,43 @@ describe("simulator transport", () =>
       await vi.waitFor(() => expect(issues).toHaveBeenCalledWith(
         expect.objectContaining({ message: expect.stringContaining("did not request configuration") }),
       ));
+      expect(loadConfiguration).not.toHaveBeenCalled();
+      expect(received).not.toHaveBeenCalled();
+    }
+    finally
+    {
+      await collector.stop();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("reports a missing clock acknowledgement without requesting configuration", async () =>
+  {
+    const received = vi.fn();
+    const server = createServer((peer) => {
+      peer.on("data", received);
+      peer.write("ready\n");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const loadConfiguration = vi.fn();
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 200, loadConfiguration,
+      configs: [{ name: "plant", boardId: "1", boardType: "plant",
+        port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    const issues = vi.fn();
+    collector.on("initializationIssue", issues);
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(issues).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining("waiting for acknowledged") }),
+      ));
+      expect(received).toHaveBeenCalledOnce();
+      expect(received.mock.calls[0][0].toString()).toMatch(/^ts;/);
       expect(loadConfiguration).not.toHaveBeenCalled();
     }
     finally

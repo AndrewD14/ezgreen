@@ -86,7 +86,6 @@ interface InitializationState
 {
   device: SerialDevice;
   status: "waiting" | "initializing" | "initialized" | "failed";
-  clock: Promise<void>;
   readyTimer: NodeJS.Timeout | null;
   waiter: { expected: "acknowledged" | "configurationComplete"; final: boolean;
     resolve: () => void; reject: (error: Error) => void } | null;
@@ -571,20 +570,18 @@ export class Collector extends EventEmitter<CollectorEvents>
       return;
     }
     const state: InitializationState = {
-      device, status: "waiting", clock: Promise.resolve(), readyTimer: null, waiter: null, identities: new Map(),
+      device, status: "waiting", readyTimer: null, waiter: null, identities: new Map(),
       confirmed: false, pendingReadings: [],
     };
     this.initialization.set(config.name, state);
     state.readyTimer = setTimeout(() => this.failInitialization(config.name, state, new Error("Board did not request configuration")),
       this.initializationTimeoutMs);
-    state.clock = this.initializationExchange(config.name, state, this.clockCommand(config.boardType), "acknowledged");
-    void state.clock.catch((error: unknown) => this.failInitialization(config.name, state, error));
   }
 
   private async initialize(config: SerialDeviceConfig, state: InitializationState): Promise<void>
   {
     if(!this.loadConfiguration || !config.boardId || !config.boardType) throw new Error("Board configuration is unavailable");
-    await state.clock;
+    await this.initializationExchange(config.name, state, this.clockCommand(config.boardType), "acknowledged");
     const snapshot = await this.loadConfiguration(config.boardId, config.boardType);
     if(!this.running || this.initialization.get(config.name) !== state || state.status !== "initializing")
       throw new Error("Board disconnected or initialization failed");

@@ -47,7 +47,7 @@ before the parser receives acceptance. After accepting a changed record, the
 parser sends a separate change or alert notification for Controller-side topic
 refresh. PostgreSQL configuration, writes, and client notifications belong to
 `ezgreen-controller`; see its README for database setup and commands.
-On serial open the parser sets the board clock, waits for `ready`, obtains the
+On serial open the parser waits for `ready`, sets the board clock, obtains the
 board's cached configuration, and sends it with acknowledgements before
 accepting readings or user commands. Plant and environmental boards must also
 return `cfgok`. Initialization failures close the connection for a later retry.

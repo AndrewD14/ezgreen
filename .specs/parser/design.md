@@ -162,8 +162,6 @@ replaying uncertain commands on the same connection. Readiness and each reply
 have a 30-second timeout. Successful initialization and warnings are reported
 to the Controller. These status notifications are currently best-effort;
 Controller-owned durable outage recovery remains unfinished.
-The current implementation still sends the initial `ts` before `ready`; it must
-be changed to follow this sequence.
 
 A disconnect invalidates outstanding initialization work. A reconnect always
 requests a fresh configuration snapshot from the Controller/API rather than
