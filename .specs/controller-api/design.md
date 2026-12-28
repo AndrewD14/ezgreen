@@ -141,16 +141,16 @@ are excluded. The plan is read from a consistent database snapshot; an
 unavailable database or board returns an error. The parser requests and sends
 the plan daily, then reports its result. The Controller records outcomes,
 maintains one open alert per board for failures or missing-sun notices, and
-signals alert topics after commit. Outcome delivery is currently best-effort
-during outages. Future schedule mutations need coordination with daily delivery
+signals alert topics after commit. Configured recovery journals retain outcomes
+during outages; refresh delivery remains best-effort. Future schedule mutations need coordination with daily delivery
 to prevent a stale automatic plan from overwriting a newly selected manual
 schedule.
 
 The parser consumes these plans at initialization and sends status outcomes
 and notices to the Controller. The Controller records the latest status,
 deduplicates event IDs, and opens an initialization alert on failure or warning;
-clean success closes it. Notifications and reconciliation are not yet durable
-across Controller outages, so the recorded status is not a live guarantee.
+clean success closes it. Configured recovery journals retain statuses across
+outages, but the recorded status is not a live guarantee.
 
 When PostgreSQL is unavailable, the Controller sends one database-outage
 notice to already-authorized website and mobile clients. This emergency notice
@@ -195,8 +195,9 @@ operation as entirely successful.
 
 ## Live refresh
 
-The parser submits typed records and then change, alert, or status notifications
-to the Controller/API. The Controller/API validates and persists records; after
+The parser submits typed records and status notifications to the Controller/API;
+separate change and alert notifications remain for older Controller versions.
+The Controller/API validates and persists records; after
 a successful database commit it maps the changed resource to relevant topics
 and relays refresh-only signals through the website server to authorized
 subscribers. Client payloads do not carry authoritative readings; clients
@@ -214,14 +215,17 @@ change is claimed until replay. An updated parser sends a separate notification
 only when an older Controller omits `notificationsHandled`. `change` carries `board`,
 `kind`, `key`, `item`, and `at`; `alert` carries
 `source`, `board`, `kind`, `key`, `message`, `at`, and optional board-error
-`detail`; `status` carries a board or Controller/API link state. The endpoint must
+`detail`; `status` carries a board or Controller/API link state or an
+initialization or daily-schedule outcome. Those outcomes use the same
+Controller recovery queue and stable-ID receipt handling as other parser
+events, with a staged response after durable acceptance. The endpoint must
 validate these payloads, handle duplicate or missed notifications safely,
 and return a successful HTTP status after accepting an event. The current
 record route decodes events with the shared parser protocol and persists them
 through `src/parser/eventStore.ts`. If Controller recovery storage is not
 configured or staging fails, the failure is returned to the parser. Its local
 retry journal remains transitional and handles Controller outages. Controller
-recovery currently covers parser records only; user changes and subsequent
+recovery currently covers parser records and these outcome statuses; user changes and subsequent
 configuration reconciliation remain CT-025.
 The parser sends a separate `PARSER_NOTIFICATION_SECRET` in
 `x-ezgreen-parser-secret` and refuses redirects. The controller endpoint and

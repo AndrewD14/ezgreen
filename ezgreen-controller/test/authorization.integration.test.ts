@@ -958,6 +958,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const roles = await observer.query("SELECT id FROM roles WHERE code = 'ADMIN' AND deleted_at IS NULL");
       const role = roles.rows[0]?.id ?? (await observer.query("INSERT INTO roles (code) VALUES ('ADMIN') RETURNING id")).rows[0].id;
       await observer.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const board = (await observer.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('recovery-status-board', 'environment', 'recovery-status-port', 1000000) RETURNING id`)).rows[0].id;
       app = await createServer(pool, secret, pool, null, parserSecret, subscriptionPool, null, journal);
       const address = await app.listen({ host: "127.0.0.1", port: 0 });
       const socket = new WebSocket(`${address.replace("http:", "ws:")}/internal/subscriptions`,
@@ -980,10 +982,34 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(await client.submitEvent(first)).toEqual(staged);
       expect(await client.submitEvent(first)).toEqual(staged);
       expect(await client.submitEvent(second)).toEqual(staged);
+      const statuses = [
+        { eventId: randomUUID().toUpperCase(), component: "initialization", state: "failed",
+          message: "Configuration failed", at: "2026-01-02T03:04:05Z" },
+        { eventId: randomUUID(), component: "dailySchedule", state: "failed",
+          message: "Schedule failed", at: "2026-01-02T03:04:05.000Z" },
+        { eventId: randomUUID(), component: "initialization", state: "initialized",
+          message: null, at: "2026-01-02T03:04:06Z" },
+        { eventId: randomUUID(), component: "dailySchedule", state: "updated",
+          message: null, at: "2026-01-02T03:04:06.000Z" },
+      ].map((status) => ({ ...status, type: "status", board: "recovery-status-board", notices: [] }));
+      const send = (payload: object) => app!.inject({
+        method: "POST", url: "/internal/parser/events", headers: { "x-ezgreen-parser-secret": parserSecret }, payload,
+      });
+      for(const status of statuses)
+      {
+        const response = await send(status);
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toEqual({ accepted: true, persistence: "staged" });
+      }
+      expect((await send(statuses[0])).json()).toEqual({ accepted: true, persistence: "staged" });
       await vi.waitFor(() => expect(messages).toEqual([{ type: "database_unavailable" }]));
-      expect((await journal.entries()).map((entry) => entry.event.id)).toEqual([first.id, second.id]);
+      expect((await journal.entries()).map((entry) => entry.event.id))
+        .toEqual([first.id, second.id, ...statuses.map((status) => status.eventId)]);
       expect((await observer.query("SELECT count(*)::int AS count FROM connection_events WHERE device = 'recovery-board'"))
         .rows[0].count).toBe(0);
+      expect((await observer.query("SELECT count(*)::int AS count FROM parser_initialization_status WHERE board_id = $1", [board]))
+        .rows[0].count).toBe(0);
+      expect((await observer.query("SELECT count(*)::int AS count FROM alerts WHERE board_id = $1", [board])).rows[0].count).toBe(0);
       await app.close();
       app = null;
 
@@ -995,6 +1021,15 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         .rows).toEqual([{ event: "connected" }, { event: "disconnected" }]);
       expect((await observer.query("SELECT count(*)::int AS count FROM ingestion_receipts WHERE event_id = ANY($1::uuid[])",
         [[first.id, second.id]])).rows[0].count).toBe(2);
+      expect((await observer.query("SELECT state FROM parser_initialization_status WHERE board_id = $1", [board])).rows)
+        .toEqual([{ state: "initialized" }]);
+      expect((await observer.query("SELECT state FROM parser_daily_schedule_status WHERE board_id = $1", [board])).rows)
+        .toEqual([{ state: "updated" }]);
+      expect((await observer.query("SELECT kind, closing_reason FROM alerts WHERE board_id = $1 ORDER BY kind", [board])).rows)
+        .toEqual([{ kind: "daily_schedule", closing_reason: "daily_schedule_updated" },
+          { kind: "initialization", closing_reason: "initialized" }]);
+      expect((await observer.query("SELECT count(*)::int AS count FROM parser_notification_receipts WHERE event_id = ANY($1::uuid[])",
+        [statuses.map((status) => status.eventId)])).rows[0].count).toBe(4);
     }
     finally
     {
@@ -1004,7 +1039,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
-  it("publishes a staged reading only after replay commits it", async () =>
+  it("publishes staged readings and statuses only after replay commits them", async () =>
   {
     const directory = await mkdtemp(join(tmpdir(), "ezgreen-controller-refresh-test-"));
     const pool = createPool({ ...settings, database });
@@ -1021,6 +1056,10 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       },
       unparsed: sink.unparsed.bind(sink),
       connection: sink.connection.bind(sink),
+      status: async (...args: Parameters<typeof sink.status>) => {
+        if(!online) throw offline;
+        return sink.status(...args);
+      },
     };
     const processor = new ParserEventProcessor(store, (event, changed) => publishParserEvent(pool, app.topicHub, event, changed));
     const recovery = new ParserEventRecovery(processor, files, (error) => error === offline, vi.fn(), 60000);
@@ -1031,12 +1070,14 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const roles = await pool.query("SELECT id FROM roles WHERE code = 'ADMIN' AND deleted_at IS NULL");
       const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('ADMIN') RETURNING id")).rows[0].id;
       await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('recovery-refresh-status', 'environment', 'recovery-refresh-status-port', 1000000)`);
       const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
       const socket = new WebSocket(`${address}/internal/subscriptions`,
         { headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user } });
       await once(socket, "open");
       const subscribed = once(socket, "message");
-      socket.send(JSON.stringify({ type: "subscribe", topics: ["plant"] }));
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["plant", "alert"] }));
       await subscribed;
       const messages: object[] = [];
       socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
@@ -1046,14 +1087,22 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         device: "recovery-refresh-board", key: messageKey(message), kind: message.kind,
         line, message, receivedAt: new Date("2026-01-02T03:04:05.000Z"),
       } };
+      const status = { id: randomUUID(), type: "status" as const, record: {
+        device: "recovery-refresh-status", component: "dailySchedule" as const, state: "failed" as const,
+        message: "Schedule failed", notices: [], at: "2026-01-02T03:04:05.000Z",
+      } };
       await recovery.start();
       expect(await recovery.submit(event)).toEqual({ changed: false, persistence: "staged" });
+      expect(await recovery.submit(status)).toEqual({ changed: false, persistence: "staged" });
       expect((await pool.query("SELECT count(*)::int AS count FROM plant_moisture WHERE device = $1", [event.record.device]))
         .rows[0].count).toBe(0);
       expect(messages).toEqual([]);
       online = true;
       recovery.retry();
-      await vi.waitFor(() => expect(messages).toEqual([{ type: "refresh", topic: "plant" }]));
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect(messages).toEqual(expect.arrayContaining([
+        { type: "refresh", topic: "plant" }, { type: "refresh", topic: "alert" },
+      ]));
       expect((await pool.query("SELECT count(*)::int AS count FROM plant_moisture WHERE device = $1", [event.record.device]))
         .rows[0].count).toBe(1);
       await vi.waitFor(async () => expect(await files.entries()).toHaveLength(0));

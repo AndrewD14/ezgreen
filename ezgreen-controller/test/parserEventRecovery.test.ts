@@ -47,7 +47,7 @@ describe("Controller parser event recovery", () =>
     let available = false;
     const stored: string[] = [];
     const publish = vi.fn(async (_event: RecoveryEvent, _changed: boolean) => {});
-    const store = { reading: vi.fn(), unparsed: vi.fn(), connection: vi.fn(async (record: ConnectionRecord, id?: string) => {
+    const store = { reading: vi.fn(), unparsed: vi.fn(), status: vi.fn(), connection: vi.fn(async (record: ConnectionRecord, id?: string) => {
       if(record.device === "offline-board" && !available) throw offline;
       if(!id) throw new Error("Missing event ID");
       stored.push(id);
@@ -79,7 +79,7 @@ describe("Controller parser event recovery", () =>
   {
     const files = await journal();
     const first = connection("board");
-    const store = { reading: vi.fn(), unparsed: vi.fn(), connection: vi.fn(async () => { throw offline; }) };
+    const store = { reading: vi.fn(), unparsed: vi.fn(), status: vi.fn(), connection: vi.fn(async () => { throw offline; }) };
     const recovery = new ParserEventRecovery(new ParserEventProcessor(store, async () => {}), files, isOutage, vi.fn(), 60000);
     await recovery.start();
     expect(await recovery.submit(first)).toEqual({ changed: false, persistence: "staged" });
@@ -87,7 +87,7 @@ describe("Controller parser event recovery", () =>
     const reopened = await RecoveryJournal.open(directories[directories.length - 1], async () => {});
     const replay = vi.fn(async () => {});
     const next = new ParserEventRecovery(new ParserEventProcessor(
-      { reading: vi.fn(), unparsed: vi.fn(), connection: replay }, async () => {},
+      { reading: vi.fn(), unparsed: vi.fn(), status: vi.fn(), connection: replay }, async () => {},
     ), reopened, isOutage, vi.fn(), 60000);
     try
     {
@@ -102,9 +102,13 @@ describe("Controller parser event recovery", () =>
   {
     const files = await journal();
     const stage = vi.spyOn(files, "stage").mockRejectedValueOnce(new Error("disk full"));
-    const store = { reading: vi.fn(), unparsed: vi.fn(), connection: vi.fn(async () => { throw offline; }) };
+    const store = { reading: vi.fn(), unparsed: vi.fn(), status: vi.fn(async () => { throw offline; }),
+      connection: vi.fn(async () => { throw offline; }) };
     const recovery = new ParserEventRecovery(new ParserEventProcessor(store, async () => {}), files, isOutage, vi.fn(), 60000);
-    const first = connection("board");
+    const first: RecoveryEvent = { id: randomUUID(), type: "status", record: {
+      device: "board", component: "initialization", state: "failed", message: "Failed", notices: [],
+      at: "2026-01-02T03:04:05.000Z",
+    } };
     const next = connection("board");
     try
     {
@@ -123,7 +127,7 @@ describe("Controller parser event recovery", () =>
   {
     const files = await journal();
     const failure = new Error("constraint failed");
-    const store = { reading: vi.fn(), unparsed: vi.fn(), connection: vi.fn(async () => { throw failure; }) };
+    const store = { reading: vi.fn(), unparsed: vi.fn(), status: vi.fn(), connection: vi.fn(async () => { throw failure; }) };
     const recovery = new ParserEventRecovery(new ParserEventProcessor(store, async () => {}), files, isOutage, vi.fn(), 60000);
     try
     {
@@ -144,7 +148,7 @@ describe("Controller parser event recovery", () =>
     });
     let available = false;
     const stored: string[] = [];
-    const store = { reading: vi.fn(), unparsed: vi.fn(), connection: vi.fn(async (_record: ConnectionRecord, id?: string) => {
+    const store = { reading: vi.fn(), unparsed: vi.fn(), status: vi.fn(), connection: vi.fn(async (_record: ConnectionRecord, id?: string) => {
       if(!available) throw offline;
       if(!id) throw new Error("Missing event ID");
       stored.push(id);

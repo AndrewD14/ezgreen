@@ -19,7 +19,7 @@ describe("parser event processing", () =>
     const first = connection("first");
     const next = connection("first");
     const other = connection("other");
-    const store = { reading: vi.fn(), unparsed: vi.fn(), connection: vi.fn(async (_record: ConnectionRecord, _id?: string) => {}) };
+    const store = { reading: vi.fn(), unparsed: vi.fn(), status: vi.fn(), connection: vi.fn(async (_record: ConnectionRecord, _id?: string) => {}) };
     const publish = vi.fn(async (event: RecoveryEvent) => { if(event.id === first.id) await blocked; });
     const processor = new ParserEventProcessor(store, publish);
     try
@@ -42,7 +42,7 @@ describe("parser event processing", () =>
     const first = connection("board");
     const next = connection("board");
     const failure = new Error("write failed");
-    const store = { reading: vi.fn(), unparsed: vi.fn(), connection: vi.fn()
+    const store = { reading: vi.fn(), unparsed: vi.fn(), status: vi.fn(), connection: vi.fn()
       .mockRejectedValueOnce(failure).mockResolvedValue(undefined) };
     const publish = vi.fn(async () => {});
     const processor = new ParserEventProcessor(store, publish);

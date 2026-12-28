@@ -3,10 +3,17 @@ import type { BoardType } from "../serial/boardType.js";
 import type { ConnectionRecord, ReadingRecord, UnparsedRecord } from "../sinks/sink.js";
 import { validPlantId } from "../sinks/sink.js";
 
+export type StatusRecord =
+  | { device: string; component: "initialization"; state: "initialized" | "failed";
+      message: string | null; notices: string[]; at: string }
+  | { device: string; component: "dailySchedule"; state: "updated" | "failed";
+      message: string | null; notices: string[]; at: string };
+
 export type RecoveryEvent =
   | { id: string; type: "reading"; record: ReadingRecord }
   | { id: string; type: "unparsed"; record: UnparsedRecord }
-  | { id: string; type: "connection"; record: ConnectionRecord };
+  | { id: string; type: "connection"; record: ConnectionRecord }
+  | { id: string; type: "status"; record: StatusRecord };
 
 function object(value: unknown): value is Record<string, unknown>
 {
@@ -35,11 +42,36 @@ export function decodeRecoveryEvent(serialized: string): RecoveryEvent
 {
   const value: unknown = JSON.parse(serialized);
   if(!object(value) || typeof value.id !== "string" ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.id) ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value.id) ||
     !object(value.record))
     throw new Error("Invalid recovery event");
   const record = value.record;
   if(!text(record.device)) throw new Error("Invalid recovery device");
+  if(value.type === "status")
+  {
+    if(!record.device || record.device.includes("\0") ||
+      (record.component !== "initialization" && record.component !== "dailySchedule") ||
+      (record.state !== "failed" && record.state !== (record.component === "initialization" ? "initialized" : "updated")) ||
+      (record.message !== null && typeof record.message !== "string") ||
+      (record.state === "failed" ? !record.message || record.message.includes("\0") : record.message !== null) ||
+      !Array.isArray(record.notices) ||
+      !record.notices.every((notice: unknown) => typeof notice === "string" && notice.length > 0 && !notice.includes("\0")) ||
+      typeof record.at !== "string" || record.at.startsWith("0000") ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(record.at) ||
+      !Number.isFinite(Date.parse(record.at)) ||
+      new Date(record.at).toISOString() !== (record.at.length === 20 ? record.at.replace("Z", ".000Z") : record.at) ||
+      Object.keys(record).some((key) => !["device", "component", "state", "message", "notices", "at"].includes(key)))
+      throw new Error("Invalid recovery status");
+    const notices: string[] = record.notices;
+    const base = { ...record, device: record.device, message: record.message, notices, at: record.at };
+    if(record.component === "initialization")
+    {
+      if(record.state !== "initialized" && record.state !== "failed") throw new Error("Invalid recovery status");
+      return { id: value.id, type: "status", record: { ...base, component: record.component, state: record.state } };
+    }
+    if(record.state !== "updated" && record.state !== "failed") throw new Error("Invalid recovery status");
+    return { id: value.id, type: "status", record: { ...base, component: record.component, state: record.state } };
+  }
   if(value.type === "reading")
   {
     if(!text(record.key) || !text(record.kind) || !text(record.line) || !object(record.message))

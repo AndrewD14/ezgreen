@@ -57,6 +57,14 @@ describe("recovery records", () =>
       { id: randomUUID(), type: "connection", record: {
         device: "board", path: "port", event: "disconnected", at,
       } },
+      { id: randomUUID(), type: "status", record: {
+        device: "board", component: "initialization", state: "failed", message: "Failed", notices: [],
+        at: "2026-01-02T03:04:05.000Z",
+      } },
+      { id: randomUUID(), type: "status", record: {
+        device: "board", component: "dailySchedule", state: "updated", message: null, notices: ["Fallback"],
+        at: "2026-01-02T03:04:06Z",
+      } },
     ];
     for(const event of events)
     {
@@ -65,6 +73,21 @@ describe("recovery records", () =>
       expect(decoded).toEqual(event);
       expect(JSON.stringify(decoded.record)).toBe(JSON.stringify(event.record));
     }
+  });
+
+  it("rejects malformed or inconsistent initialization and daily status records", () =>
+  {
+    const event = { id: randomUUID(), type: "status", record: {
+      device: "board", component: "initialization", state: "failed", message: "Failed", notices: [],
+      at: "2026-01-02T03:04:05.000Z",
+    } };
+    for(const record of [
+      { ...event.record, state: "updated" },
+      { ...event.record, message: null },
+      { ...event.record, component: "dailySchedule", state: "initialized" },
+      { ...event.record, notices: [""] },
+      { ...event.record, at: "2026-02-30T00:00:00.000Z" },
+    ]) expect(() => decodeRecoveryEvent(JSON.stringify({ ...event, record }))).toThrow("status");
   });
 
   it("upgrades pending recovery records that used ready for cfgok", () =>
@@ -162,6 +185,19 @@ describe("recovery records", () =>
       expect(await reopened.entries()).toEqual([{ name, event }]);
       await reopened.remove(name);
       expect(await reopened.stage(event)).not.toBe(name);
+    });
+
+    it("reopens uppercase IDs and treats differing UUID case as a conflict", async () =>
+    {
+      const path = await directory();
+      const event = { ...connection(), id: "93A4C484-3EC9-4A40-A3BC-756464D473E2" };
+      const journal = await RecoveryJournal.open(path, async () => {});
+      const name = await journal.stage(event);
+      const reopened = await RecoveryJournal.open(path, async () => {});
+      expect(await reopened.stage(event)).toBe(name);
+      await expect(reopened.stage({ ...event, id: event.id.toLowerCase() })).rejects.toThrow("conflicts");
+      await reopened.remove(name);
+      expect(await reopened.stage({ ...event, id: event.id.toLowerCase() })).not.toBe(name);
     });
 
     it("does not acknowledge a retry if its existing journal file was damaged", async () =>

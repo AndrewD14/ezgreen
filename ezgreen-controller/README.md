@@ -32,8 +32,10 @@ Linux directory owned by the Controller service account (mode `0700`). Use it
 for one Controller process only; never share it with the parser's journal or
 other files. Storage must support file and directory synchronization and atomic
 rename. On recognized PostgreSQL connection failures, the Controller stages
-parser events there before acknowledging them, then replays them in board order
-after recovery or restart. Replies distinguish `staged` from `committed`. A
+parser events, including initialization and daily-schedule statuses, there
+before acknowledging them, then replays them in board order after recovery or
+restart. Record replies distinguish `staged` from `committed`; status replies
+include `persistence: "staged"` when staged. A
 storage failure is rejected, and an earlier event that could not be staged
 blocks later events for that board. With the directory unset, database failures
 are rejected instead. Existing authorized WebSocket connections receive a
@@ -47,8 +49,8 @@ The authenticated parser route `GET /internal/parser/boards/{id}/configuration`
 returns cached commands and notices; a stale environmental schedule is marked
 explicitly if a new-day reload fails because the database is unreachable.
 The parser consumes these snapshots on board initialization. Initialization
-failures and warnings open an alert; a clean success closes it. Status
-notifications are best-effort until Controller-owned outage recovery is complete.
+failures and warnings open an alert; a clean success closes it. Status alert
+refreshes are sent only after commit and remain best-effort.
 
 When parser diagnostics are configured and enabled, the controller checks
 connection state about every five seconds. It opens an alert only when the

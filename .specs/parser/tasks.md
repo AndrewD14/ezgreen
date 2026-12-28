@@ -179,15 +179,15 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   each acknowledgement and `cfgok`, gates readings until completion, and
   reports failures and notices. A failed attempt closes the connection before
   retry. Simulator and Controller/PostgreSQL integration cover this path;
-  physical-board verification and durable status delivery remain. The initial
-  clock command now waits for `ready`.
+  physical-board verification remains. Configured recovery journals retain
+  status events across outages. The initial clock command now waits for `ready`.
 - [ ] **PT-054 Window board initialization.** When the window board requests
   configuration with `ready`, resend its saved settings and handle each `ok`
   or error. Its protocol does not specify a `dn`/`cfgok` completion exchange.
   Progress: a repeatable-read planner produces the zone, thresholds, and
   automatic settings and is tested with the simulator. The parser sends them after `ready`
-  and awaits each `ok` or error without `dn`. Physical-board verification and
-  durable status delivery remain.
+  and awaits each `ok` or error without `dn`. Configured recovery journals
+  retain status events across outages; physical-board verification remains.
 - [ ] **PT-055 Daily 02:00 update.** Send `ts` to every connected board
   near 02:00, plus `Tt`, `Ht`, and `sL` with today's sun times for each zone
   schedule set to automatic. Manual schedules are never overwritten. If
@@ -201,8 +201,8 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   sends the plan sequentially after earlier replies. PostgreSQL-to-simulator
   coverage verifies that manual schedules are not sent. The Controller persists
   alerts for missing sun times and delivery failures, and closes them after a
-  clean update. Status delivery during outages and coordination with future
-  schedule mutations remain.
+  clean update. Configured recovery journals retain status events across
+  outages; coordination with future schedule mutations remains.
 - [ ] **PT-056 Sun times.** Move sun-time fetching and storage to the
   Controller/API; the parser requests needed sun-time data through its API.
   Keep a rolling 30 days from today, fetch only missing days, and retry failed
@@ -329,7 +329,7 @@ before the parser is considered done:
   fallback works.
   Progress: selection, fallback, and location-specific data retrieval are
   tested in the Controller-owned database test suite. Daily outcomes reach the
-  Controller; durable delivery during outages remains outstanding.
+  Controller; configured recovery journals retain daily status during outages.
 - [x] **PT-094** Controller client delivery: authenticate loopback requests,
   time out without blocking serial reads, and report failed delivery.
 

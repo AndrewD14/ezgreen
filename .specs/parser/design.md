@@ -166,8 +166,9 @@ On configuration, command, or timeout failure the parser reports the failure,
 closes the connection, and retries on a later discovery cycle rather than
 replaying uncertain commands on the same connection. Readiness and each reply
 have a 30-second timeout. Successful initialization and warnings are reported
-to the Controller. These status notifications are currently best-effort;
-Controller-owned durable outage recovery remains unfinished.
+to the Controller. Configured parser and Controller recovery journals retain
+these status notifications across their respective outages; alert refresh
+delivery after commit remains best-effort.
 
 A disconnect invalidates outstanding initialization work. A reconnect always
 requests a fresh configuration snapshot from the Controller/API rather than
@@ -222,15 +223,19 @@ If Controller recovery storage is configured during a database outage, it
 returns `persistence: "staged"` after durable staging without claiming a
 change. If an older
 Controller omits `notificationsHandled`, the parser sends a separate `change`
-or `alert` notification after event acceptance. Status notifications report
-board state or the Controller/API link. Refresh delivery is best-effort.
+or `alert` notification after event acceptance. Initialization and daily
+schedule status notifications use stable IDs and retain their legacy payload
+shape. When configured, Controller recovery stages these statuses before
+acknowledging a database outage and replays them in board order. Other status
+notifications report board state or the Controller/API link. Refresh delivery
+is best-effort.
 
 The current transition still has a parser-owned `RecoveryJournal` which retries
 events when the Controller/API rejects or cannot accept them. Controller-owned
-outage staging and replay (CT-025) must replace it. The Controller does not yet
-provide durable acceptance during a database outage or the outage emergency
-notice. Event IDs remain stable across retries for Controller-side receipt
-deduplication. Requests use a separate random `PARSER_NOTIFICATION_SECRET` in
+outage staging and replay (CT-025) must replace it. If either recovery journal
+is unset, submissions it would have retained can fail without retry. Event IDs
+remain stable across retries for Controller-side receipt deduplication.
+Requests use a separate random `PARSER_NOTIFICATION_SECRET` in
 `x-ezgreen-parser-secret` and refuse redirects. Command outcomes are not yet
 submitted through this event path.
 

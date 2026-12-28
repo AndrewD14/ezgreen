@@ -1,7 +1,7 @@
 import type { RecoveryEvent } from "ezgreen-parser/events";
 import type { ParserEventStore } from "./eventStore.ts";
 
-type EventStore = Pick<ParserEventStore, "reading" | "unparsed" | "connection">;
+type EventStore = Pick<ParserEventStore, "reading" | "unparsed" | "connection" | "status">;
 
 export class ParserEventProcessor
 {
@@ -36,6 +36,9 @@ export class ParserEventProcessor
         case "connection":
           await this.store.connection(event.record, event.id);
           changed = true;
+          break;
+        case "status":
+          changed = await this.store.status(event.record, event.id);
           break;
       }
       await this.publish(event, changed);

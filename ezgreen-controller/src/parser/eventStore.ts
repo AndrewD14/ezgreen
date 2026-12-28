@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type pg from "pg";
-import { validPlantId, type ConnectionRecord, type ReadingRecord, type ReadingSink, type UnparsedRecord } from "ezgreen-parser/events";
+import { validPlantId, type ConnectionRecord, type ReadingRecord, type ReadingSink, type StatusRecord, type UnparsedRecord } from "ezgreen-parser/events";
+import { initializationNotification, storeInitializationStatus } from "../parserInitialization.ts";
+import { dailyScheduleNotification, storeDailyScheduleStatus } from "../parserDailySchedule.ts";
 
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -196,6 +198,21 @@ export class ParserEventStore implements ReadingSink
         throw error;
       }
     });
+  }
+
+  status(record: StatusRecord, eventId: string): Promise<boolean>
+  {
+    const { device, ...status } = record;
+    const notification = { type: "status", eventId, board: device, ...status };
+    if(record.component === "initialization")
+    {
+      const event = initializationNotification(notification);
+      if(!event) return Promise.reject(new Error("Invalid initialization status"));
+      return storeInitializationStatus(this.pool, event);
+    }
+    const event = dailyScheduleNotification(notification);
+    if(!event) return Promise.reject(new Error("Invalid daily schedule status"));
+    return storeDailyScheduleStatus(this.pool, event);
   }
 
   async close(): Promise<void>

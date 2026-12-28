@@ -151,7 +151,8 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   Progress: live ADMIN diagnostics now include the parser's initialization
   phase. The Controller stores initialization outcomes and opens or closes
   alerts for failures and warnings. The inventory exposes the last persisted
-  outcome and time, clearly separate from live status. Notifications remain
+  outcome and time, clearly separate from live status. Configured recovery
+  journals retain status events during outages; refresh delivery is
   best-effort and inventory updates are not yet live.
 - [ ] **CT-025 Database outage recovery.** Send one emergency outage notice
   to previously authorized website and mobile clients; durably stage parser
@@ -171,7 +172,8 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   a non-connection write error is an outage. Committing and publishing parser
   events now share a per-board processing boundary, while different boards can
   progress independently. With a private Controller recovery directory
-  configured, recognized connection failures stage parser events durably and
+  configured, recognized connection failures stage parser events, including
+  initialization and daily-schedule statuses, durably and
   replay them per board after recovery or restart; responses identify staged
   acceptance. Linux storage validation and sustained throughput testing, user
   change staging, recovery reconciliation, and board synchronization remain.

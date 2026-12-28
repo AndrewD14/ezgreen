@@ -3,6 +3,7 @@ import type { ConnectionRecord, ControllerEventResult, ReadingRecord, ReadingSin
 import type { DeviceErrorEvent, DeviceStatusEvent } from "../collector.js";
 import type { NotificationPublisher } from "./client.js";
 import { ControllerTransportError } from "../controller/client.js";
+import type { StatusRecord } from "../recovery/record.js";
 
 export class EventProcessor
 {
@@ -52,26 +53,37 @@ export class EventProcessor
     console.error(`[${event.device}] ${event.message}`);
   }
 
-  initializationStatus(event: { device: string; state: "initialized" | "failed"; message: string | null; notices: string[] }): void
+  initializationStatus(event: { device: string; state: "initialized" | "failed"; message: string | null; notices: string[] }): StatusRecord
   {
     const timestamp = Math.max(Date.now(), (this.initializationTimes.get(event.device) ?? 0) + 1);
     this.initializationTimes.set(event.device, timestamp);
-    this.notify({
-      type: "status", component: "initialization", board: event.device, state: event.state,
-      message: event.message, notices: event.notices, at: new Date(timestamp).toISOString(),
-    });
+    return { device: event.device, component: "initialization", state: event.state,
+      message: event.message, notices: event.notices, at: new Date(timestamp).toISOString() };
   }
 
-  dailyScheduleStatus(event: { device: string; state: "updated" | "failed"; message: string | null; notices: string[] }): void
+  dailyScheduleStatus(event: { device: string; state: "updated" | "failed"; message: string | null; notices: string[] }): StatusRecord
   {
     const timestamp = Math.max(Date.now(), (this.dailyScheduleTimes.get(event.device) ?? 0) + 1);
     this.dailyScheduleTimes.set(event.device, timestamp);
     if(event.message) console.error(`[${event.device}] Daily schedule: ${event.message}`);
     for(const notice of event.notices) console.error(`[${event.device}] Daily schedule: ${notice}`);
-    this.notify({
-      type: "status", component: "dailySchedule", board: event.device, state: event.state,
-      message: event.message, notices: event.notices, at: new Date(timestamp).toISOString(),
-    });
+    return { device: event.device, component: "dailySchedule", state: event.state,
+      message: event.message, notices: event.notices, at: new Date(timestamp).toISOString() };
+  }
+
+  async status(record: StatusRecord, eventId?: string): Promise<boolean>
+  {
+    try
+    {
+      const { device, ...status } = record;
+      await this.notifications.send({ type: "status", board: device, ...status, eventId: eventId ?? randomUUID() });
+      return true;
+    }
+    catch(error)
+    {
+      console.error("[controller] status submission failed:", error instanceof Error ? error.message : error);
+      return false;
+    }
   }
 
   async reading(record: ReadingRecord, eventId?: string): Promise<boolean>

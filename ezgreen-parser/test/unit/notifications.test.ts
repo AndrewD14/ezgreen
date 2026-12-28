@@ -4,6 +4,12 @@ import { createServer } from "node:http";
 import { NotificationClient, type ParserNotification } from "../../src/notifications/client.js";
 import { EventProcessor } from "../../src/notifications/eventProcessor.js";
 import { messageKey, parseMessage } from "../../src/serial/serialProtocol.js";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { RecoveryJournal } from "../../src/recovery/journal.js";
+import { RecoveryQueue } from "../../src/recovery/queue.js";
 
 const notificationSecret = "test-parser-notification-secret-0123456789";
 
@@ -47,13 +53,64 @@ describe("Controller notification client", () =>
       vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
       const send = vi.fn();
       const processor = new EventProcessor(null, { send });
-      processor.initializationStatus({ device: "board", state: "failed", message: "Failed", notices: [] });
-      processor.initializationStatus({ device: "board", state: "initialized", message: null, notices: [] });
-      expect(send.mock.calls.map(([event]) => [event.state, event.at])).toEqual([
+      const failed = processor.initializationStatus({ device: "board", state: "failed", message: "Failed", notices: [] });
+      const initialized = processor.initializationStatus({ device: "board", state: "initialized", message: null, notices: [] });
+      expect([failed, initialized].map((event) => [event.state, event.at])).toEqual([
         ["failed", "2026-01-01T00:00:00.000Z"], ["initialized", "2026-01-01T00:00:00.001Z"],
       ]);
+      expect(send).not.toHaveBeenCalled();
     }
     finally { vi.useRealTimers(); }
+  });
+
+  it("preserves status event IDs and reports failed delivery for recovery", async () =>
+  {
+    const send = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const processor = new EventProcessor(null, { send });
+    const record = processor.dailyScheduleStatus({ device: "board", state: "updated", message: null, notices: [] });
+    const id = "93a4c484-3ec9-4a40-a3bc-756464d473e2";
+    expect(await processor.status(record, id)).toBe(false);
+    expect(await processor.status(record, id)).toBe(true);
+    expect(send.mock.calls.map(([event]) => event.eventId)).toEqual([id, id]);
+    expect(log).toHaveBeenCalledOnce();
+  });
+
+  it("retries status delivery from the journal after a Controller outage and restart", async () =>
+  {
+    const path = await mkdtemp(join(tmpdir(), "ezgreen-status-recovery-test-"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const send = vi.fn().mockRejectedValue(new Error("offline"));
+    const processor = new EventProcessor(null, { send });
+    const event = { id: randomUUID(), type: "status" as const, record: processor.initializationStatus({
+      device: "board", state: "failed", message: "Configuration failed", notices: [],
+    }) };
+    const journal = await RecoveryJournal.open(path, async () => {});
+    const queue = new RecoveryQueue(journal, (item) => item.type === "status"
+      ? processor.status(item.record, item.id) : Promise.reject(new Error("Unexpected event")), vi.fn(), 60000);
+    try
+    {
+      await queue.stage(event);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      await queue.close();
+      const reopened = await RecoveryJournal.open(path, async () => {});
+      send.mockResolvedValue(undefined);
+      const next = new RecoveryQueue(reopened, (item) => item.type === "status"
+        ? processor.status(item.record, item.id) : Promise.reject(new Error("Unexpected event")), vi.fn(), 60000);
+      try
+      {
+        next.retry();
+        await vi.waitFor(async () => expect(await reopened.entries()).toHaveLength(0));
+        expect(send.mock.calls.map(([notification]) => notification.eventId)).toEqual([event.id, event.id]);
+        expect(log).toHaveBeenCalledOnce();
+      }
+      finally { await next.close(); }
+    }
+    finally
+    {
+      await queue.close();
+      await rm(path, { recursive: true, force: true });
+    }
   });
 
   it("rejects timed-out notifications after one attempt", async () =>

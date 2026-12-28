@@ -716,8 +716,8 @@ describe.skipIf(!enabled)("database migrations", () =>
             port: `sim://127.0.0.1:${liveSimulator.boards[0].port}`, baudRate: 1000000 }],
         });
         const processor = new EventProcessor(null, new NotificationClient(`http://127.0.0.1:${address.port}/internal/parser/events`, parserSecret));
-        liveCollector.on("initializationStatus", (event) => processor.initializationStatus(event));
-        liveCollector.on("dailyScheduleStatus", (event) => processor.dailyScheduleStatus(event));
+        liveCollector.on("initializationStatus", (event) => { void processor.status(processor.initializationStatus(event)); });
+        liveCollector.on("dailyScheduleStatus", (event) => { void processor.status(processor.dailyScheduleStatus(event)); });
         await liveCollector.start();
         await vi.waitFor(() => expect(liveCollector?.snapshot()[0].initialization).toBe("initialized"));
         const history = liveSimulator.boards[0].commandHistory().commands.map((entry) => entry.line);
@@ -959,6 +959,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         case "reading": return processor.reading(event.record, event.id);
         case "unparsed": return processor.unparsed(event.record, event.id);
         case "connection": return processor.connection(event.record, event.id);
+        case "status": return processor.status(event.record, event.id);
       }
     };
     const record = (line: string, receivedAt: Date): RecoveryEvent => {

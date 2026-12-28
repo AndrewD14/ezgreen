@@ -3,7 +3,7 @@ import { open, readdir, readFile, realpath, rename, stat, unlink } from "node:fs
 import { dirname, join } from "node:path";
 import { decodeRecoveryEvent, type RecoveryEvent } from "./record.js";
 
-const namePattern = /^(\d{20})-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.(json|tmp)$/;
+const namePattern = /^(\d{20})-([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})\.(json|tmp)$/;
 
 export interface JournalEntry
 {
@@ -100,7 +100,7 @@ export class RecoveryJournal
       const decoded = decodeRecoveryEvent(payload);
       if(JSON.stringify(decoded.record) !== JSON.stringify(event.record))
         throw new Error("Recovery record cannot be replayed without changing it");
-      const existing = this.eventFiles.get(event.id);
+      const existing = this.eventFiles.get(event.id.toLowerCase());
       if(existing)
       {
         if(existing.payload !== JSON.stringify(decoded)) throw new Error("Recovery event ID conflicts with a different record");
@@ -155,11 +155,11 @@ export class RecoveryJournal
       const match = namePattern.exec(name);
       if(!match || match[3] !== "json") throw new Error("Invalid recovery filename");
       await unlink(join(this.directory, name));
-      const existing = this.eventFiles.get(match[2]);
+      const existing = this.eventFiles.get(match[2].toLowerCase());
       if(existing)
       {
         existing.names.delete(name);
-        if(existing.names.size === 0) this.eventFiles.delete(match[2]);
+        if(existing.names.size === 0) this.eventFiles.delete(match[2].toLowerCase());
       }
       await this.sync(this.directory);
     });
@@ -173,13 +173,14 @@ export class RecoveryJournal
   private remember(name: string, event: RecoveryEvent): void
   {
     const payload = JSON.stringify(event);
-    const existing = this.eventFiles.get(event.id);
+    const key = event.id.toLowerCase();
+    const existing = this.eventFiles.get(key);
     if(existing)
     {
       if(existing.payload !== payload) throw new Error("Recovery event ID conflicts with a different record");
       existing.names.add(name);
     }
-    else this.eventFiles.set(event.id, { payload, names: new Set([name]) });
+    else this.eventFiles.set(key, { payload, names: new Set([name]) });
   }
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T>

@@ -66,6 +66,7 @@ async function main(): Promise<void>
         case "reading": return processor.reading(event.record, event.id);
         case "unparsed": return processor.unparsed(event.record, event.id);
         case "connection": return processor.connection(event.record, event.id);
+        case "status": return processor.status(event.record, event.id);
       }
     },
     (error) => {
@@ -106,9 +107,17 @@ async function main(): Promise<void>
   });
   collector.on("status", (event) => processor.boardStatus(event));
   collector.on("deviceError", (event) => processor.deviceError(event));
-  collector.on("dailyScheduleStatus", (event) => processor.dailyScheduleStatus(event));
+  collector.on("dailyScheduleStatus", (event) => {
+    const record = processor.dailyScheduleStatus(event);
+    if(recovery) stage({ id: randomUUID(), type: "status", record });
+    else void processor.status(record).catch(reportFailure);
+  });
   collector.on("initializationIssue", (event) => processor.initializationIssue(event));
-  collector.on("initializationStatus", (event) => processor.initializationStatus(event));
+  collector.on("initializationStatus", (event) => {
+    const record = processor.initializationStatus(event);
+    if(recovery) stage({ id: randomUUID(), type: "status", record });
+    else void processor.status(record).catch(reportFailure);
+  });
 
   const diagnostics = diagnosticsSettings
     ? createDiagnosticsServer(diagnosticsSettings.secret, () => ({

@@ -11,8 +11,8 @@ import { readParserDiagnostics } from "./parserDiagnostics.ts";
 import { ParserRequestError, requestParserTest, sendParserCommand, setParserMaintenance } from "./parserClient.ts";
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
-import { InitializationBoardNotFound, initializationNotification, storeInitializationStatus } from "./parserInitialization.ts";
-import { DailyScheduleBoardNotFound, dailyScheduleNotification, storeDailyScheduleStatus } from "./parserDailySchedule.ts";
+import { InitializationBoardNotFound, initializationNotification } from "./parserInitialization.ts";
+import { DailyScheduleBoardNotFound, dailyScheduleNotification } from "./parserDailySchedule.ts";
 import { reconcileConfigurationAlerts } from "./configurationAlerts.ts";
 import { decodeRecoveryEvent, type RecoveryJournal } from "ezgreen-parser/events";
 import { ParserEventStore } from "./parser/eventStore.ts";
@@ -403,40 +403,38 @@ export async function createServer(
         return reply;
       }
     }
-    if(isRecord(request.body) && request.body.type === "status" && request.body.component === "initialization")
+    if(isRecord(request.body) && request.body.type === "status" &&
+      (request.body.component === "initialization" || request.body.component === "dailySchedule"))
     {
-      const event = initializationNotification(request.body);
-      if(!event) return reply.code(400).send({ error: { code: "validation", message: "Invalid initialization status" } });
+      const event = request.body.component === "initialization"
+        ? initializationNotification(request.body) : dailyScheduleNotification(request.body);
+      if(!event) return reply.code(400).send({ error: { code: "validation", message: "Invalid parser status" } });
+      let status;
       try
       {
-        if(await storeInitializationStatus(pool, event))
-          void topicHub.publish(["alert"]).catch((error: unknown) =>
-            request.log.error({ err: error }, "Failed to publish initialization alert refresh"));
-        return { accepted: true };
+        status = decodeRecoveryEvent(JSON.stringify({ id: event.eventId, type: "status", record: {
+          device: event.board, component: event.component, state: event.state,
+          message: event.message, notices: event.notices, at: event.at,
+        } }));
       }
       catch(error)
       {
-        if(error instanceof InitializationBoardNotFound || error instanceof NotificationConflict)
-          return reply.code(409).send({ error: { code: "conflict", message: "Initialization status cannot be applied" } });
-        await databaseFailure(request, reply, error);
-        return reply;
+        if(error instanceof Error)
+          return reply.code(400).send({ error: { code: "validation", message: "Invalid parser status" } });
+        throw error;
       }
-    }
-    if(isRecord(request.body) && request.body.type === "status" && request.body.component === "dailySchedule")
-    {
-      const event = dailyScheduleNotification(request.body);
-      if(!event) return reply.code(400).send({ error: { code: "validation", message: "Invalid daily schedule status" } });
       try
       {
-        if(await storeDailyScheduleStatus(pool, event))
-          void topicHub.publish(["alert"]).catch((error: unknown) =>
-            request.log.error({ err: error }, "Failed to publish daily schedule alert refresh"));
-        return { accepted: true };
+        const result = recovery ? await recovery.submit(status)
+          : { changed: await parserEventProcessor.process(status), persistence: "committed" };
+        return result.persistence === "staged" ? { accepted: true, persistence: "staged" } : { accepted: true };
       }
       catch(error)
       {
-        if(error instanceof DailyScheduleBoardNotFound || error instanceof NotificationConflict)
-          return reply.code(409).send({ error: { code: "conflict", message: "Daily schedule status cannot be applied" } });
+        if(error instanceof InitializationBoardNotFound || error instanceof DailyScheduleBoardNotFound ||
+          error instanceof NotificationConflict)
+          return reply.code(409).send({ error: { code: "conflict", message: "Parser status cannot be applied" } });
+        topicHub.reportDatabaseFailure(error);
         await databaseFailure(request, reply, error);
         return reply;
       }

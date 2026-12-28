@@ -42,17 +42,18 @@ behavior. PostgreSQL-backed integration tests belong to `ezgreen-controller`.
 ## Controller/API boundary
 
 The parser submits authenticated event records to
-`POST /internal/parser/events`. The Controller/API validates and persists them
-before the parser receives acceptance. After accepting a changed record, the
-parser sends a separate change or alert notification for Controller-side topic
-refresh. PostgreSQL configuration, writes, and client notifications belong to
+`POST /internal/parser/events`. The Controller/API validates and commits them,
+or durably stages them when configured for database-outage recovery, before
+acceptance. The Controller sends topic refreshes after commit; the parser sends
+separate notifications only for compatibility with older Controllers.
+PostgreSQL configuration, writes, and client notifications belong to
 `ezgreen-controller`; see its README for database setup and commands.
 On serial open the parser waits for `ready`, sets the board clock, obtains the
 board's cached configuration, and sends it with acknowledgements before
 accepting readings or user commands. Plant and environmental boards must also
 return `cfgok`. Initialization failures close the connection for a later retry.
-Initialization status notifications are best-effort until Controller-owned
-outage recovery is complete.
+Initialization and daily-schedule status notifications follow the same
+configured recovery path as parser records.
 The parser accepts `sim://127.0.0.1:PORT` (or loopback IPv6) only with
 `SIMULATOR_ENABLED=1` and `NODE_ENV=development` or `test`; it refuses
 simulator connections in production or when the environment is unspecified.
@@ -104,9 +105,11 @@ board before testing again.
 
 **Outage recovery migration is still in progress.** When configured with its
 own recovery directory, the Controller can durably stage parser events during
-a PostgreSQL connection outage. `PARSER_RECOVERY_DIR` still enables parser-owned
-retry files, including when the Controller itself is unreachable. Keep that
-journal until the remaining recovery and deployment work is complete.
+a PostgreSQL connection outage, including initialization and daily-schedule
+statuses. `PARSER_RECOVERY_DIR` still enables parser-owned retry files when
+the Controller itself is unreachable; without it those submissions are
+best-effort. Keep that journal until the remaining recovery and deployment
+work is complete. WebSocket refresh delivery itself remains best-effort.
 
 ## Shared protocol
 
