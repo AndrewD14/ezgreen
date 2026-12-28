@@ -412,6 +412,10 @@ reports partial failures (API-015, API-019).
 - [ ] **CT-071 Network check.** A script that confirms the Controller/API,
   parser API, and PostgreSQL are not reachable from another device on the
   network (API-002, API-004).
+  Progress: a standalone TCP check uses a reachable website port as a control
+  and reports exposed, refused, timed-out, and inconclusive probes. Run it from
+  each relevant external network against every server address after confirming
+  all three services are running. Actual deployment validation remains.
 
 ## 8. Unit tests
 

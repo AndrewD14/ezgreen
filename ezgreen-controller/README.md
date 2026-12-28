@@ -3,6 +3,22 @@
 Internal Controller/API service. It binds only to `127.0.0.1`; browsers and
 mobile clients must use the website server instead.
 
+To check network isolation, first verify locally that the Controller, parser
+API, PostgreSQL, and externally accessible website are running. From a
+**different device**, run the standalone script with Node.js, substituting the
+server's non-loopback IP address and actual ports:
+
+```
+node scripts/check-network.mjs SERVER_IP WEBSITE_PORT CONTROLLER_PORT PARSER_PORT POSTGRES_PORT
+```
+
+The website port must accept a TCP connection or the result is inconclusive.
+Exit code 1 means an internal port accepted a connection; 2 means invalid input
+or an inconclusive network error. Refusal or timeout only describes this
+device's observed path, not proof of isolation everywhere. Test every relevant
+IPv4/IPv6 address and external network, and verify that the control port belongs
+to the intended server. No credentials are sent.
+
 Requires Node.js 24 or 25 and PostgreSQL. Copy `.env.example` to `.env`,
 set the local database settings, and configure a random
 `WEBSITE_SHARED_SECRET` of 32-256 printable ASCII characters without spaces.
