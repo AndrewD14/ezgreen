@@ -26,18 +26,18 @@ then the [website tasks](../website/tasks.md) and
 ## 1. Setup
 
 - [x] **PT-001 Review the earlier partial code.** Review the unfinished
-  board-initialization work in `src/db/boardConfig.ts`, `src/collector.ts`,
+  board-initialization work in `src/collector.ts`,
   `src/main.ts`, `src/serial/serialProtocol.ts` (`cfgok`),
   `src/serial/serialUsb.ts`, and `src/serial/devices.config.ts` against
   PAR-021, PAR-022, and PAR-030. Keep what fits, list what must change, and
   fold the changes into the tasks below.
   Done when: `npm run typecheck` passes and the review notes are recorded in
   this task.
-  Review: `src/db/boardConfig.ts` is an untracked, unused draft; its typed
-  configuration-source interface and existing plant/sensor queries can inform
-  PT-053, but the queries omit equipment, settings, schedules, active/deleted
-  filtering, and other configuration, and silently skip invalid records. Revise
-  it against the new schema (PT-011–PT-015) and report errors instead.
+  Review: the untracked `src/db/boardConfig.ts` draft was removed because it
+  was unused and superseded by the schema-specific `plantConfiguration.ts`,
+  `environmentHardware.ts`, and `windowConfiguration.ts` planners. Do not
+  revive its stale table queries; initialization should build on the current
+  planners and combine configuration into one consistent snapshot.
   `collector.ts` and `main.ts` do not invoke it: boards are still hard-coded,
   opening a port immediately reports connected, and there is no clock sync,
   configuration sequence, retry, or initialization gate. Implement registry,
