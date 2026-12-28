@@ -2417,7 +2417,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         plantNumber: 1, moistureLow: 20, moistureHigh: 70, wateringEnabled: true,
         boardDisabled: true, connectionState: null, legacySensorId: null,
         lastStoredMoisture: { value: 2, moisturePercent: 50, device: "old-board", plantNumber: 4,
-          wateringAttempt: 0, deviceTime: "100", receivedAt: expect.any(String) },
+          wateringAttempt: 0, deviceTime: "100", receivedAt: expect.any(String), live: false,
+          lastObservedAt: null, stale: null },
         sensor: { id: device("plant-config-sensor"), name: "plant-config-sensor", boardId: board,
           enabled: false, serialBus: null, expanderBoard: null, port: null, hardwareUnassigned: true,
           calibrationLow: 1, calibrationHigh: 2 },
@@ -2792,6 +2793,111 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);
     }
     finally { await app.close(); await unconfigured.close(); }
+  }, 30000);
+
+  it("classifies plant moisture liveness without treating an unchanged stored timestamp as a missed reading", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const boards: DeviceSnapshot[] = [];
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards, controllerState: null }));
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const app = await createServer(pool, secret, pool, { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret });
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('plant-live-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const roles = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('plant-live-board', 'plant', 'plant-live-port', 1000000) RETURNING id`)).rows[0].id;
+      const plant: string = (await pool.query(`INSERT INTO plants (name, device, plant, board_id)
+        VALUES ('plant-live', 'plant-live-board', 1, $1) RETURNING id`, [board])).rows[0].id;
+      const sensor: string = (await pool.query(`INSERT INTO devices
+        (name, device_type, board_id, assigned_plant_id, serial_bus, expander_board, port)
+        VALUES ('plant-live-sensor', 'moisture_sensor', $1, $2, 1, 2, 3) RETURNING id`, [board, plant])).rows[0].id;
+      const publish = vi.spyOn(app.topicHub, "publish");
+      await publishParserEvent(pool, app.topicHub, { id: randomUUID(), type: "connection",
+        record: { device: "plant-live-board", path: "plant-live-port", event: "disconnected", at: new Date() } }, true);
+      expect(publish).toHaveBeenCalledWith(["plant", `plant/${plant}`]);
+      publish.mockClear();
+      await publishParserEvent(pool, app.topicHub, { id: randomUUID(), type: "status",
+        record: { device: "plant-live-board", component: "initialization", state: "initialized",
+          message: null, notices: [], at: new Date().toISOString() } }, false);
+      expect(publish).toHaveBeenCalledWith(["plant", `plant/${plant}`]);
+      publish.mockClear();
+      await publishParserEvent(pool, app.topicHub, { id: randomUUID(), type: "connection",
+        record: { device: "unrelated-board", path: "unrelated-port", event: "connected", at: new Date() } }, true);
+      expect(publish).not.toHaveBeenCalledWith(expect.arrayContaining(["plant"]));
+      publish.mockRestore();
+      const now = Date.now();
+      const connectedAt = new Date(now - 3 * 86400000);
+      const receivedAt = new Date(now - 2 * 86400000);
+      const observedAt = new Date(now - 5000);
+      await pool.query(`INSERT INTO plant_moisture
+        (device, plant, plant_id, value, watering_attempt, device_time, received_at, calibration_dry, calibration_wet, moisture_percent)
+        VALUES ('plant-live-board', 1, $1, 2, 0, 1, $2, 3, 1, 50)`, [plant, receivedAt]);
+      const message = parseMessage("pm;1;200;0;1");
+      const reading: ReadingRecord = { device: "plant-live-board", key: messageKey(message), kind: message.kind,
+        line: "pm;1;200;0;1", message, plantId: plant, moistureCalibration: { dry: 3, wet: 1 }, receivedAt: observedAt };
+      boards.push({ device: "plant-live-board", boardId: board, path: "plant-live-port", status: "connected",
+        wasConnected: true, connectedAt, maintenanceDisabled: false, initialization: "initialized", outputStatus: "normal",
+        readings: [reading], errors: [] });
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const get = async () => {
+        const response = await app.inject({ method: "GET", url: "/internal/plants/config", headers });
+        expect(response.statusCode).toBe(200);
+        const data = response.json();
+        return { diagnosticsState: data.diagnosticsState, reading: data.items.find((item) => item.id === plant).lastStoredMoisture };
+      };
+      let result = await get();
+      expect(result.diagnosticsState).toBe("available");
+      expect(result.reading).toEqual(expect.objectContaining({
+        value: 2, moisturePercent: 50, live: true, lastObservedAt: observedAt.toISOString(), stale: false,
+      }));
+      boards[0].connectedAt = new Date(now - 60000);
+      expect((await get()).reading).toMatchObject({ live: true, lastObservedAt: observedAt.toISOString(), stale: false });
+      boards[0].connectedAt = connectedAt;
+      boards[0].readings[0] = { ...reading, receivedAt: new Date(now - 86400000 - 10000) };
+      expect((await get()).reading).toMatchObject({ live: true, stale: true });
+      boards[0].readings[0] = { ...reading, moistureCalibration: { dry: 4, wet: 1 } };
+      expect((await get()).reading).toMatchObject({ live: null, lastObservedAt: null, stale: null });
+      await pool.query(`UPDATE plant_moisture SET calibration_dry = NULL, calibration_wet = NULL, moisture_percent = NULL
+        WHERE plant_id = $1`, [plant]);
+      const { moistureCalibration: _calibration, ...uncalibrated } = reading;
+      boards[0].readings[0] = uncalibrated;
+      expect((await get()).reading).toMatchObject({ value: 2, moisturePercent: null, live: true });
+      await pool.query(`UPDATE plant_moisture SET calibration_dry = 3, calibration_wet = 1, moisture_percent = 50
+        WHERE plant_id = $1`, [plant]);
+      boards[0].readings[0] = reading;
+      boards[0].status = "disconnected";
+      expect((await get()).reading.live).toBe(false);
+      boards[0].status = "connected";
+      boards[0].boardId = "9223372036854775807";
+      expect((await get()).reading.live).toBeNull();
+      boards[0].boardId = board;
+      await pool.query("UPDATE devices SET enabled = false WHERE id = $1", [sensor]);
+      expect((await get()).reading.live).toBe(false);
+      await pool.query("UPDATE devices SET enabled = true WHERE id = $1", [sensor]);
+      parser.closeAllConnections();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      result = await get();
+      expect(result).toMatchObject({ diagnosticsState: "unavailable", reading: { live: null, stale: null } });
+    }
+    finally
+    {
+      await app.close();
+      if(parser.listening)
+      {
+        parser.closeAllConnections();
+        await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      }
+    }
   }, 30000);
 
   it("returns separate stored zone readings with conservative live status", async () =>

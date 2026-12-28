@@ -337,9 +337,18 @@ Device enabled flags are configured values, not confirmation of effective
 operation. `lastStoredMoisture` is the latest nonfuture reading with a captured
 plant ID, including its original board and plant number, raw voltage, nullable
 captured percentage, and timestamps. It may be from an earlier assignment and
-does not establish that the sensor is live or recently sampled. The response
-includes no error or staleness flags or live board state; `connectionState` is
-unknown. A stored image URL
+does not by itself establish that the sensor is live or recently sampled.
+When a stored reading exists, `live` is true only if matching parser diagnostics
+show the same plant, board, voltage, and captured calibration during the
+current initialized connection; false indicates a known unavailable source and
+null means unknown. `lastObservedAt` and the over-one-day `stale` flag are set
+only for matching live observations. Unchanged readings may update observation
+time without a new database row or a refresh; output watchdog changes also may
+not trigger a plant refresh. Clients displaying this status should refetch on
+plant refresh and reconnection, and every 30 seconds while visible.
+`diagnosticsState` distinguishes unavailable and unconfigured parser
+diagnostics. Error flags and direct board connection state remain unavailable;
+`connectionState` is unknown. A stored image URL
 is a reference only and does not implement image upload or serving.
 
 `GET /internal/plants/history` allows ADMIN and USER to list current and

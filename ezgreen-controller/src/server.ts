@@ -85,6 +85,68 @@ interface ZoneCurrentRow
   humidity: ZoneCurrentReading | null;
 }
 
+interface PlantStoredMoisture
+{
+  value: number;
+  moisturePercent: number | null;
+  device: string;
+  plantNumber: number;
+  wateringAttempt: number;
+  deviceTime: string;
+  receivedAt: string;
+  calibrationDry: number | null;
+  calibrationWet: number | null;
+}
+
+interface PlantCurrentRow
+{
+  id: string;
+  boardId: string | null;
+  boardName: string | null;
+  plantNumber: number;
+  boardDisabled: boolean;
+  sensor: { enabled: boolean; hardwareUnassigned: boolean } | null;
+  lastStoredMoisture: PlantStoredMoisture | null;
+  [key: string]: unknown;
+}
+
+function plantReadingStatus(row: PlantCurrentRow, boards: ParserSnapshot["boards"] | null):
+  { live: boolean | null; lastObservedAt: string | null; stale: boolean | null }
+{
+  const unavailable = { live: false, lastObservedAt: null, stale: null };
+  const unknown = { live: null, lastObservedAt: null, stale: null };
+  const reading = row.lastStoredMoisture;
+  if(!reading) return unknown;
+  if(row.boardDisabled || !row.sensor || !row.sensor.enabled || row.sensor.hardwareUnassigned) return unavailable;
+  if(!boards) return unknown;
+  const board = boards.find((candidate) => candidate.boardId === row.boardId && candidate.device === row.boardName);
+  if(!board) return unknown;
+  if(board.status !== "connected" || board.maintenanceDisabled ||
+    board.initialization === "waiting" || board.initialization === "initializing" || board.initialization === "failed" ||
+    board.outputStatus === "warning" || board.outputStatus === "alert") return unavailable;
+  if(board.initialization !== "initialized" || board.outputStatus !== "normal" || !board.connectedAt) return unknown;
+  const connectedAt = Date.parse(board.connectedAt);
+  const storedAt = Date.parse(reading.receivedAt);
+  if(!Number.isFinite(connectedAt) || !Number.isFinite(storedAt)) return unknown;
+  if(reading.device !== board.device || reading.plantNumber !== row.plantNumber) return unavailable;
+  const current = board.readings.find((item) => isRecord(item) && item.kind === "plantMoisture" && item.plantId === row.id);
+  if(!isRecord(current) || !isRecord(current.message) || current.message.plant !== row.plantNumber ||
+    typeof current.message.value !== "number" || !Number.isFinite(current.message.value) ||
+    typeof current.receivedAt !== "string") return unavailable;
+  const observedAt = Date.parse(current.receivedAt);
+  if(!Number.isFinite(observedAt) || observedAt < connectedAt || observedAt < storedAt || observedAt > Date.now() ||
+    Math.fround(current.message.value) !== Math.fround(reading.value)) return unknown;
+  const calibration = current.moistureCalibration;
+  if(reading.calibrationDry === null || reading.calibrationWet === null)
+  {
+    if(calibration !== undefined) return unknown;
+  }
+  else if(!isRecord(calibration) || typeof calibration.dry !== "number" || typeof calibration.wet !== "number" ||
+    Math.fround(calibration.dry) !== Math.fround(reading.calibrationDry) ||
+    Math.fround(calibration.wet) !== Math.fround(reading.calibrationWet)) return unknown;
+  return { live: true, lastObservedAt: current.receivedAt, stale: Date.now() - observedAt > 86400000 };
+}
+
 function zoneReadingLive(
   row: ZoneCurrentRow, reading: ZoneCurrentReading | null, kind: "zoneTemperature" | "zoneHumidity",
   boards: ParserSnapshot["boards"] | null,
@@ -1274,7 +1336,7 @@ export async function createServer(
     if(userId === null) return reply;
     try
     {
-      const { rows } = await pool.query(`
+      const { rows } = await pool.query<PlantCurrentRow>(`
         SELECT p.id, p.name, p.image_url AS "imageUrl", p.board_id AS "boardId", b.name AS "boardName",
           p.device AS "recordedBoard", p.plant AS "plantNumber", p.moisture_low AS "moistureLow",
           p.moisture_high AS "moistureHigh", p.watering_enabled AS "wateringEnabled",
@@ -1285,7 +1347,8 @@ export async function createServer(
           (SELECT json_build_object(
             'value', m.value, 'moisturePercent', m.moisture_percent, 'device', m.device,
             'plantNumber', m.plant, 'wateringAttempt', m.watering_attempt,
-            'deviceTime', m.device_time::text, 'receivedAt', m.received_at
+            'deviceTime', m.device_time::text, 'receivedAt', m.received_at,
+            'calibrationDry', m.calibration_dry, 'calibrationWet', m.calibration_wet
           ) FROM plant_moisture m
             WHERE m.plant_id = p.id AND m.received_at <= transaction_timestamp()
             ORDER BY m.received_at DESC, m.id DESC LIMIT 1) AS "lastStoredMoisture",
@@ -1311,7 +1374,26 @@ export async function createServer(
         LEFT JOIN devices pump ON pump.id = pw.pump_device_id AND pump.deleted_at IS NULL
         WHERE p.deleted_at IS NULL ORDER BY p.id
       `);
-      return { items: rows };
+      let diagnosticsState: "available" | "unavailable" | "not_configured" = "not_configured";
+      let boards: ParserSnapshot["boards"] | null = null;
+      if(parserDiagnostics)
+      {
+        try
+        {
+          boards = (await readParserDiagnostics(parserDiagnostics.url, parserDiagnostics.secret)).boards;
+          diagnosticsState = "available";
+        }
+        catch(error)
+        {
+          diagnosticsState = "unavailable";
+          request.log.warn({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Plant parser diagnostics unavailable");
+        }
+      }
+      return { diagnosticsState, items: rows.map((row) => {
+        if(!row.lastStoredMoisture) return row;
+        const { calibrationDry: _dry, calibrationWet: _wet, ...reading } = row.lastStoredMoisture;
+        return { ...row, lastStoredMoisture: { ...reading, ...plantReadingStatus(row, boards) } };
+      }) };
     }
     catch(error)
     {

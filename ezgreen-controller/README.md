@@ -244,13 +244,19 @@ device `enabled` fields are stored settings, not effective or confirmed board
 state. `boardDisabled` reflects board configuration and `connectionState` is
 unknown. `lastStoredMoisture` includes the most recent stored voltage and nullable
 captured percentage, its recorded source and timestamps; it may be from an old
-assignment and does not establish a live or recently sampled sensor.
+assignment. Its `live` status is true only for a matching reading on the current
+initialized connection, false for a known unavailable source, and null when
+unknown. `lastObservedAt` and `stale` are only available for matching live
+observations; unchanged observations are not always stored or pushed, so clients
+should refetch on plant refresh and reconnection and every 30 seconds while
+visible. Output watchdog changes may also require polling. `diagnosticsState`
+reports parser availability.
 The registry sensor's `hardwareUnassigned` flags missing or mismatched board
 and port configuration independently of its enabled or maintenance state.
 `legacySensorId` is a separate legacy assignment; a null registry sensor does
 not establish that no legacy sensor exists. `imageUrl` is only a
-stored reference, not an image-serving endpoint. Current moisture, error and
-staleness flags, board confirmation, and live refresh are not provided.
+stored reference, not an image-serving endpoint. Error flags, board confirmation,
+and complete live refresh are not provided.
 New plants default to watering disabled. Migration 023 changes the default
 without changing any existing plant's saved setting; review existing settings
 before enabling watering support on a non-fresh deployment.
