@@ -94,6 +94,21 @@ interface InitializationState
   pendingReadings: { line: string; receivedAt: Date }[];
 }
 
+interface CommandReceipt
+{
+  expected: "acknowledged" | "configurationComplete";
+  matches: ((message: ParsedMessage) => boolean) | null;
+  acknowledged: boolean;
+  timer: NodeJS.Timeout | null;
+}
+
+interface ReceiptState
+{
+  device: SerialDevice;
+  pending: CommandReceipt[];
+  uncertain: boolean;
+}
+
 /** Owns serial ports and emits every parsed reading. */
 export class Collector extends EventEmitter<CollectorEvents>
 {
@@ -105,6 +120,7 @@ export class Collector extends EventEmitter<CollectorEvents>
   private readonly loadConfiguration?: CollectorOptions["loadConfiguration"];
   private readonly initializationTimeoutMs: number;
   private readonly initialization = new Map<string, InitializationState>();
+  private readonly receipts = new Map<string, ReceiptState>();
   private readonly devices = new Map<string, SerialDevice>();
   private readonly latestByDevice = new Map<string, Map<string, ReadingRecord>>();
   private readonly errorsByDevice = new Map<string, Map<string, ReadingRecord>>();
@@ -116,6 +132,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     acknowledged: boolean;
     matches: (message: ParsedMessage) => boolean;
     finish: (result: BoardTestResult) => void;
+    done: Promise<BoardTestResult>;
     timer: NodeJS.Timeout;
   }>();
   private readonly everConnected = new Set<string>();
@@ -200,11 +217,28 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(this.maintenanceDisabled.has(name)) return Promise.reject(new Error(`Device disabled for maintenance: ${name}`));
     if(this.loadConfiguration && this.initialization.get(name)?.status !== "initialized")
       return Promise.reject(new ParserApiRequestError("unavailable", "Board is not initialized"));
+    if(this.tests.has(name)) return Promise.reject(new ParserApiRequestError("busy", "A test request is in progress for this device"));
     const device = this.devices.get(name);
 
     if(!device) return Promise.reject(new Error(`Unknown or disconnected device: ${name}`));
-
-    return device.writeLine(command, () => this.running && !this.maintenanceDisabled.has(name));
+    const config = this.configs.find((item) => item.name === name);
+    const parsed = config?.boardType ? parseCommand(config.boardType, command) : null;
+    const receipt = this.trackCommand(name, device, parsed);
+    return device.writeLine(command, () => {
+      const allowed = this.running && !this.maintenanceDisabled.has(name);
+      if(allowed && receipt?.entry && this.receipts.get(name) === receipt.state && !receipt.state.uncertain)
+      {
+        receipt.entry.timer = setTimeout(() => {
+          if(this.receipts.get(name) !== receipt.state) return;
+          this.invalidateReceipts(name, receipt.state);
+          console.error(`[${name}] Board command response timed out; test requests require a reconnect`);
+        }, 30000);
+      }
+      return allowed;
+    }).catch((error: unknown) => {
+      if(receipt) this.invalidateReceipts(name, receipt.state);
+      throw error;
+    });
   }
 
   async test(name: string, commandLine: string): Promise<BoardTestResult>
@@ -217,6 +251,11 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(!config || config.enabled === false || !device || !device.isOpen || !this.running)
       throw new ParserApiRequestError("unavailable", "Unknown or disconnected device");
     if(this.tests.has(name)) throw new ParserApiRequestError("busy", "A test request is already in progress for this device");
+    const receipt = this.receipts.get(name);
+    if(receipt?.device === device && receipt.uncertain)
+      throw new ParserApiRequestError("unavailable", "Earlier board responses are uncertain; reconnect the board before testing");
+    if(receipt?.device === device && receipt.pending.length)
+      throw new ParserApiRequestError("busy", "Waiting for earlier board responses");
     if(!config.boardType) throw new ParserApiRequestError("invalid-command", "Device board type is not configured");
     if(/[\r\n\0]/.test(commandLine)) throw new ParserApiRequestError("invalid-command", "Command must be one line");
     const parsed = parseCommand(config.boardType, commandLine);
@@ -229,6 +268,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     const pending = {
       acknowledged: false,
       matches,
+      done: result,
       finish: (value: BoardTestResult): void => {
         outcome = value;
         clearTimeout(pending.timer);
@@ -525,6 +565,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     device.on("status", (status) => {
       if(status === "connected")
       {
+        this.receipts.set(config.name, { device, pending: [], uncertain: false });
         this.everConnected.add(config.name);
         if(this.loadConfiguration) this.startInitialization(config, device);
         else if(this.clockSyncOnConnect) void this.writeClock(config, device);
@@ -532,6 +573,12 @@ export class Collector extends EventEmitter<CollectorEvents>
       else
       {
         this.tests.get(config.name)?.finish({ status: "disconnected" });
+        const receipts = this.receipts.get(config.name);
+        if(receipts?.device === device)
+        {
+          for(const pending of receipts.pending) if(pending.timer) clearTimeout(pending.timer);
+          this.receipts.delete(config.name);
+        }
         const state = this.initialization.get(config.name);
         if(state?.device === device)
         {
@@ -657,9 +704,10 @@ export class Collector extends EventEmitter<CollectorEvents>
     const command = this.clockCommand(config.boardType);
     try
     {
-      await device.write(command, () =>
-        this.running && this.devices.get(config.name) === device && config.enabled !== false &&
-        !this.maintenanceDisabled.has(config.name));
+      while(this.tests.has(config.name)) await this.tests.get(config.name)?.done;
+      if(!this.running || this.devices.get(config.name) !== device || config.enabled === false ||
+        this.maintenanceDisabled.has(config.name) || !device.isOpen) return;
+      await this.send(config.name, command.trimEnd());
     }
     catch(error)
     {
@@ -669,6 +717,71 @@ export class Collector extends EventEmitter<CollectorEvents>
         error: error instanceof Error ? error : new Error(String(error)),
       });
     }
+  }
+
+  private invalidateReceipts(name: string, state: ReceiptState): void
+  {
+    if(this.receipts.get(name) !== state) return;
+    for(const pending of state.pending) if(pending.timer) clearTimeout(pending.timer);
+    state.pending.length = 0;
+    state.uncertain = true;
+  }
+
+  private trackCommand(name: string, device: SerialDevice, command: ParsedCommand | null):
+    { state: ReceiptState; entry: CommandReceipt | null } | null
+  {
+    const state = this.receipts.get(name);
+    if(!state || state.device !== device || state.uncertain) return null;
+    if(!command || state.pending.length >= 1024)
+    {
+      this.invalidateReceipts(name, state);
+      console.error(`[${name}] Board command responses cannot be correlated; test requests require a reconnect`);
+      return { state, entry: null };
+    }
+    const entry: CommandReceipt = {
+      expected: command.name === "plant.done" || command.name === "environment.done" ? "configurationComplete" : "acknowledged",
+      matches: testReplyMatcher(command), acknowledged: false,
+      timer: null,
+    };
+    state.pending.push(entry);
+    return { state, entry };
+  }
+
+  private receiveCommandReply(name: string, state: ReceiptState, message: ParsedMessage): boolean
+  {
+    const entry = state.pending[0];
+    if(!entry?.timer) return false;
+    if(message.kind === "error")
+    {
+      if(entry.matches?.(message))
+      {
+        if(entry.timer) clearTimeout(entry.timer);
+        state.pending.shift();
+      }
+      else
+      {
+        this.invalidateReceipts(name, state);
+        console.error(`[${name}] Board error could not be correlated; test requests require a reconnect`);
+      }
+      return false;
+    }
+    if(message.kind === entry.expected && !entry.acknowledged)
+    {
+      if(entry.matches)
+      {
+        entry.acknowledged = true;
+        return false;
+      }
+      if(entry.timer) clearTimeout(entry.timer);
+      state.pending.shift();
+      return message.kind === "configurationComplete";
+    }
+    if(entry.acknowledged && entry.matches?.(message))
+    {
+      if(entry.timer) clearTimeout(entry.timer);
+      state.pending.shift();
+    }
+    return false;
   }
 
   private handleLine(name: string, device: SerialDevice, line: string, boardType?: BoardType, receivedAt = new Date()): void
@@ -694,8 +807,11 @@ export class Collector extends EventEmitter<CollectorEvents>
     }
 
     const state = this.initialization.get(name);
+    const receipts = this.receipts.get(name);
+    const commandCompletion = receipts?.device === device && this.receiveCommandReply(name, receipts, message);
     if(this.loadConfiguration && message.kind === "configurationComplete" &&
-      !(state?.device === device && state.status === "initializing" && state.waiter?.expected === "configurationComplete"))
+      !(state?.device === device && state.status === "initializing" && state.waiter?.expected === "configurationComplete") &&
+      !commandCompletion)
     {
       const chunk = device.lastChunk;
       this.emit("unparsed", {

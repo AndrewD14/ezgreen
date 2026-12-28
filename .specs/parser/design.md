@@ -129,7 +129,7 @@ The simulator control API listens on loopback. `GET /boards` lists simulated
 boards and their ports; `POST /boards/{name}/action` accepts `send` with
 `line`, `disconnect`, or `silent` / `skipCfgok` with a boolean `enabled`.
 Its default boards match the E2E seed. Unsupported commands explicitly return
-`U101` and are logged. An unconfigured board sends `ready` on connection.
+`U101` and are logged. Each simulated board sends `ready` on connection.
 Successful commands return `ok` before any data reply, while failures return
 an error. Plant and environmental `dn` returns only `cfgok`.
 On reconnect, simulated configuration is cleared; window position is retained
@@ -256,6 +256,9 @@ reading is ordinary unsolicited data. Allow one outstanding test per board. Retu
 `reply` (HTTP 200) or `boardError` (HTTP 422), `timeout` (HTTP 504) after 30
 seconds without a response, and `disconnected` (HTTP 409) if the board drops.
 Timeout does not create an alert or automatically reconnect the board.
+Reject a test as busy while earlier command acknowledgements or data replies
+are pending. If an earlier reply cannot be attributed or times out, reject
+tests until the board reconnects. Daily clock writes wait for an active test.
 Because replies have no request ID, a late reply can be mistaken for a later
 test; the user accepts this limitation for the current single-operator use.
 Request IDs may be added to the firmware later. Inbound messages continue through

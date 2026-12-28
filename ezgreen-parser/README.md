@@ -98,7 +98,9 @@ does not imply initialization; a separate field reports its initialization
 phase. Error reports may have cleared. The
 Controller/API's ADMIN diagnostics route can fetch this snapshot using the
 same API secret. Its command and test routes are also available to the
-Controller/API.
+Controller/API. A test is rejected as busy while an earlier command reply is
+pending. If an earlier reply times out or cannot be attributed, reconnect the
+board before testing again.
 
 **Outage recovery migration is still in progress.** The parser submits events
 through the Controller/API, but `PARSER_RECOVERY_DIR` still enables

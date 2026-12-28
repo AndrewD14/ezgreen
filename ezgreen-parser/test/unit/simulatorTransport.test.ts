@@ -428,6 +428,176 @@ describe("simulator transport", () =>
     }
   });
 
+  it("does not start a test until earlier command acknowledgements and data replies arrive", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "board", boardType: "plant", port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    const connected = once(server, "connection");
+    let peer: Socket | undefined;
+    try
+    {
+      await collector.start();
+      [peer] = await connected;
+      const settingWrite = once(peer, "data");
+      await collector.command("board", "pe;1;1");
+      await settingWrite;
+      await expect(collector.test("board", "sp;1")).rejects.toMatchObject({ code: "busy" });
+      const settingAcknowledgement = once(collector, "reading");
+      peer.write("ok\n");
+      await settingAcknowledgement;
+      const firstWrite = once(peer, "data");
+      await collector.command("board", "sp;1");
+      await firstWrite;
+      await expect(collector.test("board", "sp;1")).rejects.toMatchObject({ code: "busy" });
+      peer.write("ok\n");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      await expect(collector.test("board", "sp;1")).rejects.toMatchObject({ code: "busy" });
+      peer.write("pm;1;225;0;42\n");
+      await vi.waitFor(() => expect(collector.snapshot()[0].readings).toHaveLength(1));
+      const secondWrite = once(peer, "data");
+      const test = collector.test("board", "sp;1");
+      await secondWrite;
+      peer.write("ok\npm;1;230;0;43\n");
+      await expect(test).resolves.toMatchObject({ status: "reply", message: { kind: "plantMoisture", value: 2.3 } });
+    }
+    finally
+    {
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("defers daily clock writes until an active sensor test finishes", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "board", boardType: "plant", port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    const connected = once(server, "connection");
+    let peer: Socket | undefined;
+    try
+    {
+      await collector.start();
+      [peer] = await connected;
+      const reader = createInterface({ input: peer });
+      const commands: string[] = [];
+      reader.on("line", (line) => commands.push(line));
+      const test = collector.test("board", "sp;1");
+      await vi.waitFor(() => expect(commands).toEqual(["sp;1"]));
+      const clock = collector.syncClocks();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(commands).toEqual(["sp;1"]);
+      peer.write("ok\npm;1;225;0;42\n");
+      await expect(test).resolves.toMatchObject({ status: "reply" });
+      await clock;
+      await vi.waitFor(() => expect(commands).toHaveLength(2));
+      expect(commands[1]).toMatch(/^ts;/);
+      const acknowledgement = once(collector, "reading");
+      peer.write("ok\n");
+      await acknowledgement;
+      reader.close();
+    }
+    finally
+    {
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("rejects tests after an earlier command response times out", async () =>
+  {
+    vi.useFakeTimers();
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "board", boardType: "plant", port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const connected = once(server, "connection");
+    let peer: Socket | undefined;
+    try
+    {
+      await collector.start();
+      [peer] = await connected;
+      const written = once(peer, "data");
+      await collector.command("board", "pe;1;1");
+      await written;
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(errors).toHaveBeenCalledWith(expect.stringContaining("Board command response timed out"));
+      await expect(collector.test("board", "sp;1")).rejects.toMatchObject({ code: "unavailable" });
+      expect(collector.snapshot()[0].status).toBe("connected");
+      await collector.stop();
+      const reconnected = once(server, "connection");
+      await collector.start();
+      [peer] = await reconnected;
+      const writtenTest = once(peer!, "data");
+      const test = collector.test("board", "sp;1");
+      await writtenTest;
+      peer!.write("ok\npm;1;225;0;42\n");
+      await expect(test).resolves.toMatchObject({ status: "reply" });
+    }
+    finally
+    {
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not attribute an unrelated board error to a later test", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "board", boardType: "plant", port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const connected = once(server, "connection");
+    let peer: Socket | undefined;
+    try
+    {
+      await collector.start();
+      [peer] = await connected;
+      const written = once(peer!, "data");
+      await collector.command("board", "pe;1;1");
+      await written;
+      peer!.write("P007;2\n");
+      await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(
+        expect.stringContaining("Board error could not be correlated"),
+      ));
+      await expect(collector.test("board", "sp;1")).rejects.toMatchObject({ code: "unavailable" });
+    }
+    finally
+    {
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("uses a loopback TCP connection for reading and ordered commands", async () =>
   {
     const server = createServer();

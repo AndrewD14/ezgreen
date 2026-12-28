@@ -129,7 +129,7 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   receive E022 or E023 without overwriting the saved settings. Duplicate zone
   additions receive E003 without changing the existing zone, and manual
   zone controls reject nonexistent zones rather than emitting false states.
-  On each simulated connection, an unconfigured board sends `ready`; successful
+  On each simulated connection, the board sends `ready`; successful
   commands receive `ok` before any data response, while failed commands return
   errors. The simulator answers plant/environment `dn` with `cfgok`.
   Remaining commands and device-information types explicitly report unsupported;
@@ -253,10 +253,10 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   risk of confusing a late reply with a subsequent test for now; request IDs
   may be added later. The authenticated loopback endpoint returns `reply`,
   `boardError`, `timeout` (HTTP 504), or disconnect results. The Controller/API
-  client and user-facing test action remain. Outstanding: a preceding ordinary
-  command or clock update can still have an `ok` in flight when a test begins;
-  board operations must be sequenced through their acknowledgements so that
-  this receipt cannot be mistaken for the test's.
+  client and user-facing test action remain. The parser rejects a test while
+  prior command replies are pending and waits to send daily clock updates
+  until an active test finishes. Unattributable or timed-out earlier replies
+  prevent further tests until reconnect.
 - [ ] **PT-073 Controller event client.** Submit readings, diagnostics,
   connection-state changes, board errors, and command outcomes to the
   Controller/API for validation and persistence. The Controller/API sends
