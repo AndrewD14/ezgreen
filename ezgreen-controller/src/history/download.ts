@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { validDatabaseId } from "../authorization.ts";
 
 const sources = [
   { kind: "board", sql: "SELECT id, name, board_type AS type, enabled, maintenance_disabled, deleted_at FROM boards ORDER BY id" },
@@ -51,11 +52,22 @@ const recentSources: Readonly<Record<string, string>> = {
     ORDER BY a.id`,
 };
 
+const recentPlantMoisture = `SELECT * FROM (
+  SELECT id, device, plant, plant_id, value, watering_attempt, device_time, received_at
+  FROM plant_moisture WHERE plant_id = $3::bigint AND received_at >= $1::timestamptz AND received_at < $2::timestamptz
+  UNION ALL
+  (SELECT id, device, plant, plant_id, value, watering_attempt, device_time, received_at
+    FROM plant_moisture WHERE plant_id = $3::bigint AND received_at < $1::timestamptz
+    ORDER BY received_at DESC, id DESC LIMIT 1)
+) recent_rows ORDER BY id`;
+
 /** Streams one consistent snapshot; the caller must consume or close the iterator. */
 export async function* downloadHistory(
-  pool: pg.Pool, mode: "full" | "recent" = "full", kind?: RecentHistoryKind,
+  pool: pg.Pool, mode: "full" | "recent" = "full", kind?: RecentHistoryKind, plantId?: string,
 ): AsyncGenerator<string>
 {
+  if(plantId !== undefined && (mode !== "recent" || kind !== "moisture" || !validDatabaseId(plantId)))
+    throw new Error("Invalid plant history filter");
   const client = await pool.connect();
   let transaction = false;
   let discard = false;
@@ -75,9 +87,13 @@ export async function* downloadHistory(
     for(const source of sources)
     {
       if(mode === "recent" && kind && recentSources[source.kind] && source.kind !== kind && source.kind !== "connection") continue;
-      const recentSql = mode === "recent" ? recentSources[source.kind] : undefined;
+      const recentSql = mode === "recent"
+        ? source.kind === "moisture" && plantId !== undefined ? recentPlantMoisture : recentSources[source.kind]
+        : undefined;
+      const parameters = recentSql ? [from.toISOString(), asOf.toISOString()] : [];
+      if(recentSql === recentPlantMoisture && plantId !== undefined) parameters.push(plantId);
       await client.query(`DECLARE history_rows NO SCROLL CURSOR FOR ${recentSql ?? source.sql}`,
-        recentSql ? [from.toISOString(), asOf.toISOString()] : []);
+        parameters);
       for(;;)
       {
         const batch = await client.query(`FETCH FORWARD ${fetchSize} FROM history_rows`);

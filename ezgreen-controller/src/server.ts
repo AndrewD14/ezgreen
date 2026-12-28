@@ -865,11 +865,13 @@ export async function createServer(
     if(userId === null) return reply;
     let kind: RecentHistoryKind | undefined;
     if(mode === "recent" && (!request.query || typeof request.query !== "object" ||
-      Array.isArray(request.query) || Object.keys(request.query).some((key) => key !== "kind") ||
-      (request.query.kind !== undefined && !recentHistoryKinds.some((item) => item === request.query.kind))))
+      Array.isArray(request.query) || Object.keys(request.query).some((key) => key !== "kind" && key !== "plantId") ||
+      (request.query.kind !== undefined && !recentHistoryKinds.some((item) => item === request.query.kind)) ||
+      (request.query.plantId !== undefined && (request.query.kind !== "moisture" || !validDatabaseId(request.query.plantId)))))
       return reply.code(400).send({ error: { code: "validation", message: "Invalid recent history filter" } });
     if(mode === "recent") kind = recentHistoryKinds.find((item) => item === request.query.kind);
-    const iterator = downloadHistory(historyPool, mode, kind);
+    const plantId = mode === "recent" && validDatabaseId(request.query.plantId) ? request.query.plantId : undefined;
+    const iterator = downloadHistory(historyPool, mode, kind, plantId);
     let first: IteratorResult<string>;
     try
     {

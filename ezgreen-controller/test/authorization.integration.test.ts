@@ -2153,6 +2153,33 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(humidity.some((item) => item.kind === "connection" && item.data.device === "recent-history-board")).toBe(true);
       expect(humidity.some((item) => item.kind === "board" && item.data.id === board)).toBe(true);
       expect(humidity.some((item) => ["temperature", "luminosity", "moisture", "equipment", "window", "alert"].includes(item.kind))).toBe(false);
+      await pool.query(`INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at, plant_id)
+        SELECT 'recent-history-new-board', 4, 1.5, 0, 0, received_at, plant_id FROM plant_moisture
+        WHERE plant_id = $1 AND value = 1`, [recentFirst]);
+      await pool.query(`INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at, plant_id)
+        VALUES ('recent-history-new-board', 4, 4, 0, 3, now() - interval '4 days', $1),
+          ('recent-history-board', 1, 5, 0, 4, now() - interval '2 days', $1),
+          ('recent-history-board', 1, 6, 0, 5, now() + interval '1 day', $1)`, [recentFirst]);
+      for(const query of [
+        `plantId=${recentFirst}`, `kind=humidity&plantId=${recentFirst}`, "kind=moisture&plantId=0",
+        "kind=moisture&plantId=9223372036854775808", `kind=moisture&plantId=${recentFirst}&plantId=${recentSecond}`,
+      ])
+        expect((await app.inject({ method: "GET", url: `/internal/history/recent?${query}`, headers })).statusCode).toBe(400);
+      const selectedResponse = await app.inject({
+        method: "GET", url: `/internal/history/recent?kind=moisture&plantId=${recentFirst}`, headers,
+      });
+      expect(selectedResponse.statusCode).toBe(200);
+      const selected = selectedResponse.body.trim().split("\n").map((line) => JSON.parse(line));
+      expect(selected.filter((item) => item.kind === "moisture").map((item) => [item.data.value, item.data.plant_id]))
+        .toEqual([[1.5, recentFirst], [4, recentFirst], [5, recentFirst]]);
+      expect(selected.some((item) => item.kind === "connection" && item.data.device === "recent-history-board")).toBe(true);
+      expect(selected.at(-1)).toEqual({ type: "end" });
+      const noMatches = await app.inject({
+        method: "GET", url: "/internal/history/recent?kind=moisture&plantId=9223372036854775807", headers,
+      });
+      expect(noMatches.statusCode).toBe(200);
+      expect(noMatches.body.trim().split("\n").map((line) => JSON.parse(line))
+        .some((item) => item.kind === "moisture")).toBe(false);
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
       expect((await app.inject({ method: "GET", url: "/internal/history/recent", headers })).statusCode).toBe(403);
     }

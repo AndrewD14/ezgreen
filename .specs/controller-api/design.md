@@ -468,9 +468,14 @@ receipt time for readings and event time for connections, with ID breaking
 timestamp ties. These predecessor rows allow clients to reconstruct held
 values and connection gaps; an unknown connection state or a reconnect without
 a subsequent reading must not be presented as live. An optional `kind` filter
-selects one history kind while retaining metadata and connection events. This
-is a snapshot read, not the live relay, and resource-specific server-side
-filters remain open.
+selects one history kind while retaining metadata and connection events.
+With `kind=moisture`, an optional `plantId` selects only readings whose
+captured plant identity matches, including the latest reading before the
+interval across that plant's former sources. Rows with unknown identity are
+not attributed to a plant. Connection events and metadata remain unfiltered;
+clients must match each reading's recorded board to its connection events.
+An unknown plant ID returns an empty reading set. This is a snapshot read,
+not the live relay; other resource-specific server-side filters remain open.
 
 `POST /internal/alerts/{id}/acknowledge` records the trusted user's
 acknowledgement without closing the alert or sending a board command. Either
