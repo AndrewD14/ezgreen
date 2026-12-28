@@ -1263,6 +1263,13 @@ export async function createServer(
           b.id IS NULL OR b.deleted_at IS NOT NULL OR NOT COALESCE(b.enabled, false)
             OR COALESCE(b.maintenance_disabled, false) AS "boardDisabled",
           NULL AS "connectionState",
+          (SELECT json_build_object(
+            'value', m.value, 'moisturePercent', m.moisture_percent, 'device', m.device,
+            'plantNumber', m.plant, 'wateringAttempt', m.watering_attempt,
+            'deviceTime', m.device_time::text, 'receivedAt', m.received_at
+          ) FROM plant_moisture m
+            WHERE m.plant_id = p.id AND m.received_at <= transaction_timestamp()
+            ORDER BY m.received_at DESC, m.id DESC LIMIT 1) AS "lastStoredMoisture",
           CASE WHEN s.id IS NULL THEN NULL ELSE json_build_object(
             'id', s.id::text, 'name', s.name, 'boardId', s.board_id::text, 'enabled', s.enabled,
             'calibrationLow', s.calibration_low, 'calibrationHigh', s.calibration_high

@@ -238,8 +238,11 @@ refresh are not implemented by this route.
 current registry sensor, valve, and pump assignments to ADMIN and USER. The
 device `enabled` fields are stored settings, not effective or confirmed board
 state. `boardDisabled` reflects board configuration and `connectionState` is
-unknown. `legacySensorId` is a separate legacy assignment; a null registry
-sensor does not establish that no legacy sensor exists. `imageUrl` is only a
+unknown. `lastStoredMoisture` includes the most recent stored voltage and nullable
+captured percentage, its recorded source and timestamps; it may be from an old
+assignment and does not establish a live or recently sampled sensor.
+`legacySensorId` is a separate legacy assignment; a null registry sensor does
+not establish that no legacy sensor exists. `imageUrl` is only a
 stored reference, not an image-serving endpoint. Current moisture, error and
 staleness flags, board confirmation, and live refresh are not provided.
 New plants default to watering disabled. Migration 023 changes the default

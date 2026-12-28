@@ -334,8 +334,12 @@ coalescing are still open.
 plant settings and registry sensor, valve, and pump assignments in one
 snapshot. A legacy sensor ID is reported separately from the registry sensor.
 Device enabled flags are configured values, not confirmation of effective
-operation. The response includes no current moisture, error or staleness
-flags, or live board state; `connectionState` is unknown. A stored image URL
+operation. `lastStoredMoisture` is the latest nonfuture reading with a captured
+plant ID, including its original board and plant number, raw voltage, nullable
+captured percentage, and timestamps. It may be from an earlier assignment and
+does not establish that the sensor is live or recently sampled. The response
+includes no error or staleness flags or live board state; `connectionState` is
+unknown. A stored image URL
 is a reference only and does not implement image upload or serving.
 
 `GET /internal/plants/history` allows ADMIN and USER to list current and

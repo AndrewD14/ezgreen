@@ -226,8 +226,9 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   the plant history list, filtering active or deleted plants. A paginated
   30-day moisture history and daily stored-reading summaries use captured plant
   IDs for active or deleted plants, with voltage and separately summarized
-  captured calibrated percentages. Current readings, flags, full plant detail,
-  watering summaries, and live updates remain.
+  captured calibrated percentages. Plant configuration includes the latest
+  stored reading without claiming it is live or recently sampled. Current
+  readings, flags, full plant detail, watering summaries, and live updates remain.
 - [ ] **CT-032 Environment.** Zones, equipment states, settings,
   schedules with the times in effect, windows, and alarms (WEB-040–049).
   Progress: ADMIN and USER can read stored zone, schedule, window, and alarm

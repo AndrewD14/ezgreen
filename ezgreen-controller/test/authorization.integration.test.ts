@@ -2357,6 +2357,13 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const device = (name: string) => devices.rows.find((row) => row.name === name).id;
       await pool.query("INSERT INTO plant_water_pumps (plant_id, pump_device_id) VALUES ($1, $2)",
         [plant("plant-config-active"), device("plant-config-pump")]);
+      await pool.query(`INSERT INTO plant_moisture
+        (device, plant, plant_id, value, moisture_percent, calibration_dry, calibration_wet,
+          watering_attempt, device_time, received_at)
+        VALUES ('old-board', 4, $1, 2, 50, 3, 1, 0, 100, now() - interval '1 minute'),
+          ('plant-config-board', 1, NULL, 3, NULL, NULL, NULL, 0, 101, now()),
+          ('future-board', 1, $1, 1, 100, 3, 1, 0, 102, now() + interval '1 day')`,
+        [plant("plant-config-active")]);
       const url = "/internal/plants/config";
       expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
       const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
@@ -2367,6 +2374,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         name: "plant-config-active", boardId: board, boardName: "plant-config-board", recordedBoard: "plant-config-board",
         plantNumber: 1, moistureLow: 20, moistureHigh: 70, wateringEnabled: true,
         boardDisabled: true, connectionState: null, legacySensorId: null,
+        lastStoredMoisture: { value: 2, moisturePercent: 50, device: "old-board", plantNumber: 4,
+          wateringAttempt: 0, deviceTime: "100", receivedAt: expect.any(String) },
         sensor: { id: device("plant-config-sensor"), name: "plant-config-sensor", boardId: board,
           enabled: false, calibrationLow: 1, calibrationHigh: 2 },
         valve: { id: device("plant-config-valve"), name: "plant-config-valve", boardId: board, enabled: true },
@@ -2374,9 +2383,14 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       }));
       expect(items.find((item) => item.id === plant("plant-config-without-board"))).toEqual(expect.objectContaining({
         boardId: null, boardDisabled: true, connectionState: null, legacySensorId: legacySensor,
-        sensor: null, valve: null, pump: null,
+        sensor: null, valve: null, pump: null, lastStoredMoisture: null,
       }));
       expect(items.some((item) => item.id === plant("plant-config-removed"))).toBe(false);
+      await pool.query(`INSERT INTO plant_moisture (device, plant, plant_id, value, watering_attempt, device_time)
+        VALUES ('plant-config-missing', 1, $1, 1.5, 0, 103)`, [plant("plant-config-without-board")]);
+      const uncalibrated = await app.inject({ method: "GET", url, headers });
+      expect(uncalibrated.json().items.find((item) => item.id === plant("plant-config-without-board")).lastStoredMoisture)
+        .toEqual(expect.objectContaining({ value: 1.5, moisturePercent: null }));
       expect((await app.inject({ method: "GET", url, headers: { ...headers, "x-ezgreen-user-id": admin } })).statusCode).toBe(200);
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
       expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);
