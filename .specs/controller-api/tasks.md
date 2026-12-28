@@ -168,8 +168,10 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   processing (API-035).
   Progress: recognized database connection failures while accepting parser
   events immediately notify existing clients once per outage, without claiming
-  a non-connection write error is an outage. Durable staging, replay, and
-  recovery reconciliation remain.
+  a non-connection write error is an outage. Committing and publishing parser
+  events now share a per-board processing boundary, while different boards can
+  progress independently. Durable staging, replay, and recovery reconciliation
+  remain.
 - [ ] **CT-026 Parser database gateway.** Authenticate parser requests to
   Controller endpoints for board-registry/configuration snapshots, event
   submission, and command outcomes. The Controller owns all database

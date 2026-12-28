@@ -17,6 +17,7 @@ import { reconcileConfigurationAlerts } from "./configurationAlerts.ts";
 import { decodeRecoveryEvent } from "ezgreen-parser/events";
 import { ParserEventStore } from "./parser/eventStore.ts";
 import { publishParserEvent } from "./parser/eventNotifications.ts";
+import { ParserEventProcessor } from "./parser/eventProcessor.ts";
 import { loadBoardRegistry } from "./parser/boardRegistry.ts";
 import type { BoardConfigurationCache } from "./parser/configurationCache.ts";
 import { environmentReadingChange, environmentReadingTopics, isEnvironmentReadingKind, isStateKind,
@@ -164,10 +165,13 @@ export async function createServer(
   const parserEventStore = new ParserEventStore(pool);
   await app.register(websocket, { options: { maxPayload: 8192 } });
   const topicHub = new TopicHub(subscriptionPool, (message) => app.log.warn(message));
+  const parserEventProcessor = new ParserEventProcessor(parserEventStore,
+    (event, changed) => publishParserEvent(pool, topicHub, event, changed));
   app.decorate("topicHub", topicHub);
   app.addHook("onClose", async () => {
-    topicHub.close();
+    await parserEventProcessor.flush();
     await parserEventStore.flush();
+    topicHub.close();
     try { if(subscriptionPool !== pool && subscriptionPool !== historyPool) await subscriptionPool.end(); }
     finally
     {
@@ -278,22 +282,7 @@ export async function createServer(
       }
       try
       {
-        let changed: boolean;
-        switch(event.type)
-        {
-          case "reading":
-            changed = await parserEventStore.reading(event.record, event.id);
-            break;
-          case "unparsed":
-            await parserEventStore.unparsed(event.record, event.id);
-            changed = true;
-            break;
-          case "connection":
-            await parserEventStore.connection(event.record, event.id);
-            changed = true;
-            break;
-        }
-        await publishParserEvent(pool, topicHub, event, changed);
+        const changed = await parserEventProcessor.process(event);
         return { accepted: true, changed, notificationsHandled: true };
       }
       catch(error)

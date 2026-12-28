@@ -1,0 +1,56 @@
+import type { RecoveryEvent } from "ezgreen-parser/events";
+import type { ParserEventStore } from "./eventStore.ts";
+
+type EventStore = Pick<ParserEventStore, "reading" | "unparsed" | "connection">;
+
+export class ParserEventProcessor
+{
+  private readonly pending = new Map<string, Promise<void>>();
+  private readonly store: EventStore;
+  private readonly publish: (event: RecoveryEvent, changed: boolean) => Promise<void>;
+
+  constructor(
+    store: EventStore,
+    publish: (event: RecoveryEvent, changed: boolean) => Promise<void>,
+  )
+  {
+    this.store = store;
+    this.publish = publish;
+  }
+
+  process(event: RecoveryEvent): Promise<boolean>
+  {
+    const device = event.record.device;
+    const previous = this.pending.get(device) ?? Promise.resolve();
+    const result = previous.then(async () => {
+      let changed: boolean;
+      switch(event.type)
+      {
+        case "reading":
+          changed = await this.store.reading(event.record, event.id);
+          break;
+        case "unparsed":
+          await this.store.unparsed(event.record, event.id);
+          changed = true;
+          break;
+        case "connection":
+          await this.store.connection(event.record, event.id);
+          changed = true;
+          break;
+      }
+      await this.publish(event, changed);
+      return changed;
+    });
+    const settled = result.then(() => undefined, () => undefined);
+    this.pending.set(device, settled);
+    void settled.then(() => {
+      if(this.pending.get(device) === settled) this.pending.delete(device);
+    });
+    return result;
+  }
+
+  async flush(): Promise<void>
+  {
+    await Promise.all(this.pending.values());
+  }
+}
