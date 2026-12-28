@@ -213,10 +213,8 @@ then the [website tasks](../website/tasks.md) and
   identities; missing moisture sensors and unavailable
   watering hardware are omitted and reported. A separate environmental
   hardware planner covers zones, expanders, sensors, fans, lights, humidifiers,
-  and two-stage heaters. These plans are not sent to boards yet. Environmental
+  and one- and two-stage heaters. These plans are not sent to boards yet. Environmental
   settings, full snapshot integration, and the handshake remain.
-  One-stage heaters additionally need firmware confirmation of the unused
-  stage-2 `aT` fields before their initialization commands can be generated.
 - [ ] **PT-054 Window board initialization.** When the window board requests
   configuration with `ready`, resend its saved settings and handle each `ok`
   or error. Its protocol does not specify a `dn`/`cfgok` completion exchange.
@@ -373,5 +371,4 @@ End-to-end tests that cover the whole system are in the
 | Decision | Blocks |
 | --- | --- |
 | Test-request reply matching and timeout (parser open decision "Reply correlation") | PT-072 |
-| Unused stage-2 `aT` fields for one-stage heaters | PT-053 for those heaters |
 | Database retention policy | PT-021 |

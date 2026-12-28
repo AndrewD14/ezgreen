@@ -513,13 +513,12 @@ describe.skipIf(!enabled)("database migrations", () =>
       const plan = await loadEnvironmentHardware(pool, board);
       expect(plan.commands).toEqual([
         "re;1;2;8\n", "az;3\n", "aF;1;3;1;2;3\n", "aH;2;3;1;2;4\n",
-        "aL;3;3;1;2;5\n", "aT;4;2;3;1;2;6;1;2;7\n",
+        "aL;3;3;1;2;5\n", "aT;4;2;3;1;2;6;1;2;7\n", "aT;5;1;3;1;2;8;0;0;0\n",
         "ah;1;d;3;1;2;1\n", "ah;2;c;3;1;2;2;4;4\n",
         "ah;3;s;3;1;2;3;4;5\n", "al;1;3;1;2;4;2;3\n",
       ]);
       expect(plan.notices).toEqual([
         { device: "plan-missing-board", message: expect.stringContaining("not configured") },
-        { device: "plan-one-stage", message: expect.stringContaining("firmware confirmation") },
       ]);
       const simulator = new Simulator([{ name: "environment-plan", type: "environment", port: 0 }], 0);
       await simulator.start();
@@ -530,10 +529,11 @@ describe.skipIf(!enabled)("database migrations", () =>
       try
       {
         await once(socket, "connect");
-        socket.write(plan.commands.join("") + "di;F;1\ndi;T;4\ndi;h;2\ndi;l;1\ndn\n");
+        socket.write(plan.commands.join("") + "di;F;1\ndi;T;4\ndi;T;5\ndi;h;2\ndi;l;1\ndn\n");
         await vi.waitFor(() => expect(lines).toContain("cfgok"));
         expect(lines).toContain("dF;1;1;2;3;3");
         expect(lines).toContain("dT;4;2;3;1;2;6;1;2;7");
+        expect(lines).toContain("dT;5;1;3;1;2;8;0;0;0");
         expect(lines).toContain("dh;2;c;1;2;2;3;4;4");
         expect(lines).toContain("dl;1;1;2;4;3;2;3");
         expect(lines.some((line) => /^(?:U101|E\d{3});/.test(line))).toBe(false);

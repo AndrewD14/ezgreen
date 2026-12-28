@@ -110,7 +110,7 @@
 | `aH;H#;z#;s#;b#;r#\n` | Humidifier: int; zone: int; serial bus: int; board: int; relay: int | Add a humidifier |
 | `al;s#;z#;s#;b#;p#;i1;i2\n` | Sensor: int; zone: int; serial bus: int; board: int; port: int; I2C address bytes: 2 chars | Add a luminosity sensor |
 | `aL;L#;z#;s#;b#;r#\n` | Light: int; zone: int; serial bus: int; board: int; relay: int | Add a light |
-| `aT;T#;stg;z#;s1#;b1#;r1#;s2#;b2#;r2#\n` | Heater: int; stage count: int; zone: int; stage-1 serial bus/board/relay: ints; stage-2 serial bus/board/relay: ints | Add a heater |
+| `aT;T#;stg;z#;s1#;b1#;r1#;s2#;b2#;r2#\n` | Heater: int; stage count: int; zone: int; stage-1 serial bus/board/relay: ints; stage-2 serial bus/board/relay: ints (`0;0;0` for a one-stage heater) | Add a heater |
 | `az;z#\n` | Zone: int | Add a zone |
 | `ca;s#;b#;r#;s\n` | Serial bus: int; board: int; relay: int; state: `1` = on, `0` = off | Command an actuator on or off |
 | `cC;z#;s\n` | Zone: int; state: `1` = on, `0` = off | Manually control zone cooling |

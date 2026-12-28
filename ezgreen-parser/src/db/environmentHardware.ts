@@ -92,11 +92,6 @@ export async function loadEnvironmentHardware(pool: pg.Pool, boardId: string): P
         plan.notices.push({ device: device.name, message: "Device has no active zone and board assignment on this board; not configured" });
         continue;
       }
-      if(device.device_type === "heater" && device.heater_stage_count === 1)
-      {
-        plan.notices.push({ device: device.name, message: "One-stage heater fields require firmware confirmation; not configured" });
-        continue;
-      }
       const number = required(device.device_number, `${device.name} number`);
       const key = `${device.device_type}:${number}`;
       if(numbered.has(key)) throw new Error(`Duplicate ${device.device_type} number ${number}`);
@@ -124,11 +119,12 @@ export async function loadEnvironmentHardware(pool: pg.Pool, boardId: string): P
         case "humidifier": plan.commands.push(formatCommand("environment.addHumidifier", number, zone.zone_number, bus, expander, relay)); break;
         case "light": plan.commands.push(formatCommand("environment.addLight", number, zone.zone_number, bus, expander, relay)); break;
         case "heater":
-          if(device.heater_stage_count !== 2) throw new Error(`Missing or invalid ${device.name} heater stage count`);
-          plan.commands.push(formatCommand("environment.addHeater", number, 2, zone.zone_number, bus, expander, relay,
-            required(device.stage2_serial_bus, `${device.name} stage-2 serial bus`),
-            required(device.stage2_expander_board, `${device.name} stage-2 expander`),
-            required(device.stage2_relay, `${device.name} stage-2 relay`)));
+          if(device.heater_stage_count !== 1 && device.heater_stage_count !== 2)
+            throw new Error(`Missing or invalid ${device.name} heater stage count`);
+          plan.commands.push(formatCommand("environment.addHeater", number, device.heater_stage_count, zone.zone_number, bus, expander, relay,
+            device.heater_stage_count === 1 ? 0 : required(device.stage2_serial_bus, `${device.name} stage-2 serial bus`),
+            device.heater_stage_count === 1 ? 0 : required(device.stage2_expander_board, `${device.name} stage-2 expander`),
+            device.heater_stage_count === 1 ? 0 : required(device.stage2_relay, `${device.name} stage-2 relay`)));
           break;
       }
     }

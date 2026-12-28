@@ -158,8 +158,8 @@ ignored. The loader does not send commands or signal initialization success.
 
 The separate environmental hardware planner reads a repeatable-read snapshot
 and plans relay expanders, active zones, and enabled equipment and sensors
-assigned to that board. Missing board or zone assignments and unsupported
-one-stage heaters are reported and omitted; invalid required fields and
+assigned to that board, including one-stage heaters with zeroed stage-2
+fields. Missing board or zone assignments are reported and omitted; invalid required fields and
 duplicate device numbers for the same type fail the plan. I2C addresses use
 two hexadecimal characters, optionally prefixed by `0x`. This partial planner
 does not include zone settings or schedules and is not connected to serial
