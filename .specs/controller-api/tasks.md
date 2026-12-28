@@ -374,7 +374,8 @@ reports partial failures (API-015, API-019).
   windows, custom alarms, or reading errors, with respective alert types and
   user notification preferences. Map individual alerts explicitly; currently
   unclassified alerts have no category. Board disconnections, output inactivity,
-  and documented moisture and environmental sensor read failures now use
+  documented moisture and environmental sensor read failures, and automatic
+  control disabled for lack of valid sensor readings now use
   `reading_errors`; other alert mappings remain.
 - [ ] **CT-061 Background delivery.** Deliver user-enabled alerts to an
   authorized listening app, including while closed if it is listening and the

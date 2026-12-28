@@ -122,7 +122,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }, { version: "027" }]);
       const defaultPlant = await client.query(`INSERT INTO plants (name, device, plant)
         VALUES ('default-watering', 'default-watering-board', 1) RETURNING watering_enabled`);
       expect(defaultPlant.rows).toEqual([{ watering_enabled: false }]);
@@ -217,6 +217,8 @@ describe.skipIf(!enabled)("database migrations", () =>
           ('disconnect', NULL, 'board', NULL, NULL),
           ('inactive', NULL, NULL, 'board', NULL),
           ('sensor', NULL, NULL, NULL, '{"code":"E024"}'),
+          ('zone', NULL, NULL, NULL, '{"code":"E026"}'),
+          ('zone-preserved', 'temperature', NULL, NULL, '{"code":"E026"}'),
           ('other', NULL, NULL, NULL, '{"code":"E001"}'),
           ('preserved', 'windows', 'board', NULL, NULL)`);
         await client.query(await readFile(join(controllerRoot, "sql", "migrations", "025_reading_error_categories.sql"), "utf8"));
@@ -224,6 +226,11 @@ describe.skipIf(!enabled)("database migrations", () =>
           { label: "disconnect", category: "reading_errors" }, { label: "inactive", category: "reading_errors" },
           { label: "other", category: null }, { label: "preserved", category: "windows" },
           { label: "sensor", category: "reading_errors" },
+          { label: "zone", category: null }, { label: "zone-preserved", category: "temperature" },
+        ]);
+        await client.query(await readFile(join(controllerRoot, "sql", "migrations", "027_e026_category.sql"), "utf8"));
+        expect((await client.query("SELECT label, category FROM alerts WHERE label LIKE 'zone%' ORDER BY label")).rows).toEqual([
+          { label: "zone", category: "reading_errors" }, { label: "zone-preserved", category: "temperature" },
         ]);
       }
       finally { await client.query("ROLLBACK"); }

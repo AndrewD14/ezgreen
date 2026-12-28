@@ -976,6 +976,15 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await vi.waitFor(async () => expect((await pool.query(`SELECT category FROM alerts
         WHERE parser_error_source->>'board' = 'parser-alert-board' AND parser_error_source->>'code' = 'P001'`)).rows)
         .toEqual([{ category: null }]));
+      await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('parser-alert-environment', 'environment', 'parser-alert-env-port', 1000000)`);
+      const zoneLine = "E026;1";
+      const zoneError = parseMessage(zoneLine, "environment");
+      expect(await processor.reading({ device: "parser-alert-environment", key: messageKey(zoneError),
+        kind: zoneError.kind, line: zoneLine, message: zoneError, receivedAt: new Date() }, randomUUID())).toBe(true);
+      await vi.waitFor(async () => expect((await pool.query(`SELECT category FROM alerts
+        WHERE parser_error_source->>'board' = 'parser-alert-environment' AND parser_error_source->>'code' = 'E026'`)).rows)
+        .toEqual([{ category: "reading_errors" }]));
     }
     finally { await app.close(); }
   }, 30000);

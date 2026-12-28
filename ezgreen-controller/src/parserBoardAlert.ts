@@ -111,7 +111,7 @@ export async function insertBoardErrorAlert(client: pg.PoolClient, event: BoardA
   };
   const result = await client.query<{ id: string }>(`
     INSERT INTO alerts (kind, category, message, board_id, opened_at, parser_error_source)
-    SELECT 'board', CASE WHEN $5::text IN ('P006', 'P007', 'P008', 'P009', 'E024', 'E025')
+    SELECT 'board', CASE WHEN $5::text IN ('P006', 'P007', 'P008', 'P009', 'E024', 'E025', 'E026')
       THEN 'reading_errors' END,
       $1, (SELECT id FROM boards WHERE name = $2 AND deleted_at IS NULL), $3::timestamptz, $4::jsonb
     WHERE NOT EXISTS (SELECT 1 FROM alerts WHERE parser_error_source = $4::jsonb
