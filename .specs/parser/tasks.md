@@ -139,7 +139,8 @@ then the [website tasks](../website/tasks.md) and
   are parsed, as are documented plant and environmental device-information
   replies, including the clarified `dZ` fields. A typed command formatter
   covers the documented commands and is exported as `ezgreen-parser/protocol`.
-  The new `ok` and `dfcfg` replies and controller integration remain.
+  `ok` is recognized as receipt acknowledgement, distinct from `cfgok`.
+  The new `dfcfg` reply and controller integration remain.
 - [x] **PT-031 Error codes.** Parse every `P###`, `E###`, `W###`, and
   `U###` code with parameters read per the code's parameter column and the
   description from the command reference (PAR-014). Keep the existing

@@ -50,7 +50,7 @@ export function decodeRecoveryEvent(serialized: string): RecoveryEvent
     const message = [...boardTypes.map((type) => parseMessage(line, type)), parseLegacyZoneInfo(line)]
       .find((candidate) => JSON.stringify(candidate) === expected);
     if(!message || message.kind !== record.kind || messageKey(message) !== record.key ||
-      message.kind === "unknown" || message.kind === "ready")
+      message.kind === "unknown" || message.kind === "ready" || message.kind === "acknowledged")
       throw new Error("Recovery reading no longer matches the protocol");
     if(record.plantId !== undefined && (message.kind !== "plantMoisture" || !validPlantId(record.plantId)))
       throw new Error("Invalid recovery plant identity");

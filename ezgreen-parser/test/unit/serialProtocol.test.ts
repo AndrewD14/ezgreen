@@ -29,10 +29,12 @@ describe("parseMessage", () =>
     expect(parseMessage(line)).toEqual(expected);
   });
 
-  it("recognizes cfgok, but not the outgoing dn command, as an acknowledgement", () =>
+  it("distinguishes receipt acknowledgement from configuration readiness", () =>
   {
+    expect(parseMessage("ok\n")).toEqual({ kind: "acknowledged" });
     expect(parseMessage("cfgok\n")).toEqual({ kind: "ready" });
     expect(parseMessage("dn\n").kind).toBe("unknown");
+    expect(parseMessage("ok;extra\n").kind).toBe("unknown");
     expect(parseMessage("cfgok;extra\n").kind).toBe("unknown");
   });
 

@@ -97,6 +97,8 @@ scaled measurements converted, time and lighting-mode bounds checked, and
 raw `dZ` representation retain their original contents and fingerprint.
 The shared `ezgreen-parser/protocol` export provides the command formatter
 and reply parser without starting the parser or opening a serial port.
+An `ok` is a receipt acknowledgement, not evidence that an operation
+succeeded or that configuration is complete; it is not stored as a reading.
 Command names include the board type, and formatting validates field types,
 documented ranges, and the calendar date before appending the newline.
 `sim://` transports connect only to loopback TCP addresses and require
@@ -106,8 +108,9 @@ The simulator control API listens on loopback. `GET /boards` lists simulated
 boards and their ports; `POST /boards/{name}/action` accepts `send` with
 `line`, `disconnect`, or `silent` / `skipCfgok` with a boolean `enabled`.
 Its default boards match the E2E seed. Unsupported commands explicitly return
-`U101` and are logged; the command reference does not define acknowledgements
-for clock and configuration commands, so the simulator does not invent them.
+`U101` and are logged. The simulator does not yet emit the newly documented
+`ok` receipt acknowledgements; their ordering relative to other replies and
+errors must be established before modeling command confirmation.
 On reconnect, simulated configuration is cleared; window position is retained
 as physical state rather than treating reconnection as a window movement.
 `GET /boards/{name}/commands` returns the last 1,024 received commands with

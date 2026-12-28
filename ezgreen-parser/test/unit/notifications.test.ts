@@ -21,6 +21,17 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("notification processing", () =>
 {
+  it("does not store or publish receipt acknowledgements as readings", async () =>
+  {
+    const write = vi.fn();
+    const send = vi.fn();
+    const processor = new EventProcessor(database(write), { send });
+    expect(await processor.reading({ ...reading, key: "acknowledged", kind: "acknowledged", line: "ok",
+      message: { kind: "acknowledged" } })).toBe(true);
+    expect(write).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("sends a change only after a successful write", async () =>
   {
     let finish!: () => void;

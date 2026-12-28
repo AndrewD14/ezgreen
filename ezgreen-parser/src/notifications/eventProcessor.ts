@@ -45,7 +45,7 @@ export class EventProcessor
 
   async reading(record: ReadingRecord, eventId?: string): Promise<boolean>
   {
-    if(record.message.kind === "ready") return true;
+    if(record.message.kind === "ready" || record.message.kind === "acknowledged") return true;
     const stored = await this.write(record.device, record.kind, record.key, (database) => database.reading(record, eventId));
 
     if(stored === null) return false;

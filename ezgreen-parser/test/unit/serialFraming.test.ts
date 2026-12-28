@@ -86,4 +86,26 @@ describe("serial line framing", () =>
       await collector.stop();
     }
   });
+
+  it("emits receipt acknowledgements without caching them as readings", async () =>
+  {
+    const collector = new Collector({ configs: [{ name: "board", port: "test-port", baudRate: 1000000 }] });
+    const reading = vi.fn();
+    const unparsed = vi.fn();
+    collector.on("reading", reading);
+    collector.on("unparsed", unparsed);
+    await collector.start();
+    try
+    {
+      serial.ports.at(-1)!.push(Buffer.from("ok\ncfgok\n"));
+      await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(2));
+      expect(reading.mock.calls.map(([record]) => record.message.kind)).toEqual(["acknowledged", "ready"]);
+      expect(unparsed).not.toHaveBeenCalled();
+      expect(collector.snapshot()[0].readings.map((record) => record.message.kind)).toEqual(["ready"]);
+    }
+    finally
+    {
+      await collector.stop();
+    }
+  });
 });
