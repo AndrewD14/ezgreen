@@ -36,11 +36,15 @@ export async function checkReadingAlarms(database: Queryable, reading: AlarmRead
 {
   const table = reading.measurement === "moisture" ? "plant_moisture" : reading.measurement;
   const column = reading.resource === "plant" ? "plant_id" : "zone_id";
+  const activePlant = reading.resource === "plant"
+    ? "AND EXISTS (SELECT 1 FROM plants p WHERE p.id = $2::bigint AND p.deleted_at IS NULL)"
+    : "";
   const alarms = await database.query<{ id: string }>(`
-    SELECT id FROM alarms
-    WHERE measurement = $1 AND ${column} = $2::bigint AND enabled AND deleted_at IS NULL
-      AND ($3::bigint IS NULL OR id = $3::bigint)
-    ORDER BY id FOR UPDATE
+    SELECT a.id FROM alarms a
+    WHERE a.measurement = $1 AND a.${column} = $2::bigint AND a.enabled AND a.deleted_at IS NULL
+      ${activePlant}
+      AND ($3::bigint IS NULL OR a.id = $3::bigint)
+    ORDER BY a.id FOR UPDATE
   `, [reading.measurement, reading.id, onlyAlarm ?? null]);
   if(alarms.rows.length === 0)
   {

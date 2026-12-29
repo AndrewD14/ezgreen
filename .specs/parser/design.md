@@ -292,6 +292,9 @@ matches that plant in the parser's initialized configuration.
 the matching initialized plant or zone identity. It serializes against other
 board operations, waits for the board acknowledgement, and removes matching
 reported errors from the parser's diagnostic snapshot only after confirmation.
+`POST /internal/remove-plant` accepts a board ID, plant number, and matching
+initialized plant identity. It waits for the `rd;p;#` acknowledgement before
+removing the plant's initialization identity and matching diagnostic errors.
 `POST /internal/window-mode` accepts a board name and ID, one position
 (`f`, `s`, or `t`), and an `automatic` boolean. It reserves that board,
 waits for earlier replies, writes and acknowledges both `am` settings in

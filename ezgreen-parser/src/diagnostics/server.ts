@@ -52,6 +52,7 @@ export interface ParserApiHandlers
   command?: (board: string, command: string, boardId?: string, zoneId?: string, plantId?: string) => Promise<void>;
   schedule?: (board: string, boardId: string, zoneId: string, command: string, day: string) => Promise<void>;
   clearError?: (board: string, boardId: string, command: string, plantId?: string, zone?: number, zoneId?: string) => Promise<void>;
+  removePlant?: (board: string, boardId: string, plant: number, plantId: string) => Promise<void>;
   maintenance?: (board: string, disabled: boolean, boardId?: string) => Promise<void>;
   windowMode?: (board: string, boardId: string, position: "f" | "s" | "t", automatic: boolean,
     guard?: ScheduleGuard) => Promise<WindowModeResult>;
@@ -105,7 +106,7 @@ export function createDiagnosticsServer(
     }
     if(request.method !== "POST" ||
       !["/internal/test", "/internal/command", "/internal/maintenance", "/internal/window-mode", "/internal/window-move",
-        "/internal/schedule", "/internal/clear-error"].includes(request.url ?? ""))
+        "/internal/schedule", "/internal/clear-error", "/internal/remove-plant"].includes(request.url ?? ""))
     {
       request.resume();
       response.writeHead(404);
@@ -180,6 +181,29 @@ export function createDiagnosticsServer(
       {
         await handlers.clearError(value.board, value.boardId, value.command,
           value.plantId, value.zone, value.zoneId);
+        response.writeHead(200);
+        response.end(JSON.stringify({ status: "confirmed" }));
+      }
+      catch(error) { sendCommandError(response, error); }
+      return;
+    }
+    if(request.url === "/internal/remove-plant")
+    {
+      if(!isRemovePlantRequest(value))
+      {
+        response.writeHead(400);
+        response.end(JSON.stringify({ error: "Invalid plant removal request" }));
+        return;
+      }
+      if(!handlers.removePlant)
+      {
+        response.writeHead(503);
+        response.end(JSON.stringify({ error: "Plant removal API unavailable" }));
+        return;
+      }
+      try
+      {
+        await handlers.removePlant(value.board, value.boardId, value.plant, value.plantId);
         response.writeHead(200);
         response.end(JSON.stringify({ status: "confirmed" }));
       }
@@ -315,6 +339,18 @@ export function createDiagnosticsServer(
 export type TestHandler = (board: string, command: string, boardId?: string, plantId?: string) => Promise<BoardTestResult>;
 
 class RequestTooLargeError extends Error {}
+
+function isRemovePlantRequest(value: unknown): value is {
+  board: string; boardId: string; plant: number; plantId: string;
+}
+{
+  if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const request = value as { [key: string]: unknown };
+  return Object.keys(request).length === 4 &&
+    isBoardCommand({ board: request.board, boardId: request.boardId, command: "rd;p;1" }, false) &&
+    validId(request.boardId) && validId(request.plantId) &&
+    typeof request.plant === "number" && Number.isSafeInteger(request.plant) && request.plant > 0;
+}
 
 function isClearErrorRequest(value: unknown): value is {
   board: string; boardId: string; command: string; plantId?: string; zone?: number; zoneId?: string;

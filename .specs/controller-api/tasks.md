@@ -323,7 +323,9 @@ reports partial failures (API-015, API-019).
   (WEB-032, WEB-034, WEB-037–039, API-029).
   Progress: ADMIN and USER can rename active plants and edit desired moisture
   ranges. Range edits reconcile alerts transactionally and request a guarded
-  plant-board update when configured. Real-board validation and other actions remain.
+  plant-board update when configured. Deletion now releases the sensor,
+  closes open plant alerts transactionally, and waits for an identity-guarded
+  board removal; add, restore, sensor editing, and real-board validation remain.
   Watering configuration is addressed by CT-053; client settings are not
   exposed yet.
 - [ ] **CT-053 Automated watering and tank monitoring.** Build and send
@@ -451,8 +453,8 @@ reports partial failures (API-015, API-019).
   separate persisted alerts from captured readings and publish refreshes after
   commit. Connection and inactivity reconciliation requires matching live board
   IDs and names; disconnection events predating board creation are ignored.
-  Range edits reconcile these alerts transactionally. Plant deletion
-  reconciliation, notification delivery, and client banners remain.
+  Range edits and plant deletion reconcile these alerts transactionally.
+  Notification delivery and client banners remain.
 - [ ] **CT-052 Assignments when a board is removed.** Preserve all sensor
   settings in maintenance mode. On removal detach sensors from board and port,
   retain their plant or zone assignments, and indicate the missing hardware on

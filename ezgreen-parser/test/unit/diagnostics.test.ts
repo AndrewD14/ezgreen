@@ -230,6 +230,33 @@ describe("parser diagnostics API", () =>
     finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
   });
 
+  it("authenticates and validates acknowledged plant removals", async () =>
+  {
+    const removePlant = vi.fn(async () => {});
+    const server = createDiagnosticsServer(secret, () => ({ boards: [], controllerState: null }), { removePlant });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const url = `http://127.0.0.1:${address.port}/internal/remove-plant`;
+    const headers = { "x-ezgreen-parser-api-secret": secret, "content-type": "application/json" };
+    const payload = { board: "plant", boardId: "7", plant: 2, plantId: "9" };
+    const send = (body: object, requestHeaders = headers) =>
+      fetch(url, { method: "POST", headers: requestHeaders, body: JSON.stringify(body) });
+    try
+    {
+      expect((await send(payload, { ...headers, "x-ezgreen-parser-api-secret": "wrong" })).status).toBe(401);
+      expect((await send(payload)).status).toBe(200);
+      expect(removePlant).toHaveBeenLastCalledWith("plant", "7", 2, "9");
+      for(const invalid of [
+        { ...payload, boardId: "0" }, { ...payload, plantId: "01" }, { ...payload, plant: 0 },
+        { ...payload, plant: 1.5 }, { ...payload, extra: true },
+      ]) expect((await send(invalid)).status).toBe(400);
+      expect(removePlant).toHaveBeenCalledTimes(1);
+    }
+    finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
+  });
+
   it("validates window movements and reports unconfirmed operations", async () =>
   {
     const windowMove = vi.fn()

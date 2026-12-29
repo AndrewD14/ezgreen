@@ -9,7 +9,7 @@ import { databaseConnectionFailure, databaseErrorCode, databaseFailure } from ".
 import { downloadHistory, parseRecentHistoryFilter } from "./history/download.ts";
 import { readParserDiagnostics, type ParserSnapshot } from "./parserDiagnostics.ts";
 import { ParserRequestError, requestParserTest, sendParserCommand, sendParserSchedule, clearParserBoardError,
-  setParserMaintenance, setParserWindowMode, moveParserWindow,
+  removeParserPlant, setParserMaintenance, setParserWindowMode, moveParserWindow,
   type ParserTestResult } from "./parserClient.ts";
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
@@ -2589,6 +2589,106 @@ export async function createServer(
       await databaseFailure(request, reply, error);
       return reply;
     }
+  });
+  app.delete<{ Params: { id: string } }>("/internal/plants/:id", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid plant ID" } });
+    let boardId: string | null;
+    try
+    {
+      const plant = (await pool.query<{ boardId: string | null }>(
+        "SELECT board_id AS \"boardId\" FROM plants WHERE id = $1::bigint AND deleted_at IS NULL", [request.params.id],
+      )).rows[0];
+      if(!plant) return reply.code(404).send({ error: { code: "not_found", message: "Active plant not found" } });
+      boardId = plant.boardId;
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    if(boardId && !configurationCache)
+      return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
+    const change = async (
+      _refresh?: () => Promise<BoardConfigurationSnapshot>, invalidate?: () => void,
+    ): Promise<FastifyReply> => {
+      let client: pg.PoolClient | undefined;
+      let transaction = false;
+      let discard = false;
+      let plant: { id: string; boardId: string | null; boardName: string | null; number: number } | undefined;
+      let alertChanged = false;
+      try
+      {
+        const activeClient = await pool.connect();
+        client = activeClient;
+        await activeClient.query("BEGIN");
+        transaction = true;
+        await lockAlarmReading(activeClient, { measurement: "moisture", resource: "plant", id: request.params.id });
+        plant = (await activeClient.query<{
+          id: string; boardId: string | null; boardName: string | null; number: number;
+        }>(`
+          SELECT p.id, p.board_id::text AS "boardId", b.name AS "boardName", p.plant AS number
+          FROM plants p LEFT JOIN boards b ON b.id = p.board_id AND b.deleted_at IS NULL
+          WHERE p.id = $1::bigint AND p.deleted_at IS NULL FOR UPDATE OF p
+        `, [request.params.id])).rows[0];
+        if(!plant)
+        {
+          await activeClient.query("ROLLBACK");
+          transaction = false;
+          return reply.code(404).send({ error: { code: "not_found", message: "Active plant not found" } });
+        }
+        if(plant.boardId !== boardId)
+        {
+          await activeClient.query("ROLLBACK");
+          transaction = false;
+          return reply.code(409).send({ error: { code: "assignment_changed", message: "Plant board assignment changed" } });
+        }
+        await activeClient.query("UPDATE plants SET deleted_at = now(), updated_at = now() WHERE id = $1::bigint", [plant.id]);
+        await activeClient.query(`UPDATE devices SET assigned_plant_id = NULL, updated_at = now()
+          WHERE assigned_plant_id = $1::bigint AND device_type = 'moisture_sensor' AND deleted_at IS NULL`, [plant.id]);
+        const closed = await activeClient.query(`UPDATE alerts SET closed_at = now(), closing_reason = 'plant_deleted'
+          WHERE plant_id = $1::bigint AND closed_at IS NULL`, [plant.id]);
+        alertChanged = Boolean(closed.rowCount);
+        await activeClient.query("COMMIT");
+        transaction = false;
+      }
+      catch(error)
+      {
+        discard = true;
+        if(transaction && client)
+        {
+          try { await client.query("ROLLBACK"); }
+          catch(rollbackError) { request.log.error({ err: rollbackError }, "Plant removal rollback failed"); }
+        }
+        await databaseFailure(request, reply, error);
+        return reply;
+      }
+      finally { client?.release(discard); }
+      if(!plant) throw new Error("Missing removed plant");
+      invalidate?.();
+      void topicHub.publish(["plant", "dashboard", ...(alertChanged ? ["alert"] : [])])
+        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish plant removal refresh"));
+      void topicHub.publish([`plant/${plant.id}`], plant.id)
+        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish plant removal detail refresh"));
+      if(!boardId || !plant.boardName) return reply.send({ id: plant.id, status: "deleted", persisted: true, parser: "unconfigured" });
+      try
+      {
+        if(!parserDiagnostics) throw new Error("Parser command API is not configured");
+        await removeParserPlant(parserDiagnostics.url, parserDiagnostics.secret,
+          plant.boardName, boardId, plant.number, plant.id);
+        return reply.send({ id: plant.id, status: "deleted", persisted: true, parser: "confirmed" });
+      }
+      catch(error)
+      {
+        request.log.warn({ boardId, code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
+          "Plant was deleted but board removal was not confirmed");
+        return reply.code(502).send({ status: "partial_failure", persisted: true, id: plant.id,
+          error: { code: "parser", message: "Plant was deleted, but its board removal was not confirmed" } });
+      }
+    };
+    return boardId && configurationCache ? configurationCache.withBoardLock(boardId, change) : change();
   });
   app.put<{ Params: { id: string } }>("/internal/plants/:id/moisture-range", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");

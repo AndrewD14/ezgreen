@@ -128,6 +128,7 @@ async function main(): Promise<void>
       schedule: (board, boardId, zoneId, command, day) => collector.setZoneSchedule(board, boardId, zoneId, command, day),
       clearError: (board, boardId, command, plantId, zone, zoneId) =>
         collector.clearBoardError(board, boardId, command, plantId, zone, zoneId),
+      removePlant: (board, boardId, plant, plantId) => collector.removePlant(board, boardId, plant, plantId),
       maintenance: (board, disabled, boardId) => collector.maintenance(board, disabled, boardId),
       windowMode: (board, boardId, position, automatic, guard) => collector.windowMode(board, boardId, position, automatic, guard),
       windowMove: (board, boardId, position, action) => collector.windowMove(board, boardId, position, action),

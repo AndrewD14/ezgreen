@@ -871,6 +871,54 @@ export class Collector extends EventEmitter<CollectorEvents>
     }
   }
 
+  async removePlant(name: string, boardId: string, plant: number, plantId: string): Promise<void>
+  {
+    const config = this.configs.find((item) => item.name === name);
+    const device = this.devices.get(name);
+    const state = this.initialization.get(name);
+    const matches = (): boolean => this.running && config?.boardType === "plant" &&
+      Number.isSafeInteger(plant) && plant > 0 && plantId.length > 0 &&
+      this.devices.get(name) === device && this.initialization.get(name) === state &&
+      state?.status === "initialized" && state.device === device && state.boardId === boardId &&
+      this.configs.find((item) => item.name === name)?.boardId === boardId &&
+      state.identities.get(plant) === plantId && !this.maintenanceDisabled.has(name);
+    if(!device?.isOpen || !state || !matches())
+      throw new ParserApiRequestError("unavailable", "Initialized plant target is unavailable");
+    if(this.dailyUpdates.has(name) || this.scheduleGuards.has(name) || this.tests.has(name))
+      throw new ParserApiRequestError("busy", "Another board operation is in progress");
+    let finish!: () => void;
+    const update = { done: new Promise<void>((resolve) => { finish = resolve; }) };
+    this.dailyUpdates.set(name, update);
+    let sending = false;
+    try
+    {
+      const receipts = this.receipts.get(name);
+      if(!receipts || receipts.device !== device) throw new Error("Board command receipts are unavailable");
+      await this.waitForReceipts(name, receipts);
+      if(!matches()) throw new Error("Board or plant identity changed");
+      sending = true;
+      await this.initializationExchange(name, state,
+        `${formatCommand("plant.removePlant", plant)}`, "acknowledged", false, matches);
+      state.identities.delete(plant);
+      state.moistureCalibrations.delete(plant);
+      state.moistureLocations.delete(plant);
+      const errors = this.errorsByDevice.get(name);
+      for(const [key, record] of errors ?? [])
+        if(record.message.kind === "error" && record.message.scope === "plant" && record.message.plant === plant)
+          errors?.delete(key);
+    }
+    catch(error)
+    {
+      if(sending) this.failInitialization(name, state, error);
+      throw error;
+    }
+    finally
+    {
+      if(this.dailyUpdates.get(name) === update) this.dailyUpdates.delete(name);
+      finish();
+    }
+  }
+
   setMaintenance(name: string, disabled: boolean, expectedBoardId?: string): Promise<void>
   {
     if(!this.configs.some((config) => config.name === name))

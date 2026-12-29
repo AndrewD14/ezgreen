@@ -316,11 +316,11 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
 - [ ] **PT-074 Diagnostics state.** Keep per board: state, port path,
   whether it has connected since start-up, and the latest message per
   source, where a source's error stays shown until it clears (PAR-025).
-  Report the Controller/API link status (PAR-027). The collector now separately retains
-  reported   errors by parsed source and code across normal readings and
-  disconnects. Confirmed plant and environmental clear commands remove the
-  matching source from the diagnostic snapshot; error details without parsed
-  source fields cannot identify distinct sources. The opt-in
+  Report the Controller/API link status (PAR-027). The collector separately
+  retains reported errors by parsed source and code across normal readings and
+  disconnects. Confirmed plant removal and plant/environment error-clear
+  commands remove matching sources from the diagnostic snapshot; error details
+  without parsed source fields cannot identify distinct sources. The opt-in
   local API now exposes Controller/API link status rather than parser database
   state. Initialization phase is exposed. `dfcfg` and
   `cfgok` are retained as the latest reported configuration status.

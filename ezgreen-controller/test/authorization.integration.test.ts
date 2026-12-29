@@ -28,6 +28,7 @@ import { ParserEventStore } from "../src/parser/eventStore.ts";
 import { ParserEventProcessor } from "../src/parser/eventProcessor.ts";
 import { ParserEventRecovery } from "../src/parser/eventRecovery.ts";
 import { ParserPersistenceAlerts } from "../src/parser/persistenceAlerts.ts";
+import { checkReadingAlarms } from "../src/parser/readingAlarms.ts";
 import { loadBoardRegistry } from "../src/parser/boardRegistry.ts";
 import { loadPlantConfiguration } from "../src/parser/plantConfiguration.ts";
 import { BoardConfigurationCache } from "../src/parser/configurationCache.ts";
@@ -2399,6 +2400,84 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally
     {
       await app.close();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      await collector.stop();
+      await simulator.stop();
+    }
+  }, 30000);
+
+  it("soft-deletes a plant, releases its sensor, and waits for board removal", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant-remove-board", type: "plant", port: 0 }], 0, 100000);
+    await simulator.start();
+    const pool = createPool({ ...settings, database });
+    const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+      VALUES ('plant-remove-board', 'plant', 'plant-remove-port', 1000000) RETURNING id`)).rows[0].id;
+    const plant: string = (await pool.query(`INSERT INTO plants (name, device, plant, board_id, moisture_low, moisture_high)
+      VALUES ('plant-remove', 'plant-remove-board', 1, $1, 40, 70) RETURNING id`, [board])).rows[0].id;
+    const sensor: string = (await pool.query(`INSERT INTO devices
+      (name, device_type, board_id, assigned_plant_id, serial_bus, expander_board, port, calibration_low, calibration_high)
+      VALUES ('plant-remove-sensor', 'moisture_sensor', $1, $2, 1, 2, 3, 1, 3) RETURNING id`, [board, plant])).rows[0].id;
+    const alert: string = (await pool.query(`INSERT INTO alerts (kind, category, message, plant_id)
+      VALUES ('alarm', 'plants', 'Plant is out of range', $1) RETURNING id`, [plant])).rows[0].id;
+    await pool.query(`INSERT INTO alarms (name, measurement, plant_id, low_value, high_value, enabled)
+      VALUES ('plant-remove-alarm', 'moisture', $1, 20, 80, true)`, [plant]);
+    const cache = new BoardConfigurationCache(pool, null, () => {});
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "plant-remove-board", boardId: board, boardType: "plant",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      loadConfiguration: async () => cache.get(board),
+    });
+    const parserSecret = "p".repeat(32);
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
+      { removePlant: (name, boardId, number, plantId) => collector.removePlant(name, boardId, number, plantId) });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret, pool,
+      { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret }, null, pool, cache);
+    try
+    {
+      const user: string = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('plant-remove-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const role = (await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL")).rows[0]?.id ??
+        (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const publish = vi.spyOn(app.topicHub, "publish");
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      const injected = await fetch(`http://127.0.0.1:${simulator.port}/boards/plant-remove-board/action`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "send", line: "P007;1" }),
+      });
+      expect(injected.status).toBe(200);
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.errors).toHaveLength(1));
+      const response = await app.inject({ method: "DELETE", url: `/internal/plants/${plant}`, headers });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ id: plant, status: "deleted", persisted: true, parser: "confirmed" });
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("rd;p;1");
+      expect(collector.snapshot()[0]?.errors).toEqual([]);
+      await expect(collector.removePlant("plant-remove-board", board, 1, plant))
+        .rejects.toMatchObject({ code: "unavailable" });
+      expect((await pool.query("SELECT deleted_at IS NOT NULL AS deleted FROM plants WHERE id = $1", [plant])).rows)
+        .toEqual([{ deleted: true }]);
+      expect((await pool.query("SELECT assigned_plant_id FROM devices WHERE id = $1", [sensor])).rows)
+        .toEqual([{ assigned_plant_id: null }]);
+      expect((await pool.query("SELECT closing_reason FROM alerts WHERE id = $1", [alert])).rows)
+        .toEqual([{ closing_reason: "plant_deleted" }]);
+      await expect(checkReadingAlarms(pool, { measurement: "moisture", resource: "plant", id: plant })).resolves.toBe(false);
+      expect(publish).toHaveBeenCalledWith(["plant", "dashboard", "alert"]);
+      expect(publish).toHaveBeenCalledWith([`plant/${plant}`], plant);
+      expect((await app.inject({ method: "DELETE", url: `/internal/plants/${plant}`, headers })).statusCode).toBe(404);
+    }
+    finally
+    {
+      await app.close();
+      parser.closeAllConnections();
       await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
       await collector.stop();
       await simulator.stop();

@@ -384,11 +384,21 @@ and `before` for ID-descending pages of at most 50, returning `items` and
 `nextBefore`. Items include name, current board ID and name if assigned,
 recorded board name, plant number, creation time, and deletion time. This
 list reflects current database state rather than a fixed browsing snapshot;
-plant detail, restore, and live refresh remain to be implemented.
+plant detail and restore remain to be implemented.
 `PUT /internal/plants/{id}/name` allows either role to rename an active
 plant, trims its nonempty name, and saves it without a board command.
 Deleted and missing plants return 404. A successful rename produces internal
 plant-list and plant-detail refresh signals.
+
+`DELETE /internal/plants/{id}` soft-deletes an active plant, releases its
+moisture-sensor assignment, and closes its open plant alerts in one transaction.
+For a configured board, the Controller then asks the parser to send `rd;p;#`
+and waits for acknowledgement under the board's configuration lock. The parser
+checks the initialized plant identity and removes its diagnostic errors after
+confirmation. If the board cannot confirm, the plant remains deleted and the
+response reports a persisted partial failure; the next initialization omits the
+deleted plant. Plant-list, plant-detail, dashboard, and changed-alert topics
+refresh after commit.
 
 `PUT /internal/plants/{id}/moisture-range` accepts finite `low` and `high`
 percentages from either role, ordered after PostgreSQL REAL rounding and within
