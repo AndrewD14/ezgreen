@@ -1420,7 +1420,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         { eventId: randomUUID(), component: "dailySchedule", state: "updated",
           message: null, at: "2026-01-02T03:04:06.000Z", scheduleObservation: { boardId: board,
             temperatures: [{ zone: 1, zoneId: zone, dayStart: 360, nightStart: 1080 }] } },
-      ].map((status) => ({ ...status, type: "status", board: "recovery-status-board", notices: [] }));
+      ].map((status) => ({ ...status, type: "status", board: "recovery-status-board", boardId: board, notices: [] }));
       const send = (payload: object) => app!.inject({
         method: "POST", url: "/internal/parser/events", headers: { "x-ezgreen-parser-secret": parserSecret }, payload,
       });
@@ -1456,6 +1456,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         .toEqual([{ state: "updated" }]);
       expect((await observer.query(`SELECT component, temperatures FROM parser_schedule_observations WHERE board_id = $1`, [board])).rows)
         .toEqual([{ component: "dailySchedule", temperatures: [{ zone: 1, zoneId: zone, dayStart: 360, nightStart: 1080 }] }]);
+      expect((await observer.query(`SELECT count(*)::int AS count FROM parser_schedule_status_events WHERE board_id = $1`, [board])).rows)
+        .toEqual([{ count: 4 }]);
       expect((await observer.query("SELECT kind, closing_reason FROM alerts WHERE board_id = $1 ORDER BY kind", [board])).rows)
         .toEqual([{ kind: "daily_schedule", closing_reason: "daily_schedule_updated" },
           { kind: "initialization", closing_reason: "initialized" }]);

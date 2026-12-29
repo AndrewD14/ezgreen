@@ -68,11 +68,11 @@ export interface CollectorEvents
   status: [event: DeviceStatusEvent];
   deviceError: [event: DeviceErrorEvent];
   dailyScheduleStatus: [event: { device: string; state: "updated" | "failed"; message: string | null; notices: string[];
-    scheduleObservation?: TemperatureScheduleObservation }];
+    boardId?: string; scheduleObservation?: TemperatureScheduleObservation }];
   outputStatus: [event: { device: string; state: "normal" | "warning" | "alert" | null }];
   initializationIssue: [event: { device: string; message: string }];
   initializationStatus: [event: { device: string; state: "initialized" | "failed"; message: string | null; notices: string[];
-    scheduleObservation?: TemperatureScheduleObservation }];
+    boardId?: string; scheduleObservation?: TemperatureScheduleObservation }];
 }
 
 export interface CollectorOptions
@@ -108,6 +108,7 @@ export interface DeviceSnapshot
 interface InitializationState
 {
   device: SerialDevice;
+  boardId: string;
   status: "waiting" | "initializing" | "initialized" | "failed";
   readyTimer: NodeJS.Timeout | null;
   waiter: { expected: "acknowledged" | "configurationComplete"; final: boolean; acknowledged: boolean;
@@ -609,14 +610,15 @@ export class Collector extends EventEmitter<CollectorEvents>
           sending = false;
           applied = true;
         }
-        this.emit("dailyScheduleStatus", { device: config.name, state: "updated", message: null, notices, scheduleObservation });
+        this.emit("dailyScheduleStatus", { device: config.name, boardId: config.boardId,
+          state: "updated", message: null, notices, scheduleObservation });
       }
       catch(error)
       {
         if(sending || applied) this.failInitialization(config.name, state, error);
         const message = error instanceof Error ? error.message : String(error);
         this.emit("dailyScheduleStatus", {
-          device: config.name, state: "failed", message: message || "Daily schedule update failed", notices: [],
+          device: config.name, boardId: config.boardId, state: "failed", message: message || "Daily schedule update failed", notices: [],
         });
       }
       finally
@@ -909,14 +911,15 @@ export class Collector extends EventEmitter<CollectorEvents>
     {
       const message = "Board identity or type is missing";
       this.emit("initializationIssue", { device: config.name, message });
-      this.emit("initializationStatus", { device: config.name, state: "failed", message, notices: [] });
+      this.emit("initializationStatus", { device: config.name, state: "failed", message, notices: [],
+        ...(config.boardId ? { boardId: config.boardId } : {}) });
       void device.close().catch((error: unknown) => this.emit("deviceError", {
         device: config.name, path: device.path, error: error instanceof Error ? error : new Error(String(error)),
       }));
       return;
     }
     const state: InitializationState = {
-      device, status: "waiting", readyTimer: null, waiter: null, identities: new Map(), moistureCalibrations: new Map(),
+      device, boardId: config.boardId, status: "waiting", readyTimer: null, waiter: null, identities: new Map(), moistureCalibrations: new Map(),
       zoneIdentities: new Map(),
       confirmed: false, pendingReadings: [],
     };
@@ -976,7 +979,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     for(const pending of state.pendingReadings)
       this.handleLine(config.name, state.device, pending.line, config.boardType, pending.receivedAt);
     state.pendingReadings.length = 0;
-    this.emit("initializationStatus", { device: config.name, state: "initialized", message: null, notices,
+    this.emit("initializationStatus", { device: config.name, boardId: config.boardId, state: "initialized", message: null, notices,
       ...(scheduleObservation ? { scheduleObservation } : {}) });
   }
 
@@ -1014,7 +1017,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     state.waiter?.reject(error instanceof Error ? error : new Error(String(error)));
     const message = `Board initialization failed: ${error instanceof Error ? error.message : String(error)}`;
     this.emit("initializationIssue", { device: name, message });
-    this.emit("initializationStatus", { device: name, state: "failed", message, notices: [] });
+    this.emit("initializationStatus", { device: name, boardId: state.boardId, state: "failed", message, notices: [] });
     void state.device.close().catch((closeError: unknown) => this.emit("deviceError", {
       device: name, path: state.device.path, error: closeError instanceof Error ? closeError : new Error(String(closeError)),
     }));

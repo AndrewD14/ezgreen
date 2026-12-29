@@ -123,7 +123,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }, { version: "027" }, { version: "028" }, { version: "029" }, { version: "030" }, { version: "031" }, { version: "032" }, { version: "033" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }, { version: "027" }, { version: "028" }, { version: "029" }, { version: "030" }, { version: "031" }, { version: "032" }, { version: "033" }, { version: "034" }]);
       const defaultPlant = await client.query(`INSERT INTO plants (name, device, plant)
         VALUES ('default-watering', 'default-watering-board', 1) RETURNING watering_enabled`);
       expect(defaultPlant.rows).toEqual([{ watering_enabled: false }]);
@@ -1031,7 +1031,7 @@ describe.skipIf(!enabled)("database migrations", () =>
           method: "POST", url: "/internal/parser/events", headers: { "x-ezgreen-parser-secret": parserSecret }, payload,
         });
         const dailyFailure = { eventId: randomUUID(), type: "status", component: "dailySchedule", board: "environment-plan",
-          state: "failed", message: "Daily update failed", notices: [], at: "2030-01-01T00:00:00.000Z" };
+          boardId: board, state: "failed", message: "Daily update failed", notices: [], at: "2030-01-01T00:00:00.000Z" };
         expect((await send(dailyFailure)).statusCode).toBe(200);
         expect((await send(dailyFailure)).statusCode).toBe(200);
         expect((await send({ ...dailyFailure, message: "different" })).statusCode).toBe(409);
@@ -1040,7 +1040,7 @@ describe.skipIf(!enabled)("database migrations", () =>
             temperatures: [{ zone: 3, zoneId: zone, dayStart: 300, nightStart: 1200 }] } };
         expect((await send(dailySuccess)).statusCode).toBe(200);
         expect((await send(dailySuccess)).statusCode).toBe(200);
-        expect((await send({ ...dailySuccess, eventId: randomUUID(),
+        expect((await send({ ...dailySuccess, eventId: randomUUID(), boardId: "9223372036854775807",
           scheduleObservation: { ...dailySuccess.scheduleObservation, boardId: "9223372036854775807" } })).statusCode).toBe(409);
         expect((await send({ ...dailySuccess, eventId: randomUUID(),
           scheduleObservation: { ...dailySuccess.scheduleObservation, temperatures: [
@@ -1048,6 +1048,20 @@ describe.skipIf(!enabled)("database migrations", () =>
           ] } })).statusCode).toBe(400);
         expect((await pool.query(`SELECT count(*)::int AS count FROM parser_schedule_observations WHERE event_id = $1`,
           [dailySuccess.eventId])).rows[0].count).toBe(1);
+        expect((await pool.query(`SELECT state FROM parser_schedule_status_events WHERE event_id = ANY($1::uuid[])
+          ORDER BY observed_at`, [[dailyFailure.eventId, dailySuccess.eventId]])).rows)
+          .toEqual([{ state: "failed" }, { state: "updated" }]);
+        const replacedBoard = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+          VALUES ('replaced-schedule-board', 'environment', 'replaced-schedule-port', 1000000) RETURNING id`)).rows[0].id;
+        await pool.query("UPDATE boards SET deleted_at = now() WHERE id = $1", [replacedBoard]);
+        const replacement = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+          VALUES ('replaced-schedule-board', 'environment', 'replacement-schedule-port', 1000000) RETURNING id`)).rows[0].id;
+        const delayed = { ...dailyFailure, eventId: randomUUID(), board: "replaced-schedule-board", boardId: replacedBoard };
+        expect((await send(delayed)).statusCode).toBe(200);
+        expect((await pool.query("SELECT board_id FROM parser_schedule_status_events WHERE event_id = $1", [delayed.eventId])).rows)
+          .toEqual([{ board_id: replacedBoard }]);
+        expect((await pool.query("SELECT count(*)::int AS count FROM alerts WHERE board_id = ANY($1::bigint[])",
+          [[replacedBoard, replacement]])).rows[0].count).toBe(0);
         expect((await send({ ...dailyFailure, eventId: randomUUID() })).statusCode).toBe(200);
         expect((await pool.query(`SELECT count(*)::int AS count FROM alerts WHERE board_id = $1
           AND kind = 'daily_schedule' AND closed_at IS NULL`, [board])).rows[0].count).toBe(0);

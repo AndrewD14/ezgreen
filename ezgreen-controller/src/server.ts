@@ -623,6 +623,7 @@ export async function createServer(
         status = decodeRecoveryEvent(JSON.stringify({ id: event.eventId, type: "status", record: {
           device: event.board, component: event.component, state: event.state,
           message: event.message, notices: event.notices, at: event.at,
+          ...(event.boardId ? { boardId: event.boardId } : {}),
           ...(event.scheduleObservation ? { scheduleObservation: event.scheduleObservation } : {}),
         } }));
       }

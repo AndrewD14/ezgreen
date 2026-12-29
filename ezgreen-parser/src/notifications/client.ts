@@ -9,9 +9,9 @@ export type ParserNotification = (
   | { type: "status"; component: "board"; board: string; state: SerialDeviceStatus; path: string; wasConnected: boolean; at: string }
   | { type: "status"; component: "controller"; state: "connected" | "disconnected"; at: string }
   | { type: "status"; component: "initialization"; board: string; state: "initialized" | "failed";
-      message: string | null; notices: string[]; at: string; scheduleObservation?: TemperatureScheduleObservation }
+      message: string | null; notices: string[]; at: string; boardId?: string; scheduleObservation?: TemperatureScheduleObservation }
   | { type: "status"; component: "dailySchedule"; board: string; state: "updated" | "failed";
-      message: string | null; notices: string[]; at: string; scheduleObservation?: TemperatureScheduleObservation }
+      message: string | null; notices: string[]; at: string; boardId?: string; scheduleObservation?: TemperatureScheduleObservation }
 ) & { eventId?: string };
 
 export interface NotificationPublisher

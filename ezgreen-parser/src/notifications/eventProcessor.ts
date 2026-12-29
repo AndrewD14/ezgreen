@@ -9,8 +9,7 @@ import type { TemperatureScheduleObservation } from "../scheduleObservation.js";
 export class EventProcessor
 {
   private controllerState: "connected" | "disconnected" | null = null;
-  private readonly initializationTimes = new Map<string, number>();
-  private readonly dailyScheduleTimes = new Map<string, number>();
+  private readonly statusTimes = new Map<string, number>();
 
   constructor(
     private readonly eventSink: ReadingSink | null,
@@ -55,24 +54,26 @@ export class EventProcessor
   }
 
   initializationStatus(event: { device: string; state: "initialized" | "failed"; message: string | null; notices: string[];
-    scheduleObservation?: TemperatureScheduleObservation }): StatusRecord
+    boardId?: string; scheduleObservation?: TemperatureScheduleObservation }): StatusRecord
   {
-    const timestamp = Math.max(Date.now(), (this.initializationTimes.get(event.device) ?? 0) + 1);
-    this.initializationTimes.set(event.device, timestamp);
+    const timestamp = Math.max(Date.now(), (this.statusTimes.get(event.device) ?? 0) + 1);
+    this.statusTimes.set(event.device, timestamp);
     return { device: event.device, component: "initialization", state: event.state,
       message: event.message, notices: event.notices, at: new Date(timestamp).toISOString(),
+      ...(event.boardId ? { boardId: event.boardId } : {}),
       ...(event.scheduleObservation ? { scheduleObservation: event.scheduleObservation } : {}) };
   }
 
   dailyScheduleStatus(event: { device: string; state: "updated" | "failed"; message: string | null; notices: string[];
-    scheduleObservation?: TemperatureScheduleObservation }): StatusRecord
+    boardId?: string; scheduleObservation?: TemperatureScheduleObservation }): StatusRecord
   {
-    const timestamp = Math.max(Date.now(), (this.dailyScheduleTimes.get(event.device) ?? 0) + 1);
-    this.dailyScheduleTimes.set(event.device, timestamp);
+    const timestamp = Math.max(Date.now(), (this.statusTimes.get(event.device) ?? 0) + 1);
+    this.statusTimes.set(event.device, timestamp);
     if(event.message) console.error(`[${event.device}] Daily schedule: ${event.message}`);
     for(const notice of event.notices) console.error(`[${event.device}] Daily schedule: ${notice}`);
     return { device: event.device, component: "dailySchedule", state: event.state,
       message: event.message, notices: event.notices, at: new Date(timestamp).toISOString(),
+      ...(event.boardId ? { boardId: event.boardId } : {}),
       ...(event.scheduleObservation ? { scheduleObservation: event.scheduleObservation } : {}) };
   }
 

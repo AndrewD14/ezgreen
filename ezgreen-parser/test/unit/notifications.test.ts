@@ -55,8 +55,12 @@ describe("Controller notification client", () =>
       const processor = new EventProcessor(null, { send });
       const failed = processor.initializationStatus({ device: "board", state: "failed", message: "Failed", notices: [] });
       const initialized = processor.initializationStatus({ device: "board", state: "initialized", message: null, notices: [] });
-      expect([failed, initialized].map((event) => [event.state, event.at])).toEqual([
+      const daily = processor.dailyScheduleStatus({ device: "board", state: "updated", message: null, notices: [] });
+      vi.setSystemTime(new Date("2025-12-31T23:59:59.000Z"));
+      const failedAgain = processor.initializationStatus({ device: "board", state: "failed", message: "Failed", notices: [] });
+      expect([failed, initialized, daily, failedAgain].map((event) => [event.state, event.at])).toEqual([
         ["failed", "2026-01-01T00:00:00.000Z"], ["initialized", "2026-01-01T00:00:00.001Z"],
+        ["updated", "2026-01-01T00:00:00.002Z"], ["failed", "2026-01-01T00:00:00.003Z"],
       ]);
       expect(send).not.toHaveBeenCalled();
     }

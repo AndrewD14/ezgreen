@@ -92,6 +92,7 @@ describe("recovery records", () =>
     for(const record of [
       { ...event.record, state: "failed", message: "Failed" },
       { ...event.record, scheduleObservation: { ...observation, boardId: "0" } },
+      { ...event.record, boardId: "6" },
       { ...event.record, scheduleObservation: { ...observation, temperatures: [
         { ...observation.temperatures[0], dayStart: 1440 },
       ] } },

@@ -910,13 +910,17 @@ failure alerts described above are not yet implemented.
 Successful environmental initialization and daily-schedule status events now
 record the temperature schedule commands acknowledged during that operation,
 with captured board and zone identities. The record is durable and duplicate
-event submissions do not duplicate it. An acknowledgement is not proof of
+event submissions do not duplicate it. Initialization and daily outcomes
+carrying a board ID are also recorded, including failures; delayed events
+for a deleted board remain associated with that board and do not open alerts
+on its replacement. The parser orders these statuses within one process.
+An acknowledgement is not proof of
 physical operation, and these observations alone are not a complete current
 schedule: failures, partial writes, reconnects, and other commands can change
 what is known. A timer must not assume the latest desired database schedule is in effect:
 initialization can use older sun times, and a daily update can fail after
-partially sending commands. Reliable ordering and invalidation of observations
-remain prerequisites. Transition processing must also survive
+partially sending commands. Reliable ordering across parser restarts and
+invalidation after other commands remain prerequisites. Transition processing must also survive
 restart without repeating an uncertain board operation or overwriting a later
 manual change.
 

@@ -377,7 +377,8 @@ reports partial failures (API-015, API-019).
   Progress: either role can save the on/off setting, explicitly reporting
   that scheduling is not implemented. Successful initialization and daily
   updates durably record acknowledged temperature schedule commands with
-  board and zone identities. Ordering and invalidating those observations,
+  board and zone identities. Identified success and failure statuses are also
+  retained; ordering across restarts and invalidating observations after other commands,
   the timer, and failure alerts remain.
 - [ ] **CT-047 Alerts.** Acknowledge alerts and clear board errors, sending
   the board's clear-error command (WEB-061).

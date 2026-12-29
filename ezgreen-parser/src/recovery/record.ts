@@ -6,9 +6,9 @@ import { validTemperatureScheduleObservation, type TemperatureScheduleObservatio
 
 export type StatusRecord =
   | { device: string; component: "initialization"; state: "initialized" | "failed";
-      message: string | null; notices: string[]; at: string; scheduleObservation?: TemperatureScheduleObservation }
+      message: string | null; notices: string[]; at: string; boardId?: string; scheduleObservation?: TemperatureScheduleObservation }
   | { device: string; component: "dailySchedule"; state: "updated" | "failed";
-      message: string | null; notices: string[]; at: string; scheduleObservation?: TemperatureScheduleObservation };
+      message: string | null; notices: string[]; at: string; boardId?: string; scheduleObservation?: TemperatureScheduleObservation };
 
 export type RecoveryEvent =
   | { id: string; type: "reading"; record: ReadingRecord }
@@ -61,9 +61,11 @@ export function decodeRecoveryEvent(serialized: string): RecoveryEvent
       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(record.at) ||
       !Number.isFinite(Date.parse(record.at)) ||
       new Date(record.at).toISOString() !== (record.at.length === 20 ? record.at.replace("Z", ".000Z") : record.at) ||
+      (record.boardId !== undefined && !validPlantId(record.boardId)) ||
       (record.scheduleObservation !== undefined && (record.state === "failed" ||
-        !validTemperatureScheduleObservation(record.scheduleObservation))) ||
-      Object.keys(record).some((key) => !["device", "component", "state", "message", "notices", "at", "scheduleObservation"].includes(key)))
+        !validTemperatureScheduleObservation(record.scheduleObservation) ||
+        (record.boardId !== undefined && record.boardId !== record.scheduleObservation.boardId))) ||
+      Object.keys(record).some((key) => !["device", "component", "state", "message", "notices", "at", "boardId", "scheduleObservation"].includes(key)))
       throw new Error("Invalid recovery status");
     const notices: string[] = record.notices;
     const base = { ...record, device: record.device, message: record.message, notices, at: record.at };
