@@ -4969,6 +4969,15 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         VALUES ('environment-deleted-zone', $1, 2, now())`, [boardId("environment-config-board")]);
       await pool.query(`INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start)
         VALUES ($1, 'temperature', 'manual', '07:15', '20:45'), ($1, 'humidity', 'automatic', '08:00', '21:00')`, [zone]);
+      await pool.query(`INSERT INTO temperature (device, zone_id, zone, value, device_time, received_at)
+        VALUES ('environment-config-board', $1, 1, 65, 1, now() - interval '1 minute'),
+          ('environment-config-board', $1, 1, 70, 2, now()),
+          ('environment-config-board', NULL, 1, 99, 3, now())`, [zone]);
+      await pool.query(`INSERT INTO humidity (device, zone_id, zone, value, device_time)
+        VALUES ('environment-config-board', $1, 1, 50, 6)`, [zone]);
+      await pool.query(`INSERT INTO luminosity (device, zone_id, zone, value, device_time, received_at)
+        VALUES ('previous-board', $1, 4, 200, 4, now()),
+          ('environment-config-board', $1, 1, 300, 5, now() + interval '1 day')`, [zone]);
       await pool.query(`INSERT INTO equipment_state_readings
         (board_id, zone_id, zone_number, equipment, state, stage, device_time, received_at)
         VALUES ($1, $2, 1, 'fan', 'off', NULL, 1, now() - interval '1 minute'),
@@ -5014,6 +5023,14 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         { type: "humidity", mode: "automatic", manualDayStart: "08:00:00", manualNightStart: "21:00:00" },
         { type: "temperature", mode: "manual", manualDayStart: "07:15:00", manualNightStart: "20:45:00" },
       ]);
+      expect(configuredZone.lastReportedMeasurements).toEqual({
+        temperature: { value: 70, device: "environment-config-board", zoneNumber: 1,
+          deviceTime: "2", receivedAt: expect.any(String), live: null },
+        humidity: { value: 50, device: "environment-config-board", zoneNumber: 1,
+          deviceTime: "6", receivedAt: expect.any(String), live: null },
+        luminosity: { value: 200, device: "previous-board", zoneNumber: 4,
+          deviceTime: "4", receivedAt: expect.any(String), live: null },
+      });
       expect(configuredZone.lastReportedEquipment).toEqual([
         { type: "fan", state: "on", stage: null, boardId: boardId("environment-config-board"),
           zoneNumber: 1, deviceTime: "2", receivedAt: expect.any(String), live: null },

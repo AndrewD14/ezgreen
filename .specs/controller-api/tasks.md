@@ -242,7 +242,8 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   configuration. The last stored window positions and automatic flags are
   separate from desired settings. Last stored fan, heater, humidifier, and light
   states are returned per captured zone with their source board and timestamps;
-  reading liveness is explicitly unknown.
+  the last stored temperature, humidity, and luminosity are also returned per
+  captured zone. Reading liveness is explicitly unknown.
   Request-time parser diagnostics provide connection and initialization
   states when board ID and name match; unavailable diagnostics remain unknown.
   Current readings, confirmed live board state, effective schedule times,

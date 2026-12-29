@@ -620,6 +620,8 @@ Each zone's `lastReportedEquipment` lists the latest stored state per equipment
 type with captured zone identity, source board, receive and device timestamps,
 and heater stage. Future-dated and unassigned historical records are excluded;
 `live` remains null and a previous board may be the source.
+`lastReportedMeasurements` similarly provides the latest stored temperature,
+humidity, and luminosity for each captured zone, or null when unavailable.
 `hasOpenAlert` reports stored open alerts rather than an evaluated current
 reading. Verified live window state, current measurements and equipment states,
 scheduled actions, and live refresh remain to be implemented.

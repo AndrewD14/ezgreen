@@ -1326,6 +1326,19 @@ export async function createServer(
             'type', s.schedule_type, 'mode', s.mode, 'manualDayStart', s.manual_day_start::text,
             'manualNightStart', s.manual_night_start::text) ORDER BY s.schedule_type)
             FROM zone_schedules s WHERE s.zone_id = z.id), '[]'::json),
+          'lastReportedMeasurements', json_build_object(
+            'temperature', (SELECT json_build_object('value', t.value, 'device', t.device, 'zoneNumber', t.zone,
+              'deviceTime', t.device_time::text, 'receivedAt', t.received_at, 'live', NULL)
+              FROM temperature t WHERE t.zone_id = z.id AND t.received_at <= transaction_timestamp()
+              ORDER BY t.received_at DESC, t.id DESC LIMIT 1),
+            'humidity', (SELECT json_build_object('value', h.value, 'device', h.device, 'zoneNumber', h.zone,
+              'deviceTime', h.device_time::text, 'receivedAt', h.received_at, 'live', NULL)
+              FROM humidity h WHERE h.zone_id = z.id AND h.received_at <= transaction_timestamp()
+              ORDER BY h.received_at DESC, h.id DESC LIMIT 1),
+            'luminosity', (SELECT json_build_object('value', l.value, 'device', l.device, 'zoneNumber', l.zone,
+              'deviceTime', l.device_time::text, 'receivedAt', l.received_at, 'live', NULL)
+              FROM luminosity l WHERE l.zone_id = z.id AND l.received_at <= transaction_timestamp()
+              ORDER BY l.received_at DESC, l.id DESC LIMIT 1)),
           'lastReportedEquipment', COALESCE((SELECT json_agg(json_build_object(
             'type', e.equipment, 'state', e.state, 'stage', e.stage, 'boardId', e.board_id::text,
             'zoneNumber', e.zone_number, 'deviceTime', e.device_time::text, 'receivedAt', e.received_at,
