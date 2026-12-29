@@ -781,6 +781,10 @@ board and pending connection, not successful initialization. The parser picks
 it up through its normal registry polling; a window board still requires its
 saved window configuration before it can initialize.
 
+Maintenance requests also carry the saved board ID to the parser, which
+rejects a same-name identity mismatch. If it cannot confirm the request, the
+Controller reports a persisted partial failure rather than claiming success.
+
 `DELETE /internal/admin/boards/{id}` soft-deletes an active board and
 atomically clears its devices' board assignments and its sensors' bus,
 expander, and port. Sensor calibration and plant/zone assignments, other device

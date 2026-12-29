@@ -855,7 +855,7 @@ export async function createServer(
 
     try
     {
-      return await setParserMaintenance(parserDiagnostics.url, parserDiagnostics.secret, body.board, body.disabled);
+      return await setParserMaintenance(parserDiagnostics.url, parserDiagnostics.secret, body.board, body.disabled, board.id);
     }
     catch(error)
     {

@@ -2497,6 +2497,12 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const replacement: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
         VALUES ('board-remove-test', 'plant', 'board-remove-replacement', 1000000) RETURNING id`)).rows[0].id;
       expect((await loadPlantConfiguration(pool, replacement)).moistureIdentities).toEqual([]);
+      const maintenanceMismatch = await maintenance(true);
+      expect(maintenanceMismatch.statusCode).toBe(502);
+      expect(maintenanceMismatch.json()).toMatchObject({ status: "partial_failure", persisted: true });
+      expect(collector.snapshot()[0]).toMatchObject({ status: "connected", maintenanceDisabled: false });
+      expect((await pool.query("SELECT maintenance_disabled FROM boards WHERE id = $1", [replacement])).rows[0])
+        .toEqual({ maintenance_disabled: true });
       const mismatch = await remove(replacement);
       expect(mismatch.statusCode).toBe(502);
       expect(mismatch.json()).toMatchObject({ status: "partial_failure", persisted: true });
