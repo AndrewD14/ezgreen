@@ -508,6 +508,8 @@ describe("simulator transport", () =>
       loadConfiguration: async () => ({ boardId: "1", boardType: "environment",
         commands: ["az;1\n", "Tt;1;6;0;18;0\n"], notices: [],
         zoneIdentities: [{ zone: 1, zoneId: "10" }], moistureIdentities: [], plannedDay: day, staleSchedule: false }),
+      loadDailySchedules: async () => ({ boardId: "1", plannedDay: day, commands: ["Ht;1;6;0;18;0\n"],
+        notices: [], zoneIdentities: [{ zone: 1, zoneId: "10" }] }),
       configs: [{ name: "environment", boardId: "1", boardType: "environment",
         port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
     });
@@ -524,10 +526,20 @@ describe("simulator transport", () =>
       reader.on("line", (line) => {
         commands.push(line);
         if(line === "dn") peer?.write("ok\ncfgok\n");
-        else if(line !== "Tt;1;9;0;21;0") peer?.write("ok\n");
+        else if(line !== "Tt;1;8;0;20;0" && line !== "Tt;1;9;0;21;0") peer?.write("ok\n");
       });
       peer.write("ready\n");
       await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+      const updating = collector.setZoneSchedule("environment", "1", "10", "Tt;1;8;0;20;0", day);
+      await vi.waitFor(() => expect(commands).toContain("Tt;1;8;0;20;0"));
+      const clock = collector.syncClocks();
+      const daily = collector.syncDailySchedules();
+      expect(commands.filter((line) => line.startsWith("ts;"))).toHaveLength(1);
+      expect(commands).not.toContain("Ht;1;6;0;18;0");
+      peer.write("ok\n");
+      await Promise.all([updating, clock, daily]);
+      expect(commands.filter((line) => line.startsWith("ts;"))).toHaveLength(2);
+      expect(commands).toContain("Ht;1;6;0;18;0");
       const result = collector.setZoneSchedule("environment", "1", "10", "Tt;1;9;0;21;0", day);
       const rejected = expect(result).rejects.toThrow();
       await vi.waitFor(() => expect(commands).toContain("Tt;1;9;0;21;0"));

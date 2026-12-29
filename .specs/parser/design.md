@@ -78,8 +78,9 @@ environmental board, waits for previous command replies, and sends each
 automatic schedule in sequence, waiting for its acknowledgement. Missing sun
 times leave existing schedules untouched. The parser reports update outcomes
 and notices to the Controller, which persists daily-schedule alerts and signals
-clients. Outcome delivery remains best-effort during Controller outages;
-coordination with future schedule mutations remains incomplete.
+clients. Clock and daily schedule synchronization wait for an in-progress
+schedule edit rather than skipping it; schedule writes remain serialized.
+Outcome delivery depends on the configured recovery mechanism.
 
 On parser startup or board reconnect, the Controller/API supplies the current
 committed configuration snapshot from its in-memory cache. A user configuration

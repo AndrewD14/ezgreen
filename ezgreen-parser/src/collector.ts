@@ -168,7 +168,7 @@ export class Collector extends EventEmitter<CollectorEvents>
   private readonly initializationTimeoutMs: number;
   private readonly initialization = new Map<string, InitializationState>();
   private readonly receipts = new Map<string, ReceiptState>();
-  private readonly dailyUpdates = new Map<string, SerialDevice>();
+  private readonly dailyUpdates = new Map<string, { done: Promise<void> }>();
   private readonly windowOperations = new Map<string, { token: symbol; done: Promise<void> }>();
   private readonly scheduleGuards = new Map<string, { token: symbol; done: Promise<void> }>();
   private readonly outputWatchdogs = new Map<string, OutputWatchdog>();
@@ -643,13 +643,19 @@ export class Collector extends EventEmitter<CollectorEvents>
     const loadDailySchedules = this.loadDailySchedules;
     if(!loadDailySchedules) return;
     await Promise.all(this.configs.map(async (config) => {
-      while(this.scheduleGuards.has(config.name)) await this.scheduleGuards.get(config.name)?.done;
+      while(this.scheduleGuards.has(config.name) || this.dailyUpdates.has(config.name))
+      {
+        const pending = this.scheduleGuards.get(config.name)?.done ?? this.dailyUpdates.get(config.name)?.done;
+        if(pending) await pending;
+      }
       const device = this.devices.get(config.name);
       const state = this.initialization.get(config.name);
       if(config.boardType !== "environment" || !config.boardId || config.enabled === false ||
         this.maintenanceDisabled.has(config.name) || !device?.isOpen || state?.status !== "initialized" ||
-        state.device !== device || this.dailyUpdates.has(config.name)) return;
-      this.dailyUpdates.set(config.name, device);
+        state.device !== device) return;
+      let finish!: () => void;
+      const update = { done: new Promise<void>((resolve) => { finish = resolve; }) };
+      this.dailyUpdates.set(config.name, update);
       let sending = false;
       let applied = false;
       try
@@ -723,7 +729,8 @@ export class Collector extends EventEmitter<CollectorEvents>
       }
       finally
       {
-        if(this.dailyUpdates.get(config.name) === device) this.dailyUpdates.delete(config.name);
+        if(this.dailyUpdates.get(config.name) === update) this.dailyUpdates.delete(config.name);
+        finish();
       }
     }));
   }
@@ -748,7 +755,9 @@ export class Collector extends EventEmitter<CollectorEvents>
       throw new ParserApiRequestError("unavailable", "Initialized zone schedule target is unavailable");
     if(this.dailyUpdates.has(name) || this.scheduleGuards.has(name) || this.tests.has(name))
       throw new ParserApiRequestError("busy", "Another board operation is in progress");
-    this.dailyUpdates.set(name, device);
+    let finish!: () => void;
+    const update = { done: new Promise<void>((resolve) => { finish = resolve; }) };
+    this.dailyUpdates.set(name, update);
     let sending = false;
     try
     {
@@ -785,7 +794,8 @@ export class Collector extends EventEmitter<CollectorEvents>
     }
     finally
     {
-      if(this.dailyUpdates.get(name) === device) this.dailyUpdates.delete(name);
+      if(this.dailyUpdates.get(name) === update) this.dailyUpdates.delete(name);
+      finish();
     }
   }
 
@@ -1249,9 +1259,13 @@ export class Collector extends EventEmitter<CollectorEvents>
     const command = this.clockCommand(config.boardType);
     try
     {
-      while(this.tests.has(config.name)) await this.tests.get(config.name)?.done;
-      while(this.windowOperations.has(config.name)) await this.windowOperations.get(config.name)?.done;
-      while(this.scheduleGuards.has(config.name)) await this.scheduleGuards.get(config.name)?.done;
+      while(this.tests.has(config.name) || this.windowOperations.has(config.name) ||
+        this.scheduleGuards.has(config.name) || this.dailyUpdates.has(config.name))
+      {
+        const pending = this.tests.get(config.name)?.done ?? this.windowOperations.get(config.name)?.done ??
+          this.scheduleGuards.get(config.name)?.done ?? this.dailyUpdates.get(config.name)?.done;
+        if(pending) await pending;
+      }
       if(!this.running || this.devices.get(config.name) !== device || config.enabled === false ||
         this.maintenanceDisabled.has(config.name) || !device.isOpen) return;
       await this.send(config.name, command.trimEnd());
