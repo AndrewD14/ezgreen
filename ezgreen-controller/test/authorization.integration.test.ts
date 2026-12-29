@@ -4969,6 +4969,14 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         VALUES ('environment-deleted-zone', $1, 2, now())`, [boardId("environment-config-board")]);
       await pool.query(`INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start)
         VALUES ($1, 'temperature', 'manual', '07:15', '20:45'), ($1, 'humidity', 'automatic', '08:00', '21:00')`, [zone]);
+      await pool.query(`INSERT INTO equipment_state_readings
+        (board_id, zone_id, zone_number, equipment, state, stage, device_time, received_at)
+        VALUES ($1, $2, 1, 'fan', 'off', NULL, 1, now() - interval '1 minute'),
+          ($1, $2, 1, 'fan', 'on', NULL, 2, now()),
+          ($1, $2, 1, 'heater', 'on', 2, 3, now()),
+          ($1, $2, 1, 'light', 'on', NULL, 4, now() + interval '1 day'),
+          ($1, NULL, 1, 'humidifier', 'on', NULL, 5, now())`,
+      [boardId("environment-config-board"), zone]);
       await pool.query(`INSERT INTO window_boards (board_id, zone_id, return_to_automatic)
         VALUES ($1, $3, true), ($2, $3, false), ($4, $3, false)`,
       [boardId("environment-window-board"), boardId("environment-deleted-window"), zone, boardId("environment-unreported-window")]);
@@ -5005,6 +5013,12 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(configuredZone.schedules).toEqual([
         { type: "humidity", mode: "automatic", manualDayStart: "08:00:00", manualNightStart: "21:00:00" },
         { type: "temperature", mode: "manual", manualDayStart: "07:15:00", manualNightStart: "20:45:00" },
+      ]);
+      expect(configuredZone.lastReportedEquipment).toEqual([
+        { type: "fan", state: "on", stage: null, boardId: boardId("environment-config-board"),
+          zoneNumber: 1, deviceTime: "2", receivedAt: expect.any(String), live: null },
+        { type: "heater", state: "on", stage: 2, boardId: boardId("environment-config-board"),
+          zoneNumber: 1, deviceTime: "3", receivedAt: expect.any(String), live: null },
       ]);
       expect(configuredZone.sensors).toEqual([
         { id: sensors.rows[0].id, name: "environment-sensor-configured", type: "humidity_temperature_sensor",

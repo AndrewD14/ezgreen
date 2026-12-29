@@ -616,8 +616,12 @@ separately contains the latest stored automatic flags and position per window,
 with board and receive timestamps; it excludes reports predating board creation.
 Its `live` value is null because connectivity and current attribution are not
 verified. An unchanged value's timestamp need not be its latest observation.
+Each zone's `lastReportedEquipment` lists the latest stored state per equipment
+type with captured zone identity, source board, receive and device timestamps,
+and heater stage. Future-dated and unassigned historical records are excluded;
+`live` remains null and a previous board may be the source.
 `hasOpenAlert` reports stored open alerts rather than an evaluated current
-reading. Verified live window state, current measurements, equipment states,
+reading. Verified live window state, current measurements and equipment states,
 scheduled actions, and live refresh remain to be implemented.
 
 ## Alerts and mobile notifications

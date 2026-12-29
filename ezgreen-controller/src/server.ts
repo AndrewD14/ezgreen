@@ -1325,7 +1325,16 @@ export async function createServer(
           'schedules', COALESCE((SELECT json_agg(json_build_object(
             'type', s.schedule_type, 'mode', s.mode, 'manualDayStart', s.manual_day_start::text,
             'manualNightStart', s.manual_night_start::text) ORDER BY s.schedule_type)
-            FROM zone_schedules s WHERE s.zone_id = z.id), '[]'::json)
+            FROM zone_schedules s WHERE s.zone_id = z.id), '[]'::json),
+          'lastReportedEquipment', COALESCE((SELECT json_agg(json_build_object(
+            'type', e.equipment, 'state', e.state, 'stage', e.stage, 'boardId', e.board_id::text,
+            'zoneNumber', e.zone_number, 'deviceTime', e.device_time::text, 'receivedAt', e.received_at,
+            'live', NULL) ORDER BY e.equipment) FROM (
+              SELECT DISTINCT ON (r.equipment) r.equipment, r.state, r.stage, r.board_id, r.zone_number,
+                r.device_time, r.received_at
+              FROM equipment_state_readings r WHERE r.zone_id = z.id AND r.received_at <= transaction_timestamp()
+              ORDER BY r.equipment, r.received_at DESC, r.id DESC
+            ) e), '[]'::json)
         ) AS item FROM zones z LEFT JOIN boards b ON b.id = z.board_id WHERE z.deleted_at IS NULL
         UNION ALL
         SELECT 'window' AS kind, wb.board_id AS sort_id, json_build_object(
