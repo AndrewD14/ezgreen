@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { NotificationConflict } from "./parserBoardAlert.ts";
+import { validTemperatureScheduleObservation, type TemperatureScheduleObservation } from "ezgreen-parser/events";
 
 export interface ParserStatus
 {
@@ -11,6 +12,7 @@ export interface ParserStatus
   message: string | null;
   notices: string[];
   at: string;
+  scheduleObservation?: TemperatureScheduleObservation;
 }
 
 export function parserStatus(value: unknown): ParserStatus | null
@@ -25,7 +27,9 @@ export function parserStatus(value: unknown): ParserStatus | null
     !("notices" in value) || !Array.isArray(value.notices) ||
     !value.notices.every((notice: unknown) => typeof notice === "string" && notice.length > 0 && !notice.includes("\0")) ||
     !("at" in value) || typeof value.at !== "string" ||
-    Object.keys(value).some((key) => !["eventId", "type", "component", "board", "state", "message", "notices", "at"].includes(key)))
+    ("scheduleObservation" in value && (value.state === "failed" ||
+      !validTemperatureScheduleObservation(value.scheduleObservation))) ||
+    Object.keys(value).some((key) => !["eventId", "type", "component", "board", "state", "message", "notices", "at", "scheduleObservation"].includes(key)))
     return null;
   const notices: string[] = [];
   const rawNotices: unknown[] = value.notices;
@@ -37,6 +41,8 @@ export function parserStatus(value: unknown): ParserStatus | null
   return {
     eventId: value.eventId, type: "status", component: value.component, board: value.board,
     state: value.state, message: value.message, notices, at: value.at,
+    ...("scheduleObservation" in value && validTemperatureScheduleObservation(value.scheduleObservation)
+      ? { scheduleObservation: value.scheduleObservation } : {}),
   };
 }
 
@@ -54,11 +60,12 @@ export async function storeParserStatus(
   {
     await client.query("BEGIN");
     transaction = true;
-    const board = (await client.query<{ id: string }>(
-      `SELECT id FROM boards WHERE name = $1 AND deleted_at IS NULL${daily ? " AND board_type = 'environment'" : ""}`,
+    const board = (await client.query<{ id: string; board_type: string }>(
+      `SELECT id, board_type FROM boards WHERE name = $1 AND deleted_at IS NULL${daily ? " AND board_type = 'environment'" : ""}`,
       [event.board],
     )).rows[0];
-    if(!board) throw missing();
+    if(!board || (event.scheduleObservation &&
+      (board.board_type !== "environment" || board.id !== event.scheduleObservation.boardId))) throw missing();
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))", [board.id, seed]);
     const payload = JSON.stringify(event);
     const receipt = await client.query(`INSERT INTO parser_notification_receipts (event_id, payload)
@@ -74,6 +81,11 @@ export async function storeParserStatus(
       transaction = false;
       return false;
     }
+    if(event.scheduleObservation)
+      await client.query(`INSERT INTO parser_schedule_observations
+        (event_id, board_id, component, observed_at, temperatures)
+        VALUES ($1::uuid, $2::bigint, $3, $4::timestamptz, $5::jsonb)`,
+      [event.eventId, board.id, event.component, event.at, JSON.stringify(event.scheduleObservation.temperatures)]);
     const status = await client.query(`
       INSERT INTO ${table} (board_id, state, observed_at)
       VALUES ($1, $2, $3::timestamptz)

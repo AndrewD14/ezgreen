@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ParsedMessage } from "../serial/serialProtocol.js";
 import type { SerialDeviceStatus } from "../serial/serialUsb.js";
+import type { TemperatureScheduleObservation } from "../scheduleObservation.js";
 
 export type ParserNotification = (
   | { type: "change"; board: string; kind: string; key: string; item: ParsedMessage | { reason: string; path: string } | { event: "connected" | "disconnected"; path: string }; at: string }
@@ -8,9 +9,9 @@ export type ParserNotification = (
   | { type: "status"; component: "board"; board: string; state: SerialDeviceStatus; path: string; wasConnected: boolean; at: string }
   | { type: "status"; component: "controller"; state: "connected" | "disconnected"; at: string }
   | { type: "status"; component: "initialization"; board: string; state: "initialized" | "failed";
-      message: string | null; notices: string[]; at: string }
+      message: string | null; notices: string[]; at: string; scheduleObservation?: TemperatureScheduleObservation }
   | { type: "status"; component: "dailySchedule"; board: string; state: "updated" | "failed";
-      message: string | null; notices: string[]; at: string }
+      message: string | null; notices: string[]; at: string; scheduleObservation?: TemperatureScheduleObservation }
 ) & { eventId?: string };
 
 export interface NotificationPublisher

@@ -4,6 +4,7 @@ import type { DeviceErrorEvent, DeviceStatusEvent } from "../collector.js";
 import type { NotificationPublisher } from "./client.js";
 import { ControllerTransportError } from "../controller/client.js";
 import type { StatusRecord } from "../recovery/record.js";
+import type { TemperatureScheduleObservation } from "../scheduleObservation.js";
 
 export class EventProcessor
 {
@@ -53,22 +54,26 @@ export class EventProcessor
     console.error(`[${event.device}] ${event.message}`);
   }
 
-  initializationStatus(event: { device: string; state: "initialized" | "failed"; message: string | null; notices: string[] }): StatusRecord
+  initializationStatus(event: { device: string; state: "initialized" | "failed"; message: string | null; notices: string[];
+    scheduleObservation?: TemperatureScheduleObservation }): StatusRecord
   {
     const timestamp = Math.max(Date.now(), (this.initializationTimes.get(event.device) ?? 0) + 1);
     this.initializationTimes.set(event.device, timestamp);
     return { device: event.device, component: "initialization", state: event.state,
-      message: event.message, notices: event.notices, at: new Date(timestamp).toISOString() };
+      message: event.message, notices: event.notices, at: new Date(timestamp).toISOString(),
+      ...(event.scheduleObservation ? { scheduleObservation: event.scheduleObservation } : {}) };
   }
 
-  dailyScheduleStatus(event: { device: string; state: "updated" | "failed"; message: string | null; notices: string[] }): StatusRecord
+  dailyScheduleStatus(event: { device: string; state: "updated" | "failed"; message: string | null; notices: string[];
+    scheduleObservation?: TemperatureScheduleObservation }): StatusRecord
   {
     const timestamp = Math.max(Date.now(), (this.dailyScheduleTimes.get(event.device) ?? 0) + 1);
     this.dailyScheduleTimes.set(event.device, timestamp);
     if(event.message) console.error(`[${event.device}] Daily schedule: ${event.message}`);
     for(const notice of event.notices) console.error(`[${event.device}] Daily schedule: ${notice}`);
     return { device: event.device, component: "dailySchedule", state: event.state,
-      message: event.message, notices: event.notices, at: new Date(timestamp).toISOString() };
+      message: event.message, notices: event.notices, at: new Date(timestamp).toISOString(),
+      ...(event.scheduleObservation ? { scheduleObservation: event.scheduleObservation } : {}) };
   }
 
   async status(record: StatusRecord, eventId?: string): Promise<boolean>

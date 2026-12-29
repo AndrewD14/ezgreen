@@ -336,8 +336,13 @@ describe("simulator transport", () =>
       expect(commands).toHaveLength(5);
       peer.write("ok\n");
       await vi.waitFor(() => expect(commands[5]).toBe("sL;1;6;20;20;40"));
+      expect(errors).not.toHaveBeenCalledWith(expect.objectContaining({ state: "updated" }));
       peer.write("ok\n");
       await update;
+      expect(errors).toHaveBeenCalledWith(expect.objectContaining({
+        state: "updated",
+        scheduleObservation: { boardId: "1", temperatures: [{ zone: 1, zoneId: "10", dayStart: 380, nightStart: 1240 }] },
+      }));
       expect(loadDailySchedules).toHaveBeenCalledOnce();
       loadDailySchedules.mockResolvedValueOnce({
         boardId: "1", plannedDay: "2000-01-01", commands: ["Tt;1;6;20;20;40\n"], notices: [],
@@ -362,6 +367,7 @@ describe("simulator transport", () =>
       await timedOut;
       expect(commands).toHaveLength(7);
       expect(initializationStatus).toHaveBeenCalledWith(expect.objectContaining({ state: "failed" }));
+      expect(errors.mock.lastCall?.[0]).toEqual(expect.not.objectContaining({ scheduleObservation: expect.anything() }));
       reader.close();
     }
     finally

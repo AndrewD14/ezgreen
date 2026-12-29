@@ -202,6 +202,11 @@ Daily plans include captured zone identities. Before sending any daily
 schedule, the parser verifies every command against the currently initialized
 board's identities and checks again during delivery. An identity mismatch
 fails the update instead of applying a schedule to a reused zone number.
+Successful initialization and daily updates report the acknowledged temperature
+schedule commands and their captured board and zone IDs with their status.
+Failed or partially sent updates do not claim a successful observation.
+Recovery records preserve this data, but it does not by itself establish the
+board's current schedule.
 
 The window board requests configuration with `ready`; resend its saved
 settings, with an `ok` received for each command. The reference does not

@@ -907,12 +907,16 @@ Currently `POST /internal/windows/{boardId}/return-to-automatic` saves the
 boolean `enabled` setting and refreshes the environment topic. Its response
 includes `scheduling: "not_implemented"`: the timer, transition handling, and
 failure alerts described above are not yet implemented.
-The current initialization and daily-schedule status events report success or
-failure but not the schedule values actually acknowledged by the board. A
-timer must not assume the latest desired database schedule is in effect:
+Successful environmental initialization and daily-schedule status events now
+record the temperature schedule commands acknowledged during that operation,
+with captured board and zone identities. The record is durable and duplicate
+event submissions do not duplicate it. An acknowledgement is not proof of
+physical operation, and these observations alone are not a complete current
+schedule: failures, partial writes, reconnects, and other commands can change
+what is known. A timer must not assume the latest desired database schedule is in effect:
 initialization can use older sun times, and a daily update can fail after
-partially sending commands. Tracking acknowledged schedule values and their
-zone identities is a prerequisite. Transition processing must also survive
+partially sending commands. Reliable ordering and invalidation of observations
+remain prerequisites. Transition processing must also survive
 restart without repeating an uncertain board operation or overwriting a later
 manual change.
 

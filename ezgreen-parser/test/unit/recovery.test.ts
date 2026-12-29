@@ -70,6 +70,7 @@ describe("recovery records", () =>
       { id: randomUUID(), type: "status", record: {
         device: "board", component: "dailySchedule", state: "updated", message: null, notices: ["Fallback"],
         at: "2026-01-02T03:04:06Z",
+        scheduleObservation: { boardId: "5", temperatures: [{ zone: 1, zoneId: "7", dayStart: 380, nightStart: 1240 }] },
       } },
     ];
     for(const event of events)
@@ -79,6 +80,25 @@ describe("recovery records", () =>
       expect(decoded).toEqual(event);
       expect(JSON.stringify(decoded.record)).toBe(JSON.stringify(event.record));
     }
+  });
+
+  it("rejects malformed or failed temperature schedule observations", () =>
+  {
+    const observation = { boardId: "5", temperatures: [{ zone: 1, zoneId: "7", dayStart: 380, nightStart: 1240 }] };
+    const event = { id: randomUUID(), type: "status", record: {
+      device: "board", component: "dailySchedule", state: "updated", message: null, notices: [],
+      at: "2026-01-02T03:04:05.000Z", scheduleObservation: observation,
+    } };
+    for(const record of [
+      { ...event.record, state: "failed", message: "Failed" },
+      { ...event.record, scheduleObservation: { ...observation, boardId: "0" } },
+      { ...event.record, scheduleObservation: { ...observation, temperatures: [
+        { ...observation.temperatures[0], dayStart: 1440 },
+      ] } },
+      { ...event.record, scheduleObservation: { ...observation, temperatures: [
+        observation.temperatures[0], observation.temperatures[0],
+      ] } },
+    ]) expect(() => decodeRecoveryEvent(JSON.stringify({ ...event, record }))).toThrow("status");
   });
 
   it("rejects malformed or inconsistent initialization and daily status records", () =>

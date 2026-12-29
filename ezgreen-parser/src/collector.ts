@@ -14,6 +14,7 @@ import {
 import type { ConnectionEventKind, ConnectionRecord, ReadingRecord, UnparsedRecord } from "./sinks/sink.js";
 import { hasZoneIdentity, validMoistureCalibration } from "./sinks/sink.js";
 import type { BoardConfigurationSnapshot, DailySchedulePlan } from "./controller/client.js";
+import { temperatureScheduleObservation, type TemperatureScheduleObservation } from "./scheduleObservation.js";
 
 export interface DeviceStatusEvent
 {
@@ -66,10 +67,12 @@ export interface CollectorEvents
   connection: [record: ConnectionRecord];
   status: [event: DeviceStatusEvent];
   deviceError: [event: DeviceErrorEvent];
-  dailyScheduleStatus: [event: { device: string; state: "updated" | "failed"; message: string | null; notices: string[] }];
+  dailyScheduleStatus: [event: { device: string; state: "updated" | "failed"; message: string | null; notices: string[];
+    scheduleObservation?: TemperatureScheduleObservation }];
   outputStatus: [event: { device: string; state: "normal" | "warning" | "alert" | null }];
   initializationIssue: [event: { device: string; message: string }];
-  initializationStatus: [event: { device: string; state: "initialized" | "failed"; message: string | null; notices: string[] }];
+  initializationStatus: [event: { device: string; state: "initialized" | "failed"; message: string | null; notices: string[];
+    scheduleObservation?: TemperatureScheduleObservation }];
 }
 
 export interface CollectorOptions
@@ -588,6 +591,7 @@ export class Collector extends EventEmitter<CollectorEvents>
           if(!identity || state.zoneIdentities.get(identity.zone) !== identity.zoneId)
             throw new Error("Daily schedule zone identity does not match the initialized board");
         }
+        const scheduleObservation = temperatureScheduleObservation(config.boardId, plan.commands, plan.zoneIdentities);
         const notices = plan.notices.map((notice) => `Zone ${notice.zone} ${notice.type}: ${notice.message}`);
         for(const command of plan.commands)
         {
@@ -605,7 +609,7 @@ export class Collector extends EventEmitter<CollectorEvents>
           sending = false;
           applied = true;
         }
-        this.emit("dailyScheduleStatus", { device: config.name, state: "updated", message: null, notices });
+        this.emit("dailyScheduleStatus", { device: config.name, state: "updated", message: null, notices, scheduleObservation });
       }
       catch(error)
       {
@@ -941,6 +945,8 @@ export class Collector extends EventEmitter<CollectorEvents>
       if(["plant.addPlant", "environment.addDht22", "environment.addCht832x",
         "environment.addSht45", "environment.addLuminositySensor"].includes(parsed.name)) hasOutputSensor = true;
     }
+    const scheduleObservation = config.boardType === "environment"
+      ? temperatureScheduleObservation(config.boardId, snapshot.commands, snapshot.zoneIdentities) : undefined;
     for(const [index, command] of snapshot.commands.entries())
     {
       await this.initializationExchange(config.name, state, command, "acknowledged",
@@ -970,7 +976,8 @@ export class Collector extends EventEmitter<CollectorEvents>
     for(const pending of state.pendingReadings)
       this.handleLine(config.name, state.device, pending.line, config.boardType, pending.receivedAt);
     state.pendingReadings.length = 0;
-    this.emit("initializationStatus", { device: config.name, state: "initialized", message: null, notices });
+    this.emit("initializationStatus", { device: config.name, state: "initialized", message: null, notices,
+      ...(scheduleObservation ? { scheduleObservation } : {}) });
   }
 
   private initializationExchange(

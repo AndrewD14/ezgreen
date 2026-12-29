@@ -1,7 +1,7 @@
 import type pg from "pg";
-import { parserStatus, storeParserStatus } from "./parserStatus.ts";
+import { parserStatus, storeParserStatus, type ParserStatus } from "./parserStatus.ts";
 
-export interface InitializationNotification
+export interface InitializationNotification extends ParserStatus
 {
   eventId: string;
   type: "status";

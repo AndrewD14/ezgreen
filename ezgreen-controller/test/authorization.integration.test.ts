@@ -1386,6 +1386,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await observer.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
       const board = (await observer.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
         VALUES ('recovery-status-board', 'environment', 'recovery-status-port', 1000000) RETURNING id`)).rows[0].id;
+      const zone = (await observer.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('recovery-status-zone', $1, 1) RETURNING id`, [board])).rows[0].id;
       app = await createServer(pool, secret, pool, null, parserSecret, subscriptionPool, null, journal);
       const address = await app.listen({ host: "127.0.0.1", port: 0 });
       const socket = new WebSocket(`${address.replace("http:", "ws:")}/internal/subscriptions`,
@@ -1416,7 +1418,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         { eventId: randomUUID(), component: "initialization", state: "initialized",
           message: null, at: "2026-01-02T03:04:06Z" },
         { eventId: randomUUID(), component: "dailySchedule", state: "updated",
-          message: null, at: "2026-01-02T03:04:06.000Z" },
+          message: null, at: "2026-01-02T03:04:06.000Z", scheduleObservation: { boardId: board,
+            temperatures: [{ zone: 1, zoneId: zone, dayStart: 360, nightStart: 1080 }] } },
       ].map((status) => ({ ...status, type: "status", board: "recovery-status-board", notices: [] }));
       const send = (payload: object) => app!.inject({
         method: "POST", url: "/internal/parser/events", headers: { "x-ezgreen-parser-secret": parserSecret }, payload,
@@ -1451,6 +1454,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         .toEqual([{ state: "initialized" }]);
       expect((await observer.query("SELECT state FROM parser_daily_schedule_status WHERE board_id = $1", [board])).rows)
         .toEqual([{ state: "updated" }]);
+      expect((await observer.query(`SELECT component, temperatures FROM parser_schedule_observations WHERE board_id = $1`, [board])).rows)
+        .toEqual([{ component: "dailySchedule", temperatures: [{ zone: 1, zoneId: zone, dayStart: 360, nightStart: 1080 }] }]);
       expect((await observer.query("SELECT kind, closing_reason FROM alerts WHERE board_id = $1 ORDER BY kind", [board])).rows)
         .toEqual([{ kind: "daily_schedule", closing_reason: "daily_schedule_updated" },
           { kind: "initialization", closing_reason: "initialized" }]);

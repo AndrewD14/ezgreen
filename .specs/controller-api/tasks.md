@@ -375,7 +375,10 @@ reports partial failures (API-015, API-019).
   timer at each day/night change of the window board's zone temperature
   schedule (WEB-049, API-032).
   Progress: either role can save the on/off setting, explicitly reporting
-  that scheduling is not implemented. The timer and failure alerts remain.
+  that scheduling is not implemented. Successful initialization and daily
+  updates durably record acknowledged temperature schedule commands with
+  board and zone identities. Ordering and invalidating those observations,
+  the timer, and failure alerts remain.
 - [ ] **CT-047 Alerts.** Acknowledge alerts and clear board errors, sending
   the board's clear-error command (WEB-061).
   Progress: either role can acknowledge an alert idempotently without closing

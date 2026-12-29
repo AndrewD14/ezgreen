@@ -123,7 +123,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }, { version: "027" }, { version: "028" }, { version: "029" }, { version: "030" }, { version: "031" }, { version: "032" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }, { version: "027" }, { version: "028" }, { version: "029" }, { version: "030" }, { version: "031" }, { version: "032" }, { version: "033" }]);
       const defaultPlant = await client.query(`INSERT INTO plants (name, device, plant)
         VALUES ('default-watering', 'default-watering-board', 1) RETURNING watering_enabled`);
       expect(defaultPlant.rows).toEqual([{ watering_enabled: false }]);
@@ -978,6 +978,14 @@ describe.skipIf(!enabled)("database migrations", () =>
         await liveCollector.syncDailySchedules();
         expect(liveSimulator.boards[0].commandHistory().commands.slice(history.length).map((entry) => entry.line))
           .toEqual(["Tt;3;5;45;21;15"]);
+        await vi.waitFor(async () => {
+          const observations = await pool.query(`SELECT component, temperatures FROM parser_schedule_observations
+            WHERE board_id = $1 ORDER BY observed_at`, [board]);
+          expect(observations.rows).toContainEqual({ component: "initialization",
+            temperatures: [{ zone: 3, zoneId: zone, dayStart: 395, nightStart: 1245 }] });
+          expect(observations.rows).toContainEqual({ component: "dailySchedule",
+            temperatures: [{ zone: 3, zoneId: zone, dayStart: 345, nightStart: 1275 }] });
+        });
         await pool.query("DELETE FROM sun_times WHERE day = $1::date AND lat = 1 AND lng = 2", [today]);
         const beforeMissing = liveSimulator.boards[0].commandHistory().commands.length;
         await liveCollector.syncDailySchedules();
@@ -1028,8 +1036,18 @@ describe.skipIf(!enabled)("database migrations", () =>
         expect((await send(dailyFailure)).statusCode).toBe(200);
         expect((await send({ ...dailyFailure, message: "different" })).statusCode).toBe(409);
         const dailySuccess = { ...dailyFailure, eventId: randomUUID(), state: "updated", message: null,
-          at: "2030-01-01T00:00:01.000Z" };
+          at: "2030-01-01T00:00:01.000Z", scheduleObservation: { boardId: board,
+            temperatures: [{ zone: 3, zoneId: zone, dayStart: 300, nightStart: 1200 }] } };
         expect((await send(dailySuccess)).statusCode).toBe(200);
+        expect((await send(dailySuccess)).statusCode).toBe(200);
+        expect((await send({ ...dailySuccess, eventId: randomUUID(),
+          scheduleObservation: { ...dailySuccess.scheduleObservation, boardId: "9223372036854775807" } })).statusCode).toBe(409);
+        expect((await send({ ...dailySuccess, eventId: randomUUID(),
+          scheduleObservation: { ...dailySuccess.scheduleObservation, temperatures: [
+            { zone: 3, zoneId: zone, dayStart: 1440, nightStart: 1200 },
+          ] } })).statusCode).toBe(400);
+        expect((await pool.query(`SELECT count(*)::int AS count FROM parser_schedule_observations WHERE event_id = $1`,
+          [dailySuccess.eventId])).rows[0].count).toBe(1);
         expect((await send({ ...dailyFailure, eventId: randomUUID() })).statusCode).toBe(200);
         expect((await pool.query(`SELECT count(*)::int AS count FROM alerts WHERE board_id = $1
           AND kind = 'daily_schedule' AND closed_at IS NULL`, [board])).rows[0].count).toBe(0);
