@@ -5,11 +5,11 @@ mobile clients must use the website server instead.
 
 To check network isolation, first verify locally that the Controller, parser
 API, PostgreSQL, and externally accessible website are running. From a
-**different device**, run the standalone script with Node.js, substituting the
-server's non-loopback IP address and actual ports:
+**different device**, copy the standalone script there and run it with Node.js,
+substituting the server's non-loopback IP address and actual ports:
 
 ```
-node scripts/check-network.mjs SERVER_IP WEBSITE_PORT CONTROLLER_PORT PARSER_PORT POSTGRES_PORT
+node check-network.mjs SERVER_IP WEBSITE_PORT CONTROLLER_PORT PARSER_PORT POSTGRES_PORT
 ```
 
 The website port must accept a TCP connection or the result is inconclusive.
