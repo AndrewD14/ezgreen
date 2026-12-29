@@ -25,6 +25,9 @@ The website server does not connect directly to PostgreSQL or the parser.
 All protected reads and mutations pass through the Controller/API, which
 enforces authorization. The browser never treats a WebSocket refresh signal
 as data; it re-fetches through the normal server routes.
+Display dates and times in the user's local time and convert schedule inputs
+to UTC before submitting them. Board clocks, stored timestamps, and schedule
+values use UTC (API-038, PAR-031).
 
 ## Rendering and authorization
 
@@ -124,11 +127,11 @@ Removing a plant from the Plants card and deleting it from Plant detail use the
 same server operation. After the user confirms, the Controller/API in one
 database change marks the plant deleted and releases its moisture sensor
 assignment so the sensor is listed as available. It then asks the parser to
-send `rd;p;p#` to the plant's board so the sensor stops being read. If the
+send `rd;p;sensorId` to the sensor's board so it stops being read. If the
 board command fails or is not confirmed, the result is shown as a partial
 failure: the plant stays deleted and the board removal remains visibly
 unsynchronized. The board is also brought in line on its next connection,
-because initialization sends only active plants (PAR-030).
+because initialization sends only configured active sensors (PAR-030).
 
 ### Plant detail editing (WEB-037)
 
@@ -139,20 +142,20 @@ form, so a failure affects only that change.
 | --- | --- | --- |
 | Picture | Image file and reference to it | None |
 | Name | Plant name | None |
-| Desired moisture range | Low and high % | `up;p#;p;s#;b#;p#;mDry;mWet;mLow;mHigh` |
-| Watering on/off | Watering enabled | `pe;p#;1` or `pe;p#;0` |
-| Add or change sensor | Sensor assignment; old sensor released | `up;p#;p;...` with the new sensor, or `ap` then `pe` when the board has no plant entry |
-| Remove sensor | No sensor; sensor released | `rd;p;p#` |
-| Clear error | Error marked cleared once confirmed | `ce;p#` |
+| Desired moisture range | Low and high % | `up;sensorId;p;bus;board;port;mDry;mWet;mLow;mHigh` |
+| Watering on/off | Watering enabled | `pe;sensorId;1` or `pe;sensorId;0` |
+| Add or change sensor | Sensor assignment; old sensor released | Remove the old sensor configuration if present; configure the new sensor by its ID |
+| Remove sensor | No sensor; sensor released | `rd;p;sensorId` |
+| Clear error | Error marked cleared once confirmed | `ce;sensorId` |
 
 Validation (name not empty, moisture range 0–100% with low below high, sensor
 free and calibrated) happens on the server before anything is saved or sent.
-The board commands carry every field of the plant entry, so the server builds
-them from the stored plant rather than from only the changed field. Because
-the command reference has no command to detach only the sensor, removing the
-sensor removes the plant from the board while it stays active in the
-database; adding a sensor later sends the plant to the board again. Picture
-storage location, file types, and size limits are open.
+The server builds sensor commands from the committed assignment, sensor
+location, calibration, and plant settings. Boards know the sensor ID, not a
+plant identity. Removing a sensor removes that sensor's configuration from the
+board while the plant stays active in the database; adding another sensor
+configures that sensor on its board. Picture storage location, file types, and
+size limits are open.
 
 ### Environment controls (WEB-042, WEB-047–049)
 
@@ -167,7 +170,7 @@ Window actions go to the window board, where `c` is the window (`f`, `s`, or
 | Return to automatic at day/night change | On/off setting | None when changed; the Controller/API sends the automatic pair for manual windows at each change |
 
 The `am` command has no reply of its own, so after mode changes the server
-sends `sa` and uses the board's `wc;foa;fca;soa;sca;toa;tca;timestamp` reply
+sends `sa` and uses the board's `wc;foa;fca;soa;sca;toa;tca` reply
 to confirm the modes. Until that reply arrives the mode is shown as
 unconfirmed. For Open and Close, the move is sent only after the switch to
 manual is sent successfully, so the board does not reverse a user's move on
@@ -202,11 +205,10 @@ stage's bus, expander board, and relay.
 | Remove board | Board soft-deleted; devices flagged no board; sensors detached from board and port but retain plant/zone assignments | None; the port is closed |
 | Calibrate | Calibration values once reported | `cs;m;...` or `cs;w;...` |
 
-A moisture sensor can be requested only through its plant (`sp;p#`), so
-Test is offered for a moisture sensor once it is assigned to a plant. An
-unassigned moisture sensor is set up through calibration (`cs;m;...`), which
-records its dry and wet range, and the Config page points there instead of
-offering Test. Error history comes from
+Moisture test and calibration requests use the sensor's database ID and
+physical location where required; `cs;m` returns `cs;value;sensorId` without a
+timestamp. An unassigned sensor can be set up through calibration (`cs;m;...`).
+Error history comes from
 stored board error messages for that device, with descriptions taken from
 the command reference's error-code tables. Disabled indicators (WEB-089) come
 from the flag the Controller/API puts on each reading (API-033), so every page

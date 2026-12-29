@@ -3,6 +3,15 @@
 Internal Controller/API service. It binds only to `127.0.0.1`; browsers and
 mobile clients must use the website server instead.
 
+**Protocol update in progress:** Current implementation details below describe
+the previous protocol, not verified compatibility with the updated
+[command reference](../.specs/GreenhouseCommands.md). Board-facing IDs must
+be database sensor, actuator, and zone IDs; the Controller associates moisture
+sensors with plants. UTC clock and schedule handling also remains to be
+implemented and verified. Do not deploy to hardware until the
+[Controller](../.specs/controller-api/tasks.md) and
+[parser](../.specs/parser/tasks.md) reconciliation tasks are complete.
+
 To check network isolation, first verify locally that the Controller, parser
 API, PostgreSQL, and externally accessible website are running. From a
 **different device**, copy the standalone script there and run it with Node.js,
@@ -19,12 +28,18 @@ device's observed path, not proof of isolation everywhere. Test every relevant
 IPv4/IPv6 address and external network, and verify that the control port belongs
 to the intended server. No credentials are sent.
 
-Automatic board schedules use normal sun records only when sunrise precedes
+The current implementation uses normal sun records only when sunrise precedes
 sunset and both fall on the recorded local day. Initialization can use the
 most recent valid earlier day with a notice; daily updates leave the board's
 existing times unchanged when today's times are unavailable or invalid.
 The updater retries invalid normal records and replaces them only with valid
 responses; valid and polar records are retained.
+The target stores and sends UTC times. The parser sets board clocks with UTC
+`ts` on connect and at 06:00 UTC, and sends sunrise and sunset through
+`Tt` for each environmental zone with an automatic temperature schedule.
+Website and mobile clients convert between local display/input and UTC.
+UTC date-boundary handling remains to be reconciled with the current
+local-day validation.
 
 `POST /internal/zones/{id}/control` sends manual cooling, heating-stage, or
 humidifier commands for an active zone. It requires the updated parser and

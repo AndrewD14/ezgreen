@@ -103,13 +103,16 @@ to use them (WEB-015).
   fallback days marked; today's sun times and the current time; attention
   summary (WEB-020–023). Implement initially for one zone; several zones are
   WT-036.
-- [ ] **WT-021 Plants.** Cards with picture, name, board and plant number,
+- [ ] **WT-021 Plants.** Cards with picture, name, assigned sensor and board,
   moisture, last updated, and flags; title or picture opens Plant detail;
   Remove with confirmation; Add opens Add plant (WEB-030, WEB-031, WEB-039).
+- [ ] **WT-037 Local time display and UTC inputs.** Convert returned UTC
+  timestamps to the user's local display and convert schedule inputs to UTC;
+  test offsets and daylight-saving transitions (WEB-018).
 - [ ] **WT-022 Add plant.** Choose a free calibrated sensor and set range,
   valve, pump, pot size, and plant type (WEB-032).
 - [ ] **WT-023 Plant history.** All plants with active, deleted, and all
-  filters; restore with the replacement-hardware choice (WEB-033, WEB-034).
+  filters; restore with an available sensor or without one (WEB-033, WEB-034).
 - [ ] **WT-024 Plant detail.** Picture, details, 30-day chart with the range
   shown, daily summary, flags; rename, moisture range, watering on/off,
   add, change, and remove sensor, clear error, delete; deleted-plant view

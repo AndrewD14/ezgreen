@@ -4,6 +4,14 @@ Standalone daemon that owns the greenhouse Arduino serial ports and submits
 their events to the local Controller/API. It does not host WebSockets or open
 a PostgreSQL connection.
 
+**Protocol update in progress:** The current implementation and its tests
+predate the revised [command reference](../.specs/GreenhouseCommands.md).
+Board-facing sensor, actuator, and zone IDs, UTC clocks and schedules,
+message formats, error handling, simulator behavior, and identity guards must
+be reconciled before hardware deployment. See
+[parser tasks](../.specs/parser/tasks.md) and
+[Controller tasks](../.specs/controller-api/tasks.md).
+
 ## Layout
 
 ```
@@ -54,8 +62,11 @@ accepting readings or user commands. Plant and environmental boards must also
 acknowledge `dn` with `ok` and then return `cfgok`. Initialization failures close the connection for a later retry.
 Initialization and daily-schedule status notifications follow the same
 configured recovery path as parser records.
-The configuration snapshot binds plant and environmental zone numbers to
-database identities. Readings retain those identities through delayed recovery;
+The current configuration snapshot binds plant and environmental zone numbers to
+database identities. This is legacy behavior: the target protocol identifies
+moisture readings by the sensor's database ID and zone readings by the zone's
+database ID. The Controller associates sensors with plants. Readings retain their
+captured identities through delayed recovery;
 readings without an identity are not attributed using current assignments.
 Plant readings also carry the dry and wet calibration sent during initialization,
 when usable. Configuration-changing plant commands invalidate the affected
@@ -87,8 +98,8 @@ schedules, automatic-control flags, thresholds, and intervals are retained per
 zone. Window temperature thresholds and zone configuration are retained for
 the connection; invalid thresholds return `W001`. The simulator
 does not yet use them to drive automatic window motion. DHT22 information
-remains unsupported because its
-unused I2C reply fields are not specified. Unsupported commands and
+remains unsupported by the simulator; the updated reference specifies an empty
+final I2C field. Unsupported commands and
 information types return `U101` and are logged. Full command behavior
 remains under development.
 
@@ -148,18 +159,19 @@ or reconnect is stored, and failed writes do not update the comparison cache.
 ## Sun times
 
 The Controller/API fetches and stores sun times when configured. The parser
-does not fetch them; schedule delivery and board initialization remain open.
+does not fetch them. The target uses UTC `ts` on connection and at 06:00 UTC,
+and sends sunrise and sunset to environmental zones with `Tt` when their
+temperature schedules are automatic. UTC conversion and updated protocol
+compatibility are not yet verified.
 
 sunrise-sunset.org requires a visible attribution link wherever the data is shown.
 
 ## Linux service preparation
 
-**Do not enable the service for greenhouse hardware yet.** The collector uses
-the Controller/API board registry, but does not yet initialize boards or wait
-for `cfgok`.
-Plant configuration and environmental hardware planners are tested against
-the simulator but are not connected to serial initialization. The
-environmental hardware plan does not yet include settings or schedules.
+**Do not enable the service for greenhouse hardware yet.** Initialization,
+`cfgok`, and schedule delivery exist for the previous protocol, but they and
+the simulator must be updated and verified against the revised command
+reference and the actual hardware.
 
 `deploy/ezgreen-parser.service` is an example systemd unit for a dedicated
 `ezgreen` user and group, an installation at `/opt/ezgreen/ezgreen-parser`,

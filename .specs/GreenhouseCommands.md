@@ -6,7 +6,7 @@
 - Fields are separated by semicolons (`;`).
 - `#` denotes an integer value unless another type is shown.
 - `char` fields are single-character values.
-- Numeric values sent by Arduino are integers representing the actual value multiplied by 100.
+- Measurement and applicable setting values sent by Arduino are integers representing the actual value multiplied by 100. IDs, ports, counters, flags, and timestamps are not scaled.
 - Unix timestamps are integer seconds.
 
 ## Board readiness and acknowledgement
@@ -28,79 +28,76 @@
   equipment operating. Show an alert and an ADMIN board indicator until `cfgok\n`
   reports that the requested configuration is in use.
 
-## Plant controller
+## Plant moisture sensor controller
 
 ### Commands sent to the Arduino
 
 | Command | Fields | Description |
 | --- | --- | --- |
-| `ap;p#;s#;b#;p#;mDry;mWet;mLow;mHigh\n` | Plant: unsigned integer; serial bus: int; board: int; port: int; dry calibration: float; wet calibration: float; desired low moisture: float; desired high moisture: float | Add a plant |
-| `aw;s#;s#;b#;p#\n` | Sensor: int; serial bus: int; board: int; port: int | Add a water-level sensor |
-| `aW;W#;s#;b#;r#\n` | Water pump: int; serial bus: int; board: int; relay: int | Add a water pump |
-| `ca;s#;b#;r#;s\n` | Serial bus: int; board: int; relay: int; state: `o` = on, `f` = off | Command an actuator on or off |
-| `cs;m;s#;b#;p#;id\n` | Serial bus: int; board: int; port: int; calibration ID: int | Calibrate a moisture sensor |
-| `cs;w;s#;b#;p#;id\n` | Serial bus: int; board: int; port: int; calibration ID: int | Calibrate a water-level sensor |
-| `ce;p#\n` | Plant: int | Clear a plant error |
-| `di;d;#\n` | Device type: `p` plant, `s` plant sensor, `v` water valve, `V` assigned water pump, `w` water-level sensor, or `W` water pump; device number: int | Request device information |
+| `ap;s#;s#;b#;p#;mDry;mWet;mLow;mHigh\n` | sensor id: unsigned integer of the id of the sensor in the database; serial bus number: unsigned integer; board number: unsigned integer; port number: unsigned integer; dry calibration: float; wet calibration: float; desired low moisture: float; desired high moisture: float | Add a plant moisture sensor |
+| `aw;s#;s#;b#;p#;emptyCal;fullCal\n` | sensor id: unsigned integer of the id of the sensor in the database; serial bus number: unsigned integer; board number: unsigned integer; port number: unsigned integer; emptyCal: float; fullCal: float | Add a water-level sensor with the floats of what is empty and full levels. |
+| `aW;a#;s#;b#;r#\n` | Actuator id: unsigned integer of the id of the actuator in the database; serial bus number: unsigned integer; board number: unsigned integer; relay number: unsigned integer | Add a water pump actuator |
+| `ca;s#;b#;r#;s\n` | Serial bus number: unsigned integer; board number: unsigned integer; relay number: unsigned integer; state: `o` = on, `f` = off | Command an actuator on or off |
+| `cs;command;s#;b#;p#;s#\n` | command of `m` to get a moisture reading and `w` to get a water level reading; Serial bus number: unsigned integer; board number: unsigned integer; port number: unsigned integer; sensor ID: unsigned integer of the id of the sensor in the database | Request a reading to varify sensor |
+| `ce;s#\n` | sensor Id: unsigned integer of the id of the sensor in the database; | Clear a plant error |
+| `di;device;id#\n` | Device type: `p` plant moisture sensor desire moisture configuration, `s` plant moisture sensor, `v` water valve actuator, `V` water pump actuator assignment, `w` water-level sensor, or `W` water pump actuator configuration; id in the database for the device/plant: unsigned integer from the database id | Request device/plant information |
 | `dn\n` | None | Tells the board that the parser has finished sending configuration and the board can begin normal operation |
 | `ip\n` | None | Initialize a new plant configuration. This removes all plants currently stored in Arduino memory |
-| `pe;p#;s\n` | Plant: int; state: `1` = enable, `0` = disable | Enable or disable plant watering |
-| `pt;#\n` | Interval: int seconds | Set the interval between plant-moisture readings |
-| `pv;p#;pot;plantType;b#;r#;wp#\n` | Plant: int; pot size: int; plant type: int; board: int; relay: int; water pump: int | Configure a plant's water valve and pump |
-| `rd;p;p#\n` | Plant: int | Remove a plant |
-| `rd;v;p#\n` | Plant: int | Remove the water valve assigned to a plant |
-| `rd;w;w#\n` | Water-level sensor: int | Remove a water-level sensor |
-| `rd;W;W#\n` | Water pump: int | Remove a water pump |
-| `re;s#;b#;re#\n` | Serial bus: int; board: int; relay-expander count: int | Set the relay-expander count for a board on a serial bus |
-| `sp;p#\n` | Plant: int | Request data for a plant |
-| `sw;s#\n` | Sensor: int | Request data for a water-level sensor |
+| `pe;s#;state\n` | sensor Id: unsigned integer of the id of the sensor in the database; state: `1` = enable, `0` = disable | Enable or disable plant watering |
+| `pt;i#\n` | Interval: unsigned integer in seconds | Set the interval between plant moisture sensor readings |
+| `pv;s#;pot;plantType;b#;r#;wv#\n` | sensor Id: unsigned integer of the id of the sensor in the database; pot size: unsigned integer; plant type: unsigned integer; board number: unsigned integer; relay number: unsigned integer; water valve actuator id: unsigned integer for the actuator in the database | Configure a plant moisture sensor's water valve, pot type, and plant type |
+| `rd;command;id#\n` | command of `p` for plant moisture sensor, `v` for water valve actuator, `w` for water level sensor, `W` for water pump actuator; sensor/actuator Id: unsigned integer of the id of the sensor in the database; | Remove a device |
+| `re;s#;b#;re#\n` | Serial bus number: unsigned integer; board number: unsigned integer; relay-expander count: unsigned integer | Set the relay-expander count for a board on a serial bus |
+| `sp;s#\n` | sensor Id: unsigned integer of the id of the sensor in the database; | Request data for a plant moisture sensor |
+| `sw;s#\n` | sensor Id: unsigned integer of the id of the sensor in the database; | Request data for a water-level sensor |
 | `ts;year;month;day;hour;minute;second\n` | Year: 4 digits; month, day, hour, minute, and second: integers. Hour is `0`–`23`; leading zeroes are optional | Set the Arduino time |
-| `up;p#;p;s#;b#;p#;mDry;mWet;mLow;mHigh\n` | Plant: int; serial bus: int; board: int; port: int; dry calibration: float; wet calibration: float; desired low moisture: float; desired high moisture: float | Update a plant |
-| `up;p#;v;pot;plantType;relayBoard;relay\n` | Plant: int; pot size: int; plant type: int; relay board: int; relay: int | Update a plant's water valve |
-| `up;p#;w;wp#\n` | Plant: int; water pump: int | Update a plant's assigned water pump |
+| `up;s#;p;s#;b#;p#;mDry;mWet;mLow;mHigh\n` | sensor Id: unsigned integer of the id of the sensor in the database; hardcoded value of `p`; serial bus number: unsigned integer; board number: unsigned integer; port number: unsigned integer; dry calibration: float; wet calibration: float; desired low moisture: float; desired high moisture: float | Update a plant moisture sensor |
+| `up;s#;v;pot;plantType;relayBoard;relay\n` | sensor Id: unsigned integer of the id of the sensor in the database; hardcoded value of `v`; pot size: unsigned integer; plant type: unsigned integer; relay board number: unsigned integer; relay number: unsigned integer | Update a plant's water valve sensor |
+| `up;s#;w;a#\n` | sensor Id: unsigned integer of the id of the sensor in the database; hardcoded value of `w`; actuator id: unsigned integer of the id of the actuator in the database; | Update a plant's assigned water pump actuator |
 
 ### Replies from the Arduino
 
 | Reply | Fields | Description |
 | --- | --- | --- |
-| `pm;p#;value;wateringAttempt;timestamp\n` | Plant: int; voltage: scaled integer; watering attempt: int; Unix timestamp: int | Plant moisture measurement and watering attempt |
-| `gw;s#;value;timestamp\n` | Sensor: int; water level in cm: scaled integer; Unix timestamp: int | Water-level reading |
-| `dp;plant#;low;high\n` | Plant: int; desired low moisture: scaled integer; desired high moisture: scaled integer | Plant moisture settings |
-| `ds;plant#;serial#;board#;port#;dry;wet\n` | Plant: int; serial bus: int; board: int; port: int; dry calibration: scaled integer; wet calibration: scaled integer | Plant sensor information |
-| `dv;plant#;serial#;board#;relay#;potType;plantType\n` | Plant: int; serial bus: int; board: int; relay: int; pot size: int; plant type: int | Plant water-valve information |
-| `dw;plant#;pump#\n` | Plant: int; water-pump number: int | Plant water-pump assignment |
-| `dl;sensor#;serial#;board#;port#;empty;full\n` | Sensor: int; serial bus: int; board: int; port: int; empty calibration: scaled integer; full calibration: scaled integer | Water-level sensor information |
-| `dW;pump#;serial#;board#;relay#\n` | Water pump: int; serial bus: int; board: int; relay: int | Water-pump information |
+| `cs;value;s#\n` | value: unsigned integer; sensor Id: unsigned integer of the id of the sensor in the database; | Sensor reading request's response, value is decimal converted to integer |
+| `pm;p#;value;wateringAttempt;timestamp\n` | sensor Id: unsigned integer of the id of the sensor in the database; voltage: unsigned integer; watering attempt: unsigned integer; Unix timestamp: unsigned long | Plant moisture sensor measurement and watering attempts, voltage is a decimal converted to integer, timestamp is in unix seconds  |
+| `gw;s#;value;timestamp\n` | sensor Id: unsigned integer of the id of the sensor in the database; water level in cm: unsigned integer; Unix timestamp: unsigned long | Water-level sensor reading, water level is decimal converted to integer, timestamp is in unix seconds |
+| `dp;p#;low;high\n` | sensor Id: unsigned integer of the id of the sensor in the database; desired low moisture: unsigned integer; desired high moisture: unsigned integer | Plant moisture desired settings for automated watering, values come back as decimal converted to integer |
+| `ds;p#;serial#;board#;port#;dry;wet\n` | sensor Id: unsigned integer of the id of the sensor in the database; serial bus number: unsigned integer; board number: unsigned integer; port number: unsigned integer; dry calibration: unsigned integer; wet calibration: unsigned integer | Plant moisture sensor information, dry and wet are decimals converted to integers |
+| `dv;a#;serial#;board#;relay#;potType;plantType\n` | actuator Id: unsigned integer of the id of the actuator in the database; serial bus number: unsigned integer; board number: unsigned integer; relay number: unsigned integer; pot size: unsigned integer; plant type: unsigned integer | Plant water-valve actuator configuration information |
+| `dw;p#;pump#\n` | sensor Id: unsigned integer of the id of the sensor in the database; water-pump id: unsigned integer of the id of the water pump actuator in the database; | Plant water-pump actuator assignment information |
+| `dl;s#;serial#;board#;port#;empty;full\n` | sensor Id: unsigned integer of the id of the sensor in the database; serial bus number: unsigned integer; board number: unsigned integer; port number: unsigned integer; empty calibration: unsigned integer; full calibration: unsigned integer | Water-level sensor information, calibration values are decimals converted to integer |
+| `dW;pump#;serial#;board#;relay#\n` | Water pump actuator id: unsigned integer of the id of the actuator in the database;; serial bus number: unsigned integer; board number: unsigned integer; relay number: unsigned integer; | Water-pump actuator information |
 | `ok\n` | None | Message from controller to acknowledge valid message received |
 | `cfgok\n` | None | Message from controller to acknowledge configuration is complete |
 
 ### Plant-controller error codes
 
-| Code | Parameters | Description |
+| Code | Format | Description |
 | --- | --- | --- |
-| `P001` | Plant | Plant not found |
-| `P002` | Sensor | Water-level sensor not found |
-| `P003` | Pump | Water pump not found |
-| `P004` | Plant, pump | Plant does not have the specified water pump assigned |
-| `P005` | Plant | Moisture sensor for plant not found |
-| `P006` | Plant | Moisture sensor reading failed its range check |
-| `P007` | Plant | Moisture sensor is disconnected or open |
-| `P008` | Plant | Moisture sensor voltage is high or shorted to voltage |
-| `P009` | Plant | Moisture sensor voltage is low or shorted to ground |
-| `P010` | Plant | Watering attempts exceeded the threshold; watering is disabled for the plant |
-| `P011` | None | Unable to add plant; maximum plant count reached |
-| `P012` | Plant | Unable to add plant; plant number already exists |
-| `P013` | Sensor | Unable to add water-level sensor; maximum sensor count reached |
-| `P014` | Sensor | Unable to add water-level sensor; sensor number already exists |
-| `P015` | Pump | Unable to add water pump; maximum pump count reached |
-| `P016` | Pump | Unable to add water pump; pump number already exists |
-| `P017` | Plant | Unable to update plant; plant not found |
-| `P018` | Plant | Unable to assign water valve; plant not found |
-| `U100` | None | Message timed out because no newline was received |
-| `U101` | None | Invalid command; the original message is returned |
-| `U102` | None | Invalid parsed data; the original message is returned |
-| `U103` | None | Invalid date while setting time; the original message is returned |
-| `U104` | None | Invalid time while setting time; the original message is returned |
+| `P001` | `P001;[Sensor ID]\n` | Plant moisture sensor not found |
+| `P002` | `P002;[Sensor ID]\n` | Water-level sensor not found |
+| `P003` | `P003;[Actuator ID]\n` | Water pump actuator not found |
+| `P004` | `P004;[Sensor ID];[Actuator ID]\n` | Plant moisture sensor does not have the specified water pump assigned |
+| `P005` | `P005;[Sensor ID]\n` | Plant moisture sensor not found |
+| `P006` | `P006;[Sensor ID]\n` | Plant moisture sensor reading failed its range check |
+| `P007` | `P007;[Sensor ID]\n` | Plant moisture sensor is disconnected or open |
+| `P008` | `P008;[Sensor ID]\n` | Plant moisture sensor voltage is high or shorted to voltage |
+| `P009` | `P009;[Sensor ID]\n` | Plant moisture sensor voltage is low or shorted to ground |
+| `P010` | `P010;[Sensor ID]\n` | Watering attempts exceeded the threshold; watering is disabled for the plant moisture sensor |
+| `P011` | `P011\n` | Unable to add plant moisture sensor; maximum plant moisture sensor count reached |
+| `P012` | `P012;[Sensor ID]\n` | Unable to add plant moisture sensor; plant moisture sensor ID already exists |
+| `P013` | `P013;[Sensor ID]\n` | Unable to add water-level sensor; maximum sensor count reached |
+| `P014` | `P014;[Sensor ID]\n` | Unable to add water-level sensor; sensor ID already exists |
+| `P015` | `P015;[Actuator ID]\n` | Unable to add water pump; maximum pump count reached |
+| `P016` | `P016;[Actuator ID]\n` | Unable to add water pump; pump ID already exists |
+| `P017` | `P017;[Sensor ID]\n` | Unable to update plant moisture sensor; plant moisture sensor not found |
+| `P018` | `P018;[Sensor ID]\n` | Unable to assign water valve; plant moisture sensor not found |
+| `U100` | `U100\n` | Message timed out because no newline was received |
+| `U101` | `U101;[the original message is returned]\n` | Invalid command along with the original message |
+| `U102` | `U102;[the original message is returned]\n` | Invalid parsed data along with the original message |
+| `U103` | `U103;[the original message is returned]\n` | Invalid date while setting time along with the original message |
+| `U104` | `U104;[the original message is returned]\n` | Invalid time while setting time along with the original message |
 
 ## Environmental controller
 
@@ -108,76 +105,64 @@
 
 | Command | Fields | Description |
 | --- | --- | --- |
-| `aF;F#;z#;s#;b#;r#\n` | Fan: int; zone: int; serial bus: int; board: int; relay: int | Add a fan |
-| `ah;s#;d;z#;s#;b#;p#\n` | Sensor: int; type: `d` DHT22; zone: int; serial bus: int; board: int; port: int | Add a DHT22 humidity and temperature sensor |
-| `ah;s#;c;z#;s#;b#;p#;i1;i2\n` | Sensor: int; type: `c` CHT832x; zone: int; serial bus: int; board: int; port: int; I2C address bytes: 2 chars | Add a CHT832x humidity and temperature sensor |
-| `ah;s#;s;z#;s#;b#;p#;i1;i2\n` | Sensor: int; type: `s` SHT45; zone: int; serial bus: int; board: int; port: int; I2C address bytes: 2 chars | Add an SHT45 humidity and temperature sensor |
-| `aH;H#;z#;s#;b#;r#\n` | Humidifier: int; zone: int; serial bus: int; board: int; relay: int | Add a humidifier |
-| `al;s#;z#;s#;b#;p#;i1;i2\n` | Sensor: int; zone: int; serial bus: int; board: int; port: int; I2C address bytes: 2 chars | Add a luminosity sensor |
-| `aL;L#;z#;s#;b#;r#\n` | Light: int; zone: int; serial bus: int; board: int; relay: int | Add a light |
-| `aT;T#;stg;z#;s1#;b1#;r1#;s2#;b2#;r2#\n` | Heater: int; stage count: int; zone: int; stage-1 serial bus/board/relay: ints; stage-2 serial bus/board/relay: ints (`0;0;0` for a one-stage heater) | Add a heater |
-| `az;z#\n` | Zone: int | Add a zone |
-| `ca;s#;b#;r#;s\n` | Serial bus: int; board: int; relay: int; state: `1` = on, `0` = off | Command an actuator on or off |
-| `cC;z#;s\n` | Zone: int; state: `1` = on, `0` = off | Manually control zone cooling |
-| `ce;d;#\n` | Device type: `F` fan, `H` humidifier, `h` humidity/temperature sensor, `L` light, `l` luminosity sensor, or `T` heater; device number: int | Clear a device or sensor error |
-| `cH;z#;s\n` | Zone: int; stage: `0` = off, `1` = stage 1, `2` = stage 2 | Manually control zone heating |
-| `cM;z#;s\n` | Zone: int; state: `1` = on, `0` = off | Manually control zone humidifiers |
-| `di;d;#\n` | Device type: `F`, `H`, `h`, `L`, `l`, `T`, or `z`; device number: int | Request device or zone information |
+| `aF;a#;z#;s#;b#;r#\n` | Actuator id: unsigned integer of the id of the actuator in the database; environmental zone id: unsigned integer of the id of the environmental zone in the database; serial bus number: unsigned integer; board number: unsigned integer; relay number: unsigned integer | Add a fan actuator to the environment zone |
+| `ah;s#;d;z#;s#;b#;p#\n` | sensor Id: unsigned integer of the id of the sensor in the database; hardcoded as `d`; environmental zone id: unsigned integer of the id of the environmental zone in the database; serial bus number: unsigned integer; board number: unsigned integer; port number: unsigned integer | Add a DHT22 humidity and temperature sensor |
+| `ah;s#;c;z#;s#;b#;p#;ia\n` | sensor Id: unsigned integer of the id of the sensor in the database; hardcoded as `c`; environmental zone id: unsigned integer of the id of the environmental zone in the database; serial bus number: unsigned integer; board number: unsigned integer; port number: unsigned integer; ia: I2C address bytes | Add a CHT832x humidity and temperature sensor, ia format must be in `a;a` as a 2 char byte with each character as a hexidemical |
+| `ah;s#;s;z#;s#;b#;p#;ia\n` | sensor Id: unsigned integer of the id of the sensor in the database; hardcoded as `s`; environmental zone id: unsigned integer of the id of the environmental zone in the database; serial bus number: unsigned integer; board number: unsigned integer; port number: unsigned integer; ia: I2C address bytes | Add an SHT45 humidity and temperature sensor, ia format must be in `a;a` as a 2 char byte with each character as a hexidemical |
+| `aH;a#;z#;s#;b#;r#\n` | Actuator id: unsigned integer of the id of the actuator in the database; environmental zone id: unsigned integer of the id of the environmental zone in the database; serial bus number: unsigned integer; board number: unsigned integer; relay number: unsigned integer | Add a humidifier |
+| `al;s#;z#;s#;b#;p#;ia\n` | sensor Id: unsigned integer of the id of the sensor in the database; environmental zone id: unsigned integer of the id of the environmental zone in the database; serial bus number: unsigned integer; board number: unsigned integer; port number: unsigned integer; ia: I2C address bytes | Add a luminosity sensor, ia format must be in `a;a` as a 2 char byte with each character as a hexidemical |
+| `aL;a#;z#;s#;b#;r#\n` | Actuator id: unsigned integer of the id of the sensor in the database; environmental zone id: unsigned integer of the id of the environmental zone in the database; serial bus number: unsigned integer; board number: unsigned integer; relay number: unsigned integer | Add a light actuator |
+| `aT;a#;stg;z#;s1#;b1#;r1#;s2#;b2#;r2#\n` | Actuator id: unsigned integer of the id of the sensor in the database; stage count: unsigned integer; environmental zone id: unsigned integer of the id of the environmental zone in the database; stage-1 serial bus number: unsigned integer; stage-1 board number: unsigned integer; stage-1 relay number: unsigned integer; stage-2 serial bus number: unsigned integer; stage-2 board number: unsigned integer; stage-2 relay number: unsigned integer | Add a heater with the various stage configuration, if it is a stage 1 heater with no stage 2, then 0 for the stage 2 values |
+| `az;z#\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; | Add an environmental zone |
+| `ca;s#;b#;r#;state\n` | serial bus number: unsigned integer; board number: unsigned integer; relay number: unsigned integer; state: `1` = on, `0` = off | Command an environmental actuator on or off |
+| `cC;z#;state\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; state: `1` = on, `0` = off | Manually control environmental zone cooling |
+| `ce;dt;id#\n` | Device type: `F` fan actuator, `H` humidifier actuator, `h` humidity/temperature sensor, `L` light actuator, `l` light sensor, or `T` heater actuator; sensor or actuator id: unsigned integer of the id in the database | Clear an actuator or sensor error |
+| `cH;z#;state\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; stage: `0` = off, `1` = stage 1, `2` = stage 2 | Manually control environmental zone heating actuator |
+| `cM;z#;state\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; state: `1` = on, `0` = off | Manually control environmental zone humidifier actuators (all for the zone specified) |
+| `di;dt;id#\n` | Device type: `F` fan actuator, `H` humidifier actuator, `h` humidity/temperature sensor, `L` light actuator, `l` light sensor, or `T` heater actuator, or `z` environmental zone; sensor, actuator, or zone id: unsigned integer of the id in the database | Request actuator or sensor, or environmental zone information |
 | `dn\n` | None | Tells the board that the parser has finished sending configuration and the board can begin normal operation |
-| `ec;z#;s\n` | Zone: int; state: `1` = enable, `0` = disable | Enable or disable automatic zone cooling |
-| `eh;z#;s\n` | Zone: int; state: `1` = enable, `0` = disable | Enable or disable automatic zone heating |
-| `eH;z#;s\n` | Zone: int; state: `1` = enable, `0` = disable | Enable or disable automatic zone humidity |
-| `eL;z#;s\n` | Zone: int; state: `1` = enable, `0` = disable | Enable or disable automatic zone lighting |
-| `Ht;z#;dh;dm;nh;nm\n` | Zone: int; day hour: `0`–`23`; day minute: `0`–`59`; night hour: `0`–`23`; night minute: `0`–`59` | Set the day/night humidity schedule |
-| `rd;F;F#\n` | Fan: int | Remove a fan |
-| `rd;h;h#\n` | Humidity/temperature sensor: int | Remove a humidity/temperature sensor |
-| `rd;H;H#\n` | Humidifier: int | Remove a humidifier |
-| `rd;l;l#\n` | Luminosity sensor: int | Remove a luminosity sensor |
-| `rd;L;L#\n` | Light: int | Remove a light |
-| `rd;T;T#\n` | Heater: int | Remove a heater |
-| `rd;z;z#\n` | Zone: int | Remove a zone |
-| `re;s#;b#;re#\n` | Serial bus: int; board: int; relay-expander count: int | Set a board's relay-expander count |
-| `sC;z#;dco;dcf;nco;ncf\n` | Zone: int; day cool-on: float; day cool-off: float; night cool-on: float; night cool-off: float | Set cooling temperatures |
-| `sD;z#;dl#\n` | Zone: int; desired luminosity: float | Set the light-trigger threshold |
-| `sh;s#;id#\n` | Sensor: int; ID: int | Request humidity data for a sensor |
-| `sH;z#;dho;dhf;nho;nhf;s2td;s2d\n` | Zone: int; day heat-on/off: floats; night heat-on/off: floats; stage-2 temperature differential: float; stage-2 delay: int seconds | Set heating temperatures and stage 2 behavior |
-| `sl;s#;id#\n` | Sensor: int; ID: int | Request luminosity data for a sensor |
-| `sL;z#;eh#;em#;dh#;dm#\n` | Zone: int; enable hour/minute: ints; disable hour/minute: ints | Set the light enable and disable times |
-| `sM;z#;dh;nh\n` | Zone: int; desired day humidity: float; desired night humidity: float | Set desired humidity |
-| `st;s#;id#\n` | Sensor: int; ID: int | Request temperature data for a sensor |
+| `ec;z#;state\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; state: `1` = enable, `0` = disable | Enable or disable automatic environmental zone cooling actuator |
+| `eh;z#;state\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; state: `1` = enable, `0` = disable | Enable or disable automatic environmental zone heating actuator |
+| `eH;z#;state\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; state: `1` = enable, `0` = disable | Enable or disable automatic environmental zone humidity actuator |
+| `eL;z#;state\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; state: `1` = enable, `0` = disable | Enable or disable automatic environmental zone light actuator |
+| `Ht;z#;dh;dm;nh;nm\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; day hour: `0`–`23`; day minute: `0`–`59`; night hour: `0`–`23`; night minute: `0`–`59` | Set the day/night humidity schedule for the environmental zone |
+| `rd;command;id#\n` | command: `F` fan actuator, `H` humidifier actuator, `h` humidity/temperature sensor, `L` light actuator, `l` light sensor, or `T` heater actuator, or `z` environmental zone; id: unsigned integer of the id in the database; | Remove an actuator, sensor, or environmental zone |
+| `re;s#;b#;re#\n` | Serial bus number: unsigned integer; board number: unsigned integer; relay-expander count: unsigned integer | Set the relay-expander count for a board on a serial bus |
+| `sC;z#;dco;dcf;nco;ncf\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; day cool-on: float; day cool-off: float; night cool-on: float; night cool-off: float | Set cooling temperatures for the environmental zone in farenheight |
+| `sD;z#;dl#\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; desired luminosity: float | Set the light-trigger threshold for the environmental zone|
+| `sh;s#\n` | sensor Id: unsigned integer of the id of the sensor in the database; | Request humidity data for a sensor |
+| `sH;z#;dho;dhf;nho;nhf;s2td;s2d\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; day heat-on/off: floats; night heat-on/off: floats; stage-2 temperature differential: float; stage-2 delay: unsigned int seconds | Set heating temperatures and stage 2 behavior, use 0 for stage 2 fields if the heater only has stage 1 |
+| `sl;s#\n` | sensor Id: unsigned integer of the id of the sensor in the database; | Request luminosity data for a sensor |
+| `sL;z#;eh#;em#;dh#;dm#\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; enable hour: unsigned integer; enable minute: unsigned integer; disable hour: unsigned integer; disable minute: unsigned integer | Set the light enable and disable times for an environmental zone |
+| `sM;z#;dh;nh\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; desired day humidity: float; desired night humidity: float | Set desired humidity for an environmental zone |
+| `st;s#\n` | sensor Id: unsigned integer of the id of the sensor in the database; | Request temperature data for a sensor |
 | `ts;year;month;day;hour;minute;second\n` | Year: 4 digits; month, day, hour, minute, and second: ints. Hour is `0`–`23`; leading zeroes are optional | Set the Arduino time |
-| `Tt;z#;dh;dm;nh;nm\n` | Zone: int; day hour/minute: ints; night hour/minute: ints | Set the day/night temperature schedule |
-| `zl;z#;#\n` | Zone: int; interval: int milliseconds (`0`–`4294967296`) | Set the zone light-reading interval |
-| `zt;z#;#\n` | Zone: int; interval: int milliseconds (`0`–`4294967296`) | Set the zone humidity and temperature-reading interval |
+| `Tt;z#;dh;dm;nh;nm\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; daytime hour: unsigned integer; daytime minute: unsigned integer; nighttime hour: unsigned integer; nighttime minute: integer | Set the day/night schedule for environmental zone, Hour is `0`–`23` |
+| `zl;z#;interval\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; interval: unsigned long | Set the environmental zone light sensor reading interval in milliseconds (`0`–`4294967295`) |
+| `zt;z#;interval\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; interval: unsigned long | Set the environmental zone humidity and temperature sensors reading interval in milliseconds (`0`–`4294967295`) |
 
-For `sh`, `st`, and `sl`, the first argument (`s#`) is the configured sensor
-number and the second (`id#`) is the sensor's database row ID. A reading or
-sensor error reports the sensor number, not the database ID. For example,
-sensor 5 stored as row 12 is requested with `st;5;12` and replies
-`gt;5;value;timestamp`.
 
 ### Replies from the Arduino
 
 | Reply | Fields | Description |
 | --- | --- | --- |
-| `gh;s#;value;timestamp\n` | Sensor: int; humidity: scaled integer percent; Unix timestamp: int | Humidity reading |
-| `gl;s#;value;timestamp\n` | Sensor: int; luminosity: scaled integer lux; Unix timestamp: int | Luminosity reading |
-| `gt;s#;value;timestamp\n` | Sensor: int; temperature: scaled integer degrees Fahrenheit; Unix timestamp: int | Temperature reading |
-| `gZ;z#;value;timestamp\n` | Zone: int; average temperature: scaled integer degrees Fahrenheit; Unix timestamp: int | Zone temperature |
-| `gH;z#;value;timestamp\n` | Zone: int; average humidity: scaled integer percent; Unix timestamp: int | Zone humidity |
-| `gL;z#;value;timestamp\n` | Zone: int; average luminosity: scaled integer lux; Unix timestamp: int | Zone luminosity |
-| `zF;z#;state;timestamp\n` | Zone: int; state: `on` or `off`; Unix timestamp: int | Zone fans state |
-| `zT;z#;off;timestamp\n` | Zone: int; Unix timestamp: int | Zone heat off |
-| `zT;z#;1;on;timestamp\n` | Zone: int; stage 1; Unix timestamp: int | Zone heating stage 1 on |
-| `zT;z#;2;on;timestamp\n` | Zone: int; stage 2; Unix timestamp: int | Zone heating stage 2 on |
-| `zH;z#;state;timestamp\n` | Zone: int; state: `on` or `off`; Unix timestamp: int | Zone humidifiers state |
-| `dF;F#;s#;b#;r#;z#\n` | Fan: int; serial bus: int; board: int; relay: int; zone: int | Fan device information |
-| `dT;T#;stg#;z#;stg1s#;stg1b#;stg1r#;stg2s#;stg2b#;stg2r#\n` | Heater: int; stages: int; zone: int; stage-1 serial bus/board/relay: ints; stage-2 serial bus/board/relay: ints | Heater device information |
-| `dH;H#;s#;b#;r#;z#\n` | Humidifier: int; serial bus: int; board: int; relay: int; zone: int | Humidifier device information |
-| `dh;s#;t;s#;b#;p#;z#;i1;i2\n` | Sensor: int; type: char; serial bus: int; board: int; port: int; zone: int; I2C address bytes: chars | Humidity/temperature sensor information |
-| `dL;L#;s#;b#;r#;z#\n` | Light: int; serial bus: int; board: int; relay: int; zone: int | Light device information |
-| `dl;s#;s#;b#;p#;z#;i1;i2\n` | Sensor: int; serial bus: int; board: int; port: int; zone: int; I2C address bytes: chars | Luminosity sensor information |
-| `dZ;z#;leh;lem;ldh;ldm;dth;dtm;nth;ntm;dhh;dhm;nhh;nhm;llt;dcn;dcf;ncn;ncf;dhn;dhf;nhn;nhf;stg2tdif;stg2tdel;dhv;nhv;zCa;zTa;zMa;zLm;zstg\n` | Zone: int; light enable/disable time: hour/minute; day/night temperature time: hour/minute; day/night humidity time: hour/minute; luminosity threshold: int; day/night cooling on/off values: ints; day/night heating on/off values: ints; stage-2 temperature differential/delay: ints; day/night humidity set values: ints; cooling/heating/humidity auto flags: bool; lighting mode: int; multi-stage heating flag: bool | Zone configuration and status |
+| `gh;s#;value;timestamp\n` | sensor Id: unsigned integer of the id of the sensor in the database; value: integer; Unix timestamp: unsigned long | Humidity reading with the value as decimal converted to integer of a percentage. Timestamp is in seconds. |
+| `gl;s#;value;timestamp\n` | sensor Id: unsigned integer of the id of the sensor in the database; value: integer; Unix timestamp: unsigned long | Luminosity reading with the value as a decimal converted to integer in lux. Timestamp is in seconds. |
+| `gt;s#;value;timestamp\n` | sensor Id: unsigned integer of the id of the sensor in the database; value: integer; Unix timestamp: unsigned long | Temperature reading in decimal converted to integer Fahrenheit. Timestamp is in seconds. |
+| `gZ;z#;value;timestamp\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; value: integer; Unix timestamp: unsigned long | Environmenta zone average temperature, value is decimal converted to integer of farenheight. Timestamp is in seconds. |
+| `gH;z#;value;timestamp\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; value: integer; Unix timestamp: unsigned long | Environmental zone average humidity, value is decimal converted to integer of percatage. Timestamp is in seconds. |
+| `gL;z#;value;timestamp\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; value: integer; Unix timestamp: unsigned long | Environmental zone average luminosity in lux, value is decimal converted to integer. Timestamp is in seconds. |
+| `zF;z#;state;timestamp\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; state: boolean; Unix timestamp: unsigned long | Environmental zone fan actuators' state. Boolean flag is in `on` or `off`. Timestamp is in seconds. |
+| `zT;z#;stage;timestamp\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; stage: integer; Unix timestamp: unsigned long | Environmental zone heater's current stage, stage is either `1`, `2`, or `0` for off. Timestamp is in seconds. |
+| `zH;z#;state;timestamp\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; state: boolean; Unix timestamp: unsigned long | Environmental zone humidifier actuators' state, Boolean flag is in `on` or `off`. Timestamp is in seconds. |
+| `zL;z#;state;timestamp\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; state: boolean; Unix timestamp: unsigned long | Environmental zone light actuators' state, Boolean flag is in `on` or `off`. Timestamp is in seconds. |
+| `dF;a#;s#;b#;r#;z#\n` | Actuator id: unsigned integer of the id of the actuator in the database; serial bus number: unsigned integer; board number: unsigned integer; relay number: unsigned integer; environmental zone id: unsigned integer of the id of the environmental zone in the database; | Fan actuator configuration information |
+| `dT;a#;stg#;z#;stg1s#;stg1b#;stg1r#;stg2s#;stg2b#;stg2r#\n` | Actuator id: unsigned integer of the id of the actuator in the database; stages: unsigned integer; environmental zone id: unsigned integer of the id of the environmental zone in the database; stage-1 serial bus number: unsigned integer; stage-1 board number: unsigned integer; stage-1 relay number: unsigned integer; stage-2 serial bus number: unsigned integer; stage-2 board number: unsigned integer; stage-2 relay number: unsigned integer | Environmental zone heater actuator confirguration information |
+| `dH;a#;s#;b#;r#;z#\n` | Actuator id: unsigned integer of the id of the actuator in the database; serial bus number: unsigned integer; board number: unsigned integer; relay number: unsigned integer; environmental zone id: unsigned integer of the id of the environmental zone in the database; | Humidifier actuator configuration information |
+| `dh;s#;t;s#;b#;p#;z#;ia\n` | sensor Id: unsigned integer of the id of the sensor in the database; type: char; serial bus number: unsigned integer; board number: unsigned integer; port number: unsigned integer; environmental zone id: unsigned integer of the id of the environmental zone in the database; ia: I2C address bytes or '' | Humidity/temperature sensor configuration, ia format must be in `aa` as a 2 char byte with each character as a hexidemical or blank for DHT22 sensors |
+| `dL;a#;s#;b#;r#;z#\n` | actuator Id: unsigned integer of the id of the actuator in the database; serial bus number: unsigned integer; board number: unsigned integer; relay number: unsigned integer; environmental zone id: unsigned integer of the id of the environmental zone in the database; | Light actuator configuration information |
+| `dl;s#;s#;b#;p#;z#;ia\n` | sensor Id: unsigned integer of the id of the sensor in the database; serial bus number: unsigned integer; board number: unsigned integer; port number: unsigned integer; environmental zone id: unsigned integer of the id of the environmental zone in the database; ia: I2C address bytes | Light sensor configuration, ia format must be in `aa` as a 2 char byte with each character as a hexidemical |
+| `dZ;z#;leh;lem;ldh;ldm;dth;dtm;nth;ntm;dhh;dhm;nhh;nhm;llt;dcn;dcf;ncn;ncf;dhn;dhf;nhn;nhf;stg2tdif;stg2tdel;dhv;nhv;zCa;zTa;zMa;zLm;zstg\n` | environmental zone id: unsigned integer of the id of the environmental zone in the database; light enable hour: unsigned integer; light enable minute: unsigned integer; light disable hour: unsigned integer; light disable minute: unsigned integer; day temperature hour: unsigned integer; day temperature minute: unsigned integer; night temperature hour: unsigned integer; night temperature minute: unsigned integer; day humidity hour: unsigned hour; day humidity minute: unsigned integer; night humidity hour: unsigned hour; night humidity minute: unsigned integer; light threshold: int; day cooling on: unsigned integer; day cooling off: unsigned integer; night cooling on: unsigned integer; night cooling off: unsigned integer; day heating on: unsigned integer; day heating off: unsigned integer; night heating on: unsigned integer; night heating off: unsigned integer; stage-2 temperature differential: integer; stage-2 temperature delay: integer; day humidity: integer; night humidity: integer; cooling auto flag: bool; heating auto flag: bool; humidity auto flag: bool; lighting mode: int; multi-stage heating flag: bool | Environmental zone configuration and status information, hours are in `0` - `23` |
 | `ok\n`   | None | Message from controller to acknowledge valid message received |
 | `cfgok\n` | None | Message from controller to acknowledge configuration is complete |
 | `dfcfg\n` | None | Message from controller is running a default configuration |
@@ -196,41 +181,41 @@ Example reply:
 
 ### Environmental-controller error codes
 
-| Code | Parameters | Description |
+| Code | Format | Description |
 | --- | --- | --- |
-| `E001` | Zone | Zone not found |
-| `E002` | Zone | Unable to add zone; maximum zone count reached |
-| `E003` | Zone | Unable to add zone; zone number already exists |
-| `E004` | Fan | Fan not found |
-| `E005` | Fan | Unable to add fan; maximum fan count reached |
-| `E006` | Fan | Unable to add fan; fan number already exists |
-| `E007` | Heater | Heater not found |
-| `E008` | Heater | Unable to add heater; maximum heater count reached |
-| `E009` | Heater | Unable to add heater; heater number already exists |
-| `E010` | Humidifier | Humidifier not found |
-| `E011` | Humidifier | Unable to add humidifier; maximum humidifier count reached |
-| `E012` | Humidifier | Unable to add humidifier; humidifier number already exists |
-| `E013` | Sensor | Humidity/temperature sensor not found |
-| `E014` | Sensor | Unable to add humidity/temperature sensor; maximum sensor count reached |
-| `E015` | Sensor | Unable to add humidity/temperature sensor; sensor number already exists |
-| `E016` | Sensor | Luminosity sensor not found |
-| `E017` | Sensor | Unable to add luminosity sensor; maximum sensor count reached |
-| `E018` | Sensor | Unable to add luminosity sensor; sensor number already exists |
-| `E019` | Light | Light not found |
-| `E020` | Light | Unable to add light; maximum light count reached |
-| `E021` | Light | Unable to add light; light number already exists |
-| `E022` | None | Heating temperature not set; heat-on temperature must be lower than heat-off temperature |
-| `E023` | None | Cooling temperature not set; cooling-on temperature must be greater than cooling-off temperature |
-| `E024` | Sensor | Unable to read humidity/temperature sensor |
-| `E025` | Sensor | Unable to read luminosity sensor |
-| `E026` | Zone | Automatic heating, cooling, or humidity control was disabled because no valid sensor reading was available |
-| `E027` | Zone | Sensor-based automatic lighting was disabled; set the zone to timer mode |
-| `E028` | Sensor | Unable to add humidity/temperature sensor; sensor type is invalid |
-| `U100` | None | Message timed out because no newline was received |
-| `U101` | None | Invalid command; the original message is returned |
-| `U102` | None | Invalid parsed data; the original message is returned |
-| `U103` | None | Invalid date while setting time; the original message is returned |
-| `U104` | None | Invalid time while setting time; the original message is returned |
+| `E001` | `E001;[Environmental Zone id]\n` | Zone not found |
+| `E002` | `E002;[Environmental Zone id]\n` | Unable to add zone; maximum zone count reached |
+| `E003` | `E003;[Environmental Zone id]\n` | Unable to add zone; zone ID already exists |
+| `E004` | `E004;[Fan actuator id]\n` | Fan actuator not found |
+| `E005` | `E005;[Fan actuator id]\n` | Unable to add fan actuator; maximum fan actuator count reached |
+| `E006` | `E006;[Fan actuator id]\n` | Unable to add fan actuator; fan actuator ID already exists |
+| `E007` | `E007;[Heater actuator id]\n` | Heater actuator not found |
+| `E008` | `E008;[Heater actuator id]\n` | Unable to add heater actuator; maximum heater actuator count reached |
+| `E009` | `E009;[Heater actuator id]\n` | Unable to add heater actuator; heater actuator ID already exists |
+| `E010` | `E010;[Humidifier actuator id]\n` | Humidifier actuator not found |
+| `E011` | `E011;[Humidifier actuator id]\n` | Unable to add humidifier actuator; maximum humidifier actuator count reached |
+| `E012` | `E012;[Humidifier actuator id]\n` | Unable to add humidifier actuator; humidifier actuator ID already exists |
+| `E013` | `E013;[Humidity/temperature sensor id]\n` | Humidity/temperature sensor not found |
+| `E014` | `E014;[Humidity/temperature sensor id]\n` | Unable to add humidity/temperature sensor; maximum humidity/temperature sensor count reached |
+| `E015` | `E015;[Humidity/temperature sensor id]\n` | Unable to add humidity/temperature sensor; humidity/temperature sensor ID already exists |
+| `E016` | `E016;[Light sensor id]\n` | Light sensor not found |
+| `E017` | `E017;[Light sensor id]\n` | Unable to add light sensor; maximum sensor count reached |
+| `E018` | `E018;[Light sensor id]\n` | Unable to add light sensor; sensor ID already exists |
+| `E019` | `E019;[Light actuator id]\n` | Light actuator not found |
+| `E020` | `E020;[Light actuator id]\n` | Unable to add light actuator; maximum light actuator count reached |
+| `E021` | `E021;[Light actuator id]\n` | Unable to add light actuator; light actuator ID already exists |
+| `E022` | `E022;[Environmental Zone id]\n` | Heating temperature not set; heat-on temperature must be lower than heat-off temperature |
+| `E023` | `E023;[Environmental Zone id]\n` | Cooling temperature not set; cooling-on temperature must be greater than cooling-off temperature |
+| `E024` | `E024;[Humidity/temperature sensor id]\n` | Unable to read humidity/temperature sensor |
+| `E025` | `E025;[Light sensor id]\n` | Unable to read light sensor |
+| `E026` | `E026;[Environmental Zone id]\n` | Automatic heating, cooling, or humidity control was disabled because no valid sensor reading was available for specified environmental zone. The user clears the affected sensor’s error to re-enable it. |
+| `E027` | `E027;[Environmental Zone id]\n` | The board automatically switches to timer mode; eL enables sensor-and-timer automatic mode again. The user clears the affected sensor’s error to re-enable it. |
+| `E028` | `E028;[Humidity/temperature sensor id]\n` | Unable to add humidity/temperature sensor; sensor type is invalid |
+| `U100` | `U100\n` | Message timed out because no newline was received |
+| `U101` | `U101;[the original message is returned]\n` | Invalid command along with the original message |
+| `U102` | `U102;[the original message is returned]\n` | Invalid parsed data along with the original message |
+| `U103` | `U103;[the original message is returned]\n` | Invalid date while setting time along with the original message |
+| `U104` | `U104;[the original message is returned]\n` | Invalid time while setting time along with the original message |
 
 ## Window controller
 
@@ -238,28 +223,28 @@ Example reply:
 
 | Command | Fields | Description |
 | --- | --- | --- |
-| `am;c;c;s\n` | Window position: `f`, `s`, or `t`; operation: `o` = open, `c` = close; state: `1` = automatic, `0` = manual only | Set automatic or manual mode for a window |
-| `cw;c;c\n` | Window position: `a`, `f`, `s`, or `t`; operation: `o` = open, `c` = close, `s` = stop | Command a window |
-| `sa\n` | None | Request the automatic configuration for each window |
-| `st;c;f;f\n` | Window position: `f`, `s`, or `t`; open temperature: float; close temperature: float | Set window open and close temperatures |
-| `sz;z#\n` | Zone: int | Set the zone for the window controller |
+| `am;wp;op;state\n` | Window position: `f`, `s`, or `t`; operation: `o` = open, `c` = close; state: `1` = automatic, `0` = manual only | Set automatic or manual mode for a window's operation at the specified position. |
+| `cw;wp;op\n` | Window position: `a`, `f`, `s`, or `t`; operation: `o` = open, `c` = close, `s` = stop | Issue a manual command to a window's position, a = All, f = front, s = sides, t = top |
+| `sa\n` | None | Request the current configuration for each window positions |
+| `st;wp;ot;ct\n` | Window position: `f`, `s`, or `t`; open temperature: float; close temperature: float | Set window position's open and close temperatures in float |
+| `sz;z#\n` | Environmental zone id: unsigned integer of the id of the environmental zone in the database; | Set the environmental zone for the window position controllers to know which temparature readings to use |
 | `ts;year;month;day;hour;minute;second\n` | Year: 4 digits; month, day, hour, minute, and second: ints. Hour is `0`–`23`; leading zeroes are optional | Set the Arduino time |
 
 ### Replies from the Arduino
 
 | Reply | Fields | Description |
 | --- | --- | --- |
-| `wc;c;c;timestamp\n` | Window position: `f`, `s`, or `t`; state: `o` = open, `c` = closed; Unix timestamp: int | Window-position update |
-| `wc;foa;fca;soa;sca;toa;tca;timestamp\n` | Front open/close automatic flags: bool; side open/close automatic flags: bool; top open/close automatic flags: bool; Unix timestamp: int | Current window automatic-control configuration |
+| `wc;wp;state;timestamp\n` | Window position: `f`, `s`, or `t`; state: `o` = open, `c` = closed; Unix timestamp: unsigned long | This is an automatic from the Arduino for when the window's positon has started to changed in response to the temparature threshold being met or a manual action to open or close the window. Timestamp is in seconds. |
+| `wc;foa;fca;soa;sca;toa;tca\n` | Front open/close automatic flags: bool; side open/close automatic flags: bool; top open/close automatic flags: bool | Response to the `sa` window controller command with the current window configurations for the position. Boolean flags are in 1 is auto and 0 is manual |
 | `ok\n` | None | Message from controller to acknowledge valid message received |
 
 ### Window-controller error codes
 
-| Code | Parameters | Description |
+| Code | Format | Description |
 | --- | --- | --- |
-| `W001` | None | Window open temperature must be greater than close temperature |
-| `U100` | None | Message timed out because no newline was received |
-| `U101` | None | Invalid command; the original message is returned |
-| `U102` | None | Invalid parsed data; the original message is returned |
-| `U103` | None | Invalid date while setting time; the original message is returned |
-| `U104` | None | Invalid time while setting time; the original message is returned |
+| `W001` | `W001\n` | Window open temperature must be greater than close temperature |
+| `U100` | `U100\n` | Message timed out because no newline was received |
+| `U101` | `U101;[the original message is returned]\n` | Invalid command along with the original message |
+| `U102` | `U102;[the original message is returned]\n` | Invalid parsed data along with the original message |
+| `U103` | `U103;[the original message is returned]\n` | Invalid date while setting time along with the original message |
+| `U104` | `U104;[the original message is returned]\n` | Invalid time while setting time along with the original message |

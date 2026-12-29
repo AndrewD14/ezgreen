@@ -32,6 +32,7 @@ client (API-003).
 | WEB-007 | Wherever sun times are shown, the page shall display the attribution link required by sunrise-sunset.org (PAR-029). |
 | WEB-008 | Light and dark appearance shall follow the device's setting. |
 | WEB-009 | Every delete from the website shall be a soft delete (API-029): the record is removed from active use, but the database row and its history are retained. The website shall not offer permanent deletion, including to administrators. Where a page offers restoring deleted records (such as WEB-034), restoring clears the deleted mark and returns the record to active use. |
+| WEB-018 | The website shall display dates and times in the user's local time and convert entered schedule times to UTC for the API. Stored timestamps, board clocks, and board schedule values use UTC (API-038). |
 
 ## Common behavior
 
@@ -102,10 +103,10 @@ the chart history.
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| WEB-030 | The Plants page shall list every plant that has not been deleted (WEB-009) as a card showing its image, name, board and plant number, current moisture as a percent (or raw volts when the sensor is not calibrated), and when it was last updated. | A user can find a plant and see how wet it is. A deleted plant does not appear in the list. |
+| WEB-030 | The Plants page shall list every plant that has not been deleted (WEB-009) as a card showing its image, name, assigned sensor and board when present, current moisture as a percent (or raw volts when the sensor is not calibrated), and when it was last updated. | A user can find a plant and see how wet it is. A deleted plant does not appear in the list. |
 | WEB-031 | Plants with a board error, no sensor, a disabled sensor, no reading yet, or no reading for over a day shall be flagged in the list. | A failing or unattended plant stands out in the list. |
 | WEB-032 | Authorized users shall be able to add a plant on a separate Add plant page, opened from an Add button on the Plants page. On that page they choose a free calibrated moisture sensor and set the desired moisture range, valve, pump, pot size, and plant type. | The new plant is saved, sent to the board, and appears in the list, with partial failures shown (WEB-013). |
-| WEB-039 | Authorized users shall be able to remove a plant from its card on the Plants page, after confirmation (WEB-014). Removing a plant, from this page or from Plant detail (WEB-038), soft deletes it (WEB-009), tells its board to remove the plant (`rd;p;p#`) so its moisture sensor is no longer read, and marks the moisture sensor that was assigned to it as available for other plants. | The plant leaves the Plants page and stays on the Plant history page with its history. Its sensor is no longer read and can be chosen for a new plant. A failure to reach the board is shown as a partial failure (WEB-013). |
+| WEB-039 | Authorized users shall be able to remove a plant from its card on the Plants page, after confirmation (WEB-014). Removing a plant, from this page or from Plant detail (WEB-038), soft deletes it (WEB-009), tells its board to remove its assigned moisture sensor (`rd;p;sensorId`), and marks that sensor available for other plants. | The plant leaves the Plants page and stays on the Plant history page with its history. Its sensor is no longer read and can be chosen for a new plant. A failure to reach the board is shown as a partial failure (WEB-013). |
 
 ### User actions
 
@@ -119,8 +120,8 @@ the chart history.
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| WEB-033 | The Plant history page shall list every plant, current and deleted, with its name, board and plant number, and whether it is active or deleted, and when it was added and deleted. The list shall be filterable to active, deleted, or all plants. Each plant shall open its Plant detail page. | A user can find a plant that was deleted months ago. |
-| WEB-034 | Authorized users shall be able to restore a deleted plant, after confirmation. The plant returns with its previous settings and history and is sent to the board. If any of its previous sensor, valve, pump, or plant number is now used by another active plant or no longer available, the user shall choose a replacement before restoring, or restore the plant without a sensor (flagged per WEB-031). | The restored plant appears on the Plants page with its old history and is configured on the board, with partial failures shown (WEB-013). Restoring never takes hardware away from another active plant. |
+| WEB-033 | The Plant history page shall list every plant, current and deleted, with its name, available board and sensor information, and whether it is active or deleted, and when it was added and deleted. The list shall be filterable to active, deleted, or all plants. Each plant shall open its Plant detail page. | A user can find a plant that was deleted months ago. |
+| WEB-034 | Authorized users shall be able to restore a deleted plant, after confirmation, with its previous settings and history. The user shall choose an available sensor or restore without one (flagged per WEB-031); a plant is not permanently tied to a board or its previous sensor. Send applicable configuration when a sensor is selected, and never take hardware away from another active plant. | The restored plant appears with its old history; a selected sensor is configured on its board, with partial failures shown (WEB-013). Restoring without a sensor does not send a sensor configuration. |
 
 ## Plant detail
 
@@ -137,19 +138,19 @@ the chart history.
 | --- | --- | --- |
 | WEB-037 | Selects Add picture (when the plant has none) or Change picture, and chooses an image file. | Uploads the image and shows it on this page and on the plant's card on the Plants page. Nothing is sent to the board. If the file is not an accepted image or the upload fails, the previous picture stays and the error is shown. |
 | WEB-037 | Edits the plant's name and saves. | Saves the new name and shows it on this page, the Plants page, and the Plant history page. Nothing is sent to the board. An empty name is rejected before saving. |
-| WEB-037 | Changes the low or high desired moisture % and saves. | Rejects values outside 0–100% or a low value not below the high value, without saving or sending anything. Otherwise saves the range, sends it to the board with the update-plant command (`up;p#;p;...`), and shows the new range on the chart and in the in-range status. |
-| WEB-037 | Turns watering on or off. | Saves the setting, sends `pe;p#;1` (on) or `pe;p#;0` (off) to the board, and shows the new watering state. |
+| WEB-037 | Changes the low or high desired moisture % and saves. | Rejects values outside 0–100% or a low value not below the high value, without saving or sending anything. Otherwise saves the range, sends `up;sensorId;p;...` when a sensor is assigned, and shows the new range on the chart and in the in-range status. |
+| WEB-037 | Turns watering on or off. | Saves the setting and, when a sensor is assigned, sends `pe;sensorId;1` (on) or `pe;sensorId;0` (off) to its board. Shows the saved setting and any unsynchronized result. |
 | WEB-038 | Selects Delete. | Asks for confirmation. If the user confirms, the plant is removed as described in WEB-039 and the user is returned to the Plants page. If the user cancels, nothing changes. |
-| WEB-037 | Selects Add sensor (when the plant has none) or Change sensor, and picks a moisture sensor. | Offers only calibrated moisture sensors that are not assigned to another active plant. Saves the assignment, marks the previously assigned sensor (if any) as available, and sends the plant with the new sensor's location and calibration to the board (`up;p#;p;...`, or `ap` followed by `pe` if the board does not have the plant because it had no sensor). |
-| WEB-037 | Selects Remove sensor. | Asks for confirmation. If the user confirms, saves the plant with no sensor, marks the sensor as available, tells the board to remove the plant (`rd;p;p#`) so the sensor is no longer read, and flags the plant as having no sensor (WEB-036). The plant stays active with its history and settings. If the user cancels, nothing changes. |
-| WEB-037 | Selects Clear error on a plant with a board error. | Sends `ce;p#` to the board and shows the error as cleared once the board accepts it. |
+| WEB-037 | Selects Add sensor (when the plant has none) or Change sensor, and picks a moisture sensor. | Offers only calibrated moisture sensors that are not assigned to another active plant. Saves the assignment, releases the old sensor if any, removes its board configuration, and configures the new sensor using its database ID and location. Report any unsynchronized board operation as a partial failure. |
+| WEB-037 | Selects Remove sensor. | Asks for confirmation. If the user confirms, saves the plant with no sensor, marks the sensor as available, tells the board to remove it (`rd;p;sensorId`), and flags the plant as having no sensor (WEB-036). The plant stays active with its history and settings. If the user cancels, nothing changes. |
+| WEB-037 | Selects Clear error on a plant with a board error. | Sends `ce;sensorId` to the assigned sensor's board and shows the error as cleared once the board accepts it. |
 
 ## Environment
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
 | WEB-040 | For each zone the page shall show current temperature, humidity, and luminosity, and the state of its fans, heating (off, stage 1, stage 2), humidifiers, and lights. | A user can see each zone's conditions and what equipment is running. |
-| WEB-041 | The page shall show each window (front, side, top) as open or closed, whether it is automatic or manual, and whether windows return to automatic at the next day/night change (WEB-049). | A user can see every window's state and mode. |
+| WEB-041 | The page shall show each window's last reported movement direction (front, side, top), whether it is automatic or manual, and whether windows return to automatic at the next day/night change (WEB-049). A movement-start report is not confirmation of the physical position. | A user can see the reported direction and mode without a movement-start event being presented as verified completion. |
 | WEB-042 | Authorized users shall be able to open, close, or stop each window, switch each window between automatic and manual, switch all windows between automatic and manual at once, and set each window's open and close temperatures. A window's automatic/manual switch sets both its automatic opening and automatic closing together. Opening or closing a window by button switches that window to manual first, so the board's automatic control does not immediately move it back. | Window commands reach the window board, with results shown (WEB-013). An open temperature not above the close temperature is rejected before sending, matching board error `W001`. |
 | WEB-043 | Authorized users shall be able to manually control a zone's cooling, heating stage, and humidifiers, and enable or disable automatic cooling, heating, humidity, and lighting. | Manual and automatic control changes reach the environmental board, with results shown. |
 | WEB-044 | Authorized users shall be able to edit a zone's settings: day and night heating and cooling temperatures, stage-2 heating differential and delay, day and night humidity targets, light threshold, and reading intervals. | Invalid heating or cooling set points are rejected before sending, matching board errors `E022` and `E023`. |
@@ -163,8 +164,8 @@ the chart history.
 
 | Requirement | WHEN the user... | THEN the Environment page... |
 | --- | --- | --- |
-| WEB-042 | Selects Open on a window. | Switches that window to manual if it is automatic (`am;c;o;0` and `am;c;c;0`), then sends `cw;c;o` and shows the window as opening and then open once the board reports it. If switching to manual fails, the open command is not sent and the failure is shown. |
-| WEB-042 | Selects Close on a window. | Switches that window to manual if it is automatic, then sends `cw;c;c` and shows the window as closed once the board reports it. If switching to manual fails, the close command is not sent and the failure is shown. |
+| WEB-042 | Selects Open on a window. | Switches that window to manual if it is automatic (`am;wp;o;0` and `am;wp;c;0`), then sends `cw;wp;o` and shows the reported start of opening without claiming completion. `wp` is `f`, `s`, or `t`. If switching to manual fails, the open command is not sent and the failure is shown. |
+| WEB-042 | Selects Close on a window. | Switches that window to manual if it is automatic, then sends `cw;wp;c` and shows the reported start of closing without claiming completion. If switching to manual fails, the close command is not sent and the failure is shown. |
 | WEB-042 | Switches a window between automatic and manual. | Saves the mode, sends the window's automatic opening and closing setting to the board (`am;c;o;1` and `am;c;c;1` for automatic, `;0` for manual), and shows the new mode once the board confirms it. |
 | WEB-042 | Switches all windows between automatic and manual. | Does the same for the front, side, and top windows, and shows the result for each window, so a failure on one window is visible while the others still change. |
 | WEB-047 | Selects Add alarm, chooses a measurement, enters a low and high value, and saves. | Rejects a low value not below the high value, or values outside the measurement's possible range, without saving. Otherwise saves the alarm as enabled and lists it. If the current reading is already outside the range, an alert opens. Nothing is sent to a board. |
@@ -217,7 +218,7 @@ so a board can be disabled for swapping or removed from the same place.
 | WEB-083 | Developers shall be able to set board-wide settings on a board's Config page: relay-expander counts and plant reading interval. | Board-wide settings are stored and sent to the board. |
 | WEB-084 | The Devices page shall list all boards and all devices that are not deleted, grouped into one collapsible category for boards and one per device type (for example temperature/humidity sensors and moisture sensors). Each device entry shall show its name, its board and port (or relay), and the plant or zone it is assigned to, or that it is available. Each board entry shall show its name, board ID, type, and connection state. Disabled boards and devices, and devices with no board, shall be marked as such. Each category shall show its item count and can be collapsed or expanded. The page shall have an Add device button. | A developer finds a device by type, sees where it is plugged in and what uses it, and collapses categories to scroll faster. |
 | WEB-085 | The Config page shall show either empty inputs for adding a new board or device, or the current stored values of an existing one, which can be edited and saved. Inputs not needed for the chosen type shall not be shown. | Opening a device from the Devices page shows its stored values; opening Add device shows empty inputs. |
-| WEB-086 | The Config page for a device that can be read shall have a Test button that requests a current reading from the board and shows that request's reply, error, or timeout (PAR-019). A moisture sensor is tested through its plant (`sp;p#`), so Test is offered only once it is assigned to a plant; an unassigned moisture sensor is set up through calibration (WEB-082) instead. Test shall not be offered for a device that is disabled, has no board, or is on a disabled or disconnected board, and the reason shall be shown. | Pressing Test on a connected temperature sensor, or on a moisture sensor assigned to a plant, shows its current reading. |
+| WEB-086 | The Config page for a device that can be read shall have a Test button that requests a current reading from the board and shows that request's reply, error, or timeout (PAR-019). Moisture commands identify the database sensor ID, not a plant number; `cs;m` can request a reading using the sensor's location and ID. Test shall not be offered for a device that is disabled, has no board, or is on a disabled or disconnected board, and the reason shall be shown. | Pressing Test on a connected temperature or moisture sensor shows its matching reading, error, or timeout. |
 | WEB-087 | The Config page shall show a device's last stored reading or state and when it was read. For a board, it shall show its connection state and the latest message from each source (PAR-025). | A developer sees when a sensor last reported without opening History. |
 | WEB-088 | The Config page shall show a history table of the board's or device's error codes: code, its description from the command reference, when it occurred, and when it cleared, newest first. | A developer can see that a moisture sensor reported `P007` twice last week and when each cleared. |
 | WEB-089 | While a board is disabled, every reading from the devices on it shall show a disabled indicator on every page that shows it, so the last value is not mistaken for a current one. The same applies to a device that is itself disabled, and to a device with no board. | After a plant board is disabled, its plants' moisture on Plants, Plant detail, and Dashboard is marked disabled until the board is enabled again. |
@@ -243,7 +244,7 @@ so a board can be disabled for swapping or removed from the same place.
 | WEB-080 | Selects Enable on a board. | Resumes the serial connection; the board is initialized again when it connects (PAR-030), and the disabled indicators are removed. |
 | WEB-080 | Selects Remove on a board. | Asks for confirmation. If confirmed, soft deletes the board, flags its devices as having no board, and detaches sensors from board and port while retaining plant or zone assignments. Shows the missing-board/port indication on affected pages and returns to Devices. If canceled, nothing changes. |
 | WEB-081 | Selects Remove on a device. | Asks for confirmation. If the user confirms, soft deletes the device, removes it from its board, releases any plant or zone assignment, and returns to the Devices page. If the user cancels, nothing changes. |
-| WEB-082 | Calibrates a moisture or water-level sensor. | Sends the calibration command and stores the resulting values once the board reports them. |
+| WEB-082 | Calibrates a moisture or water-level sensor. | Requests the relevant readings with `cs` and stores the selected calibration values; the `cs` reply is a reading, not a completed calibration. |
 
 ## Sign-in and users
 
@@ -310,14 +311,14 @@ differ from these requirements in ways that must not carry over:
 - Tests that clicking a plant card's title or picture opens that plant's
   detail page, that Add opens the Add plant page, and that Remove asks for
   confirmation; canceling changes nothing, and confirming soft deletes the
-  plant, sends `rd;p;p#` to its board, marks its moisture sensor available, and
+  plant, sends `rd;p;sensorId` to its board, marks its moisture sensor available, and
   removes it from the Plants page (WEB-030, WEB-032, WEB-039).
 - Tests for each Plant detail action (WEB-037, WEB-038): picture and name
   changes are saved without board commands and show on the Plants page; an
   invalid moisture range is rejected without sending, and a valid one sends
   `up`; watering on/off sends `pe`; changing the sensor offers only free
   calibrated sensors and frees the old one; removing the sensor asks for
-  confirmation, sends `rd;p;p#`, frees the sensor, and keeps the plant active
+  confirmation, sends `rd;p;sensorId`, frees the sensor, and keeps the plant active
   and flagged; and controls are absent on a deleted plant.
 - Tests for each Environment action (WEB-042, WEB-047–049): Open and Close
   switch an automatic window to manual before sending `cw`, and send nothing

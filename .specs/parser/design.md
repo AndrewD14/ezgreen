@@ -62,7 +62,7 @@ hardware until registry synchronization and initialization are complete.
    it returns write status and, for correlated developer tests, the matching
    reply, error, or timeout.
 7. **Daily scheduler** sends the daily clock correction and current automatic
-   schedule times near 02:00 local time. It requests schedule data from the
+   schedule times at 06:00 UTC. It requests schedule data from the
    Controller/API and does not replace manually selected schedule times.
 
 The schedule planner produces protocol commands without sending them. On
@@ -73,7 +73,7 @@ updates skip manual schedules and report missing current-day sun times instead
 of falling back. The Controller/API provides the environmental board's active
 zone schedules and sun times from a consistent database snapshot. The parser
 caller reports initialization notices and delivers the initial commands.
-Near 02:00 the parser requests a fresh daily plan for each initialized
+At 06:00 UTC the parser requests a fresh daily plan for each initialized
 environmental board, waits for previous command replies, and sends each
 automatic schedule in sequence, waiting for its acknowledgement. Missing sun
 times leave existing schedules untouched. The parser reports update outcomes
@@ -110,7 +110,7 @@ Measurement and equipment-state deduplication compares the typed value for
 the same board and source, not the board timestamp. The first value after a
 parser start or board reconnect is always recorded. Board errors, device
 information, and malformed lines are not deduplicated.
-Zone measurements and fan, heater, and humidifier states carry the zone
+Zone measurements and fan, heater, humidifier, and light states carry the zone
 identity known when received, including in recovery records; unknown identities
 remain unassigned. Identity changes count even when the reported value does not.
 Database events are ordered per board by the Controller/API. A value enters
@@ -150,15 +150,20 @@ verify initialization order and reconnects.
 Window zone and temperature settings are retained until reconnect, with
 `W001` for an open threshold no higher than its close threshold. They do not
 yet drive simulated automatic motion.
+The physical window board has linked access to environmental information;
+the server selects its zone with `sz` and does not invent a temperature
+forwarding command.
 The simulator retains plant settings, pump and environmental equipment wiring,
 and I2C sensor addresses for their documented device-information replies.
-DHT22 information remains unsupported because the reference does not specify
-its unused I2C fields. Unsupported information types return `U101`.
+DHT22 information remains unsupported by the current simulator. The updated
+reference specifies an empty final I2C field, including its preceding separator;
+simulator support remains to be implemented. Unsupported information types
+return `U101`.
 
 ### Board initialization
 
 Every successful serial open starts a fresh initialization generation. After
-`ready`, the parser sends `ts` using server local time. After the clock's `ok`, it
+`ready`, the parser must send `ts` using UTC. After the clock's `ok`, it
 requests and validates the Controller/API's cached configuration,
 then sends its commands sequentially, awaiting `ok` or an error for each.
 Plant and environmental boards receive `dn` and must return `ok` then `cfgok`; window
@@ -195,14 +200,16 @@ and plans relay expanders, active zones, settings, schedules, and enabled
 equipment and sensors assigned to that board, including one-stage heaters
 with zeroed stage-2 fields. Missing board or zone assignments are reported
 and omitted; invalid required fields and
-duplicate device numbers for the same type fail the plan. I2C addresses use
-two hexadecimal characters, optionally prefixed by `0x`. Missing required
+duplicate database device IDs for the same type fail the plan. I2C addresses use
+two hexadecimal characters, optionally prefixed by `0x` in stored configuration;
+commands send the two hexadecimal digits as separate fields while information
+replies return one two-character field. Missing required
 settings or schedules fail the plan. Review the planners and simulator against
 the hardware before deployment.
 Daily plans include captured zone identities. Before sending any daily
 schedule, the parser verifies every command against the currently initialized
 board's identities and checks again during delivery. An identity mismatch
-fails the update instead of applying a schedule to a reused zone number.
+fails the update instead of applying a schedule to the wrong zone ID.
 Successful initialization and daily updates report the acknowledged temperature
 schedule commands and their captured board and zone IDs with their status.
 Failed or partially sent updates do not claim a successful observation.
@@ -287,14 +294,18 @@ Invalid commands return 400; unavailable boards return 409.
 When a test includes a board ID, the parser rejects a mismatch before writing,
 rechecks it at the queued write, and does not report a reply for a replacement board.
 An expected plant ID additionally requires a plant moisture test whose number
-matches that plant in the parser's initialized configuration.
+matches that plant in the parser's initialized configuration. This describes
+the current implementation, not the updated wire protocol: the guard and test
+must instead verify the assigned database sensor ID and board generation.
 `POST /internal/clear-error` accepts a board ID, a supported clear command, and
 the matching initialized plant or zone identity. It serializes against other
 board operations, waits for the board acknowledgement, and removes matching
 reported errors from the parser's diagnostic snapshot only after confirmation.
-`POST /internal/remove-plant` accepts a board ID, plant number, and matching
-initialized plant identity. It waits for the `rd;p;#` acknowledgement before
-removing the plant's initialization identity and matching diagnostic errors.
+`POST /internal/remove-plant` currently accepts a board ID, plant number, and
+matching initialized plant identity. It must be reconciled to use the assigned
+moisture sensor ID in `rd;p;#`, preserving identity checks across reassignment
+and removal. Acknowledgement is required before removing the initialized sensor
+identity and matching diagnostic errors.
 `POST /internal/window-mode` accepts a board name and ID, one position
 (`f`, `s`, or `t`), and an `automatic` boolean. It reserves that board,
 waits for earlier replies, writes and acknowledges both `am` settings in

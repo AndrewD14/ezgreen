@@ -6,6 +6,13 @@ schemas, or implementation choices that remain open.
 
 Tasks: [tasks.md](tasks.md).
 
+**Protocol reconciliation required:** Endpoint and implementation descriptions
+below document existing behavior where stated. They predate the revised command
+reference and must not be treated as proof of compatibility. In particular,
+replace board-facing plant/device/zone numbers with database sensor, actuator,
+and zone IDs, preserve historical associations, and convert clock and schedule
+handling to UTC before deployment (CT-054, PT-034, PT-055).
+
 ## Responsibilities and trust boundaries
 
 The Controller/API is the internal application boundary for greenhouse data
@@ -132,6 +139,17 @@ must include their documented settings and commands when explicitly configured
 and enabled in committed database records; no settings or hardware are
 invented or enabled when absent. Website and mobile controls for populating them remain out of scope.
 This planner change has not yet been implemented or verified on hardware.
+The target associates readings with plants in the Controller using the
+assignment captured for the reading, not the assignment current at delayed
+replay. A board sees the moisture sensor ID, not a plant ID. Removing or
+reassigning a sensor must not make delayed or historical readings belong to
+a different plant.
+
+The target stores and sends UTC timestamps and schedule times. The parser sends
+UTC `ts` on connection and at 06:00 UTC; automatic temperature schedules use
+`Tt` to send sunrise and sunset to each environmental zone. Website and
+mobile clients convert displayed and entered times. Existing server-local
+date/time behavior described below remains implementation debt, not the target.
 
 The environmental configuration planner combines hardware, zone settings,
 and schedules from one repeatable-read database snapshot. It rejects missing
@@ -467,7 +485,8 @@ guard, and partial-failure rules. It accepts one setting per request:
 
 Cooling on must exceed off; heating on must be below off, after REAL rounding.
 Humidity is 0–100; the differential and light threshold are nonnegative.
-Intervals are 0–4294967296 ms. The command uses values reloaded from the
+The updated protocol permits intervals of 0–4294967295 ms; the current
+implementation must be checked against this bound. The command uses values reloaded from the
 committed snapshot and returns `written` only after serial drain.
 `PUT /internal/zones/{id}/schedule` accepts a `type` of `temperature`,
 `humidity`, or `light`, a `mode` of `manual` or `automatic`, and optional
@@ -492,7 +511,7 @@ timeout, and disconnect outcomes are forwarded with their corresponding HTTP
 status; unavailable parser calls return sanitized errors. The parser validates
 commands by board type and allows only its supported test-request commands on
 the test route.
-`POST /internal/admin/devices/{id}/test` supports moisture,
+The current `POST /internal/admin/devices/{id}/test` supports moisture,
 humidity/temperature, and luminosity sensors. For moisture, it checks the
 stored device, board, and active plant assignment, derives `sp;plant` without
 accepting a caller-supplied command, and forwards the parser's reply, board

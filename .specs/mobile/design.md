@@ -31,6 +31,10 @@ Controller/API. It shares business behavior and authorized data with the
 website through the same server-side routes, but uses layouts suited to a
 phone. Framework-independent TypeScript types and API client logic may be
 shared if that can be done without coupling the native UI to web components.
+Display dates and times in the user's local time and convert entered schedule
+times to UTC for the API, matching the website and board UTC contract.
+Plant readings and actions use the Controller's sensor-to-plant association;
+the app must not treat a board's sensor ID as a plant ID.
 
 ## Navigation and screens
 

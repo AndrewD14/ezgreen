@@ -24,6 +24,7 @@ of initial scope (API-009).
 | MOB-001 | The app shall use the website server's client-facing routes on the local network (API-003, API-005). It shall not connect directly to the internal Controller/API, parser, or PostgreSQL. | A phone on the greenhouse network can use the app through the website server alone. |
 | MOB-002 | The app shall use Google sign-in for approved accounts, support the same local emergency passkey and existing-session behavior during internet outages as the website (API-021), support sign-out, and use the same ADMIN and USER permissions as the website (API-010, API-012, API-022). Signing out shall close live subscriptions and remove the previous account's protected data from the app's views. | A USER cannot reach ADMIN tools by opening a direct link or making a request. An approved user with a pre-enrolled emergency passkey can sign in on the trusted local network without internet. Signing out leaves no protected screen or subscription available. |
 | MOB-003 | All in-app deletes shall be confirmed soft deletes, including for administrators (API-029). Restore shall follow the same permissions and conflict rules as on the website. | Deleting a plant removes it from the active list, preserves its history, and leaves it eligible for restore. There is no permanent delete action. |
+| MOB-004 | The app shall display dates and times in the user's local time and convert entered schedule times to UTC for the API, matching the website (WEB-018, API-038). | Displayed timestamps and schedule inputs convert correctly using the applicable time-zone offset and the UTC board contract. |
 
 ## Screens and feature parity
 
@@ -72,7 +73,7 @@ website (WEB-037, WEB-038).
 | MOB-013 | Changes the low or high desired moisture % and saves. | Rejects values outside 0–100% or a low value not below the high value. Otherwise saves the range, sends it to the board, and shows the new range. |
 | MOB-013 | Turns watering on or off. | Saves the setting, sends it to the board, and shows the new watering state. |
 | MOB-013 | Taps Delete. | Asks for confirmation. If the user confirms, the plant is removed as on the website (WEB-039) and the Plants screen opens. If the user cancels, nothing changes. |
-| MOB-013 | Taps Add sensor (when the plant has none) or Change sensor, and picks a moisture sensor. | Offers only free calibrated moisture sensors. Saves the assignment, marks the previous sensor (if any) as available, and sends the plant with its new sensor to the board. |
+| MOB-013 | Taps Add sensor (when the plant has none) or Change sensor, and picks a moisture sensor. | Offers only free calibrated moisture sensors. Saves the assignment, marks the previous sensor (if any) as available, and configures the new sensor on its board. |
 | MOB-013 | Taps Remove sensor. | Asks for confirmation. If the user confirms, the plant keeps its history and settings but has no sensor, the sensor is marked available and no longer read, and the plant is flagged as having no sensor. If the user cancels, nothing changes. |
 | MOB-013 | Taps Clear error on a plant with a board error. | Sends the clear-error command to the board and shows the error as cleared once the board accepts it. |
 
@@ -83,8 +84,8 @@ website (WEB-042, WEB-047–049).
 
 | Requirement | WHEN the user... | THEN the Environment screen... |
 | --- | --- | --- |
-| MOB-014 | Taps Open on a window. | Switches the window to manual if it is automatic, then opens it and shows it open once the board reports it. If switching to manual fails, the window is not moved and the failure is shown. |
-| MOB-014 | Taps Close on a window. | Switches the window to manual if it is automatic, then closes it and shows it closed once the board reports it. If switching to manual fails, the window is not moved and the failure is shown. |
+| MOB-014 | Taps Open on a window. | Switches the window to manual if it is automatic, then requests opening and shows a reported movement start without claiming completion. If switching to manual fails, the window is not moved and the failure is shown. |
+| MOB-014 | Taps Close on a window. | Switches the window to manual if it is automatic, then requests closing and shows a reported movement start without claiming completion. If switching to manual fails, the window is not moved and the failure is shown. |
 | MOB-014 | Switches a window between automatic and manual. | Saves the mode, sends it to the board, and shows the new mode once the board confirms it. |
 | MOB-014 | Switches all windows between automatic and manual. | Does the same for every window and shows each window's result. |
 | MOB-014 | Taps Add alarm, chooses a measurement, enters a low and high value, and saves. | Rejects an invalid range without saving. Otherwise saves the alarm as enabled and lists it. |
@@ -107,7 +108,7 @@ Developers only. Same results as the website (WEB-084–089).
 | MOB-017 | Taps Test on Config. | Shows that request's reply, error, or timeout. |
 | MOB-017 | Taps Disable or Enable on a device or board. | Same effect as on the website; readings from it show or lose the disabled indicator. |
 | MOB-017 | Taps Remove on a board or device. | Asks for confirmation. On board removal, devices are flagged as having no board and sensors lose their board and port but retain plant or zone assignments. Removing a device releases its assignment. Canceling changes nothing. |
-| MOB-017 | Calibrates a moisture or water-level sensor. | Stores the values once the board reports them. |
+| MOB-017 | Calibrates a moisture or water-level sensor. | Requests readings with `cs` and stores the selected calibration values; a `cs` reply is a reading rather than a completed calibration. |
 
 ## Live updates and connection state
 

@@ -19,6 +19,10 @@ Depends on [parser tasks](../parser/tasks.md) PT-010–PT-020 (schema and E2E
 database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
 (command API and notifications).
 
+Earlier completion notes and integration tests used the previous protocol.
+They do not establish compatibility with the updated command reference or
+UTC requirements; CT-054 and the related parser tasks remain open.
+
 ## 1. Setup
 
 - [x] **CT-001 Project.** Create `ezgreen-controller` with TypeScript, an
@@ -318,7 +322,7 @@ Every action validates before saving, saves, then sends to the board, and
 reports partial failures (API-015, API-019).
 
 - [ ] **CT-040 Plants.** Add, rename, moisture range, add,
-  change, or remove sensor, clear error, remove (soft delete, `rd;p;p#`,
+  change, or remove sensor, clear error, remove (soft delete, `rd;p;sensorId`,
   sensor released), and restore with the hardware conflict rules
   (WEB-032, WEB-034, WEB-037–039, API-029).
   Progress: ADMIN and USER can rename active plants and edit desired moisture
@@ -335,10 +339,23 @@ reports partial failures (API-015, API-019).
   controls to populate these settings yet. New plants default to watering
   disabled; existing values are preserved. Current plans omit this hardware;
   implementation and simulator/physical-board validation remain.
-  Deferred at the user's request. The documented `pv` command omits the
-  serial bus stored for valve locations; confirm the firmware protocol before
-  implementing it. The website will enable watering, after which `pe` turns it
-  on for the Arduino.
+  The confirmed `pv` format intentionally omits the serial bus and carries
+  the moisture sensor and valve actuator database IDs. The website will enable
+  watering, after which `pe` turns it on for the Arduino.
+- [ ] **CT-054 Protocol and UTC reconciliation.** Update board snapshots,
+  configuration planners, event attribution, command mapping, identity guards,
+  clear-error and remove flows, and simulator/PostgreSQL integration for the
+  updated database sensor/actuator/zone IDs. Preserve the plant association
+  captured for each reading across reassignment and delayed delivery; never reinterpret old
+  errors or readings as belonging to a new plant. Update existing plant add,
+  removal, restore, and test flows rather than treating earlier tests as proof
+  of new-protocol compatibility. Store, return, and send UTC timestamps and
+  schedule times; support UTC `ts`, automatic `Tt` sunrise/sunset, and daily
+  scheduling under PAR-022 and PAR-031. Test across UTC date boundaries and
+  daylight-saving changes, plus error recovery and sensor reassignment. Verify
+  environmental-board behavior when a sunrise/sunset pair crosses UTC midnight;
+  do not assume the clock's lack of time-zone support answers that question.
+  Do not deploy until the updated simulator and physical board behavior are verified.
 - [B] **CT-041 Plant pictures.** Upload and serve plant pictures. Blocked on
   the "Plant images" decision (storage, file types, size, smaller copy for
   cards).

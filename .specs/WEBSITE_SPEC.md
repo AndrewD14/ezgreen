@@ -1,8 +1,16 @@
 # EzGreen Website Spec
 
+**Historical prototype reference only.** This file records the earlier
+`ezgreen-web-old`/`testsite-old` architecture and is not the target contract.
+In particular, its direct PostgreSQL access, parser WebSocket, plant-number
+commands, and local-time assumptions are obsolete. Use the current
+[website requirements](website/requirements.md),
+[website design](website/design.md), and
+[serial command reference](GreenhouseCommands.md) instead.
+
 Reference for what the greenhouse website does and how it talks to the backend. Features come from the
-`ezgreen-web` UI prototype; the data plumbing comes from `testsite`. Update this file when behaviour changes
-so nobody has to re-read the source to remember it.
+earlier website UI prototype; the data plumbing comes from `testsite`. It
+preserves historical context rather than describing current target behavior.
 
 ## Stack
 

@@ -72,29 +72,40 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
 
 ## 3. Protocol
 
-- [x] **PT-030 Protocol module.** One module that formats every command and
+- [ ] **PT-030 Protocol module.** One module that formats every command and
   parses every reply in [GreenhouseCommands.md](../GreenhouseCommands.md)
-  for plant, environmental, and window boards, with scaled-value conversion
-  and both timestamps (PAR-005, PAR-014). Export it so `ezgreen-controller`
+  for plant, environmental, and window boards, with scaled-value conversion,
+  receive time, and board timestamps where present (PAR-005, PAR-014). Export it so `ezgreen-controller`
   can use the same formatter (API-016), for example as a local package
   dependency.
-  Done: the typed formatter covers documented commands and is exported as
-  `ezgreen-parser/protocol`; the parser handles documented replies, error
-  parameters, scaled values, and device information. `ok` is a receipt
+  Progress: the typed formatter is exported as `ezgreen-parser/protocol`;
+  earlier protocol coverage predates the updated reference and must be
+  reconciled and tested, including database IDs, `cs`, `aw`, `zL`, window
+  `sa`, DHT22's empty address field, and case-sensitive formats. `ok` is a receipt
   acknowledgement, `ready` is a configuration request, and `cfgok` is a
   separate configuration-complete message. Default/configured   transitions are
   stored and reported to the Controller/API. Application action mapping remains
   CT-021; sending initialization plans remains PT-053.
-- [x] **PT-031 Error codes.** Parse every `P###`, `E###`, `W###`, and
+- [ ] **PT-031 Error codes.** Parse every `P###`, `E###`, `W###`, and
   `U###` code with parameters read per the code's parameter column and the
   description from the command reference (PAR-014). Keep the existing
-  error-code changes listed in the requirements.
-- [x] **PT-032 Zone configuration reply.** Parse `dZ` with documented field
+  historical error-code changes listed in the requirements. Reconcile the
+  updated ID parameters and E026/E027 recovery without reinterpreting
+  historical stored errors.
+- [ ] **PT-032 Zone configuration reply.** Parse `dZ` with documented field
   order, scaling, time and mode validation, and flags. Existing recovery
-  records retain their original raw representation.
+  records retain their original raw representation. Revalidate against the
+  updated reference, including its database zone ID and exact field count.
 - [x] **PT-033 Line framing and unparsed lines.** Assemble lines from
   serial chunks and store unparsed lines with raw text, reason, board, port
   path, time since the previous read, and chunk size (PAR-015, PAR-026).
+- [ ] **PT-034 Protocol identity and recovery.** Use database sensor,
+  actuator, and zone IDs from the updated reference throughout initialization,
+  event submission, test correlation, error clearing, removal, and diagnostic
+  caches. Keep plant association in the Controller/API; do not infer a plant
+  from an old plant number or a later sensor assignment. Test stale assignments,
+  sensor reassignment, reconnects, and delayed events. Existing exploratory
+  plant-add changes are incomplete and must be reconciled before use.
 
 ## 4. Board simulator
 
@@ -118,6 +129,8 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   device-information replies, command history across reconnects, and error
   injection are implemented and tested. Window temperature and zone settings
   are stored and invalid thresholds return W001; automatic motion is not modeled.
+  Reconcile the simulator with the updated protocol, including database IDs,
+  `aw` calibration fields, `cs`, `zL`, and the blank DHT22 address field.
   Plant relay expander counts, read interval, watering flags, and valve/pump
   assignments from the current initialization plan are retained by the simulator.
   Environmental temperature, humidity, and lighting schedules are retained
@@ -191,8 +204,8 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   automatic settings and is tested with the simulator. The parser sends them after `ready`
   and awaits each `ok` or error without `dn`. Configured recovery journals
   retain status events across outages; physical-board verification remains.
-- [ ] **PT-055 Daily 02:00 update.** Send `ts` to every connected board
-  near 02:00, plus `Tt`, `Ht`, and `sL` with today's sun times for each zone
+- [ ] **PT-055 Daily 06:00 UTC update.** Send UTC `ts` to every connected board
+  at 06:00 UTC, plus `Tt`, `Ht`, and `sL` with the relevant sun times for each zone
   schedule set to automatic. Manual schedules are never overwritten. If
   today's times are missing, follow the fallback in PAR-031.
   Progress: a tested schedule planner selects manual and automatic times and
@@ -207,7 +220,9 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   coverage verifies that manual schedules are not sent. The Controller persists
   alerts for missing sun times and delivery failures, and closes them after a
   clean update. Configured recovery journals retain status events across
-  outages; coordination with future schedule mutations remains.
+  outages; coordination with future schedule mutations remains. Verify the
+  firmware's handling of schedules crossing UTC midnight before claiming
+  sunrise/sunset operation is correct.
 - [ ] **PT-056 Sun times.** Move sun-time fetching and storage to the
   Controller/API; the parser requests needed sun-time data through its API.
   Keep a rolling 30 days from today, fetch only missing days, and retry failed
@@ -241,10 +256,9 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   Controller supplies committed configuration; the website and mobile app do
   not expose controls to populate it yet. The current plant plan excludes this
   hardware and needs implementation and simulator tests before deployment.
-  Deferred at the user's request. The documented `pv` command omits the
-  serial bus stored for valve locations; confirm the firmware protocol before
-  implementing it. The website will enable watering, after which `pe` turns it
-  on for the Arduino.
+  The confirmed `pv` format intentionally omits the serial bus. It identifies
+  the moisture sensor and valve actuator by their database IDs. The website
+  will enable watering, after which `pe` turns it on for the Arduino.
 
 ## 6. Event submission
 
@@ -349,16 +363,17 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
 Each task above adds unit tests for its own code. These suites must exist
 before the parser is considered done:
 
-- [x] **PT-090** Every documented reply and error code parses to the right
+- [ ] **PT-090** Every documented reply and error code parses to the right
   result and description, including scaled values and malformed lines.
-- [x] **PT-091** Every documented command formats exactly as the command
+- [ ] **PT-091** Every documented command formats exactly as the command
   reference shows, including case and field order.
-- [x] **PT-093** Daily schedule logic: automatic schedules get today's sun
+- [ ] **PT-093** Daily schedule logic: automatic schedules get today's sun
   times, manual schedules keep their times, and the missing-sun-times
   fallback works.
-  Done: selection, fallback, and location-specific data retrieval are
-  tested in the Controller-owned database test suite. Daily outcomes reach the
-  Controller; configured recovery journals retain daily status during outages.
+  Progress: selection, fallback, and location-specific data retrieval were
+  tested against the previous local-time behavior. UTC and date-boundary
+  handling remain to be verified. Daily outcomes reach the Controller;
+  configured recovery journals retain daily status during outages.
 - [x] **PT-094** Controller client delivery: authenticate loopback requests,
   time out without blocking serial reads, and report failed delivery.
 

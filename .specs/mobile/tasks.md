@@ -36,7 +36,8 @@ need [parser tasks](../parser/tasks.md) PT-020 and PT-041.
   configure the server remains to be decided.
 - [ ] **MT-004 API client.** Calls the website server's client-facing
   routes with the session, and turns results and errors into the same
-  result kinds as the website (MOB-001, MOB-022).
+  result kinds as the website (MOB-001, MOB-022). Convert displayed local
+  schedule inputs to UTC and returned UTC times to local display (MOB-004).
 - [ ] **MT-005 Live connection.** One WebSocket while the app is in the
   foreground and the screen is on; visible screen's topics plus alerts;
   release on background or screen off; re-subscribe and one catch-up fetch
@@ -46,6 +47,9 @@ need [parser tasks](../parser/tasks.md) PT-020 and PT-041.
 - [ ] **MT-006 Keepalive measurement.** Measure on a real Android phone on
   the greenhouse Wi-Fi and set the keepalive interval (MOB-023). Record the
   result in [design.md](design.md).
+- [ ] **MT-038 Local time conversion.** Test UTC timestamp display and
+  local schedule input conversion across offsets and daylight-saving
+  transitions, matching the website (MOB-004).
 
 ## 2. Sign-in and navigation
 
