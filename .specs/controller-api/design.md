@@ -390,6 +390,16 @@ plant, trims its nonempty name, and saves it without a board command.
 Deleted and missing plants return 404. A successful rename produces internal
 plant-list and plant-detail refresh signals.
 
+`PUT /internal/plants/{id}/moisture-range` accepts finite `low` and `high`
+percentages from either role, ordered after PostgreSQL REAL rounding and within
+0–100. It saves the range and reconciles the latest calibrated reading's plant
+alert in one transaction. An unassigned plant returns `unconfigured`; an
+assigned plant reloads its board snapshot and requests a guarded `up` command.
+`written` means only that the serial write drained, not board confirmation.
+If snapshot refresh or board application fails, the response reports the saved
+range as a partial failure; uncertain writes are not automatically repeated.
+The mutation signals plant, plant-detail, dashboard, and changed-alert topics.
+
 ## ADMIN diagnostics
 
 `GET /internal/admin/diagnostics/connections`, `/unparsed`, and `/errors` require ADMIN
@@ -867,16 +877,19 @@ This status describes the latest stored reading, not live sensor availability.
 Earlier moisture alerts remain unverified in alert responses; a calibrated
 recheck closes any open one as `superseded_unverified` before evaluating the
 latest reading. Plant-configuration changes invalidate captured provenance
-until reconnection rather than guessing new assignments.
+until reconnection rather than guessing new assignments. Guarded range-only
+updates preserve provenance only when the initialized plant, sensor location,
+and calibration all match.
 
 Each active plant with a valid desired moisture range has a separate `plants`
 alert for an out-of-range calibrated reading. It opens once per excursion and
 closes on return in the reading transaction, independent of custom alarms.
-Unknown identity or calibration does not change its state. Future plant range
-mutations and deletion must take the plant moisture advisory lock before the
-plant row lock and recheck or close the alert in the same transaction. Range
-editing and plant deletion are not yet implemented. Identified plant readings
-refresh `alert` and `dashboard` after commit; refreshes are not mobile pings.
+Unknown identity or calibration does not change its state. Plant range
+mutations take the plant moisture advisory lock before the plant row lock and
+recheck the alert in the same transaction. Plant deletion must use the same lock
+ordering and close the alert transactionally; deletion is not yet implemented.
+Identified plant readings refresh `alert` and `dashboard` after commit;
+refreshes are not mobile pings.
 
 ## Board and device management (API-033)
 

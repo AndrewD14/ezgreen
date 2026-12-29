@@ -124,6 +124,7 @@ interface InitializationState
     resolve: () => void; reject: (error: Error) => void } | null;
   identities: Map<number, string>;
   moistureCalibrations: Map<number, { dry: number; wet: number }>;
+  moistureLocations: Map<number, { bus: number; expander: number; port: number }>;
   zoneIdentities: Map<number, string>;
   scheduleGeneration: string | null;
   knownTemperatureSchedules: TemperatureScheduleObservation["temperatures"];
@@ -263,7 +264,7 @@ export class Collector extends EventEmitter<CollectorEvents>
   }
 
   send(name: string, command: string, expectedBoardId?: string, expectedZoneId?: string, operation?: symbol,
-    guard?: () => boolean): Promise<void>
+    guard?: () => boolean, expectedPlantId?: string): Promise<void>
   {
     if(expectedBoardId !== undefined && this.configs.find((config) => config.name === name)?.boardId !== expectedBoardId)
       return Promise.reject(new ParserApiRequestError("unavailable", "Board identity does not match"));
@@ -298,6 +299,18 @@ export class Collector extends EventEmitter<CollectorEvents>
     };
     if(!matchesZone()) return Promise.reject(new ParserApiRequestError("unavailable", "Zone identity does not match"));
     const initialization = this.initialization.get(name);
+    const matchesPlant = (): boolean => {
+      if(expectedPlantId === undefined) return true;
+      const state = this.initialization.get(name);
+      const location = typeof zone === "number" ? state?.moistureLocations.get(zone) : undefined;
+      const calibration = typeof zone === "number" ? state?.moistureCalibrations.get(zone) : undefined;
+      return expectedBoardId !== undefined && parsed.name === "plant.updatePlant" && typeof zone === "number" &&
+        state === initialization && state?.device === device && state.status === "initialized" &&
+        state.identities.get(zone) === expectedPlantId && location?.bus === parsed.args[1] &&
+        location.expander === parsed.args[2] && location.port === parsed.args[3] &&
+        calibration?.dry === parsed.args[4] && calibration.wet === parsed.args[5];
+    };
+    if(!matchesPlant()) return Promise.reject(new ParserApiRequestError("unavailable", "Initialized plant configuration does not match"));
     if(initialization?.device === device)
     {
       if(parsed.name === "environment.temperatureSchedule" || parsed.name === "environment.addZone" ||
@@ -310,25 +323,32 @@ export class Collector extends EventEmitter<CollectorEvents>
       {
         initialization.identities.clear();
         initialization.moistureCalibrations.clear();
+        initialization.moistureLocations.clear();
       }
       else if(parsed.name === "plant.calibrateMoisture") initialization.moistureCalibrations.clear();
-      else if(parsed.name === "plant.addPlant" || parsed.name === "plant.updatePlant" || parsed.name === "plant.removePlant")
+      else if(parsed.name === "plant.addPlant" || (parsed.name === "plant.updatePlant" && expectedPlantId === undefined) ||
+        parsed.name === "plant.removePlant")
       {
         const plant = parsed.args[0];
         if(typeof plant === "number")
         {
           initialization.identities.delete(plant);
           initialization.moistureCalibrations.delete(plant);
+          initialization.moistureLocations.delete(plant);
         }
       }
       else if((parsed.name === "environment.addZone" || parsed.name === "environment.removeZone") && typeof zone === "number")
         initialization.zoneIdentities.delete(zone);
     }
     const receipt = this.trackCommand(name, device, parsed);
+    let plantWriteStarted = false;
     return device.writeLine(command, () => {
       const allowed = this.running && !this.maintenanceDisabled.has(name) &&
         (expectedBoardId === undefined || (this.devices.get(name) === device &&
-          this.configs.find((item) => item.name === name)?.boardId === expectedBoardId)) && matchesZone() && (!guard || guard());
+          this.configs.find((item) => item.name === name)?.boardId === expectedBoardId)) &&
+        matchesZone() && matchesPlant() && (!guard || guard());
+      if(allowed && expectedPlantId !== undefined && typeof zone === "number")
+        plantWriteStarted = true;
       if(allowed && receipt?.entry && this.receipts.get(name) === receipt.state && !receipt.state.uncertain)
       {
         receipt.entry.timer = setTimeout(() => {
@@ -341,6 +361,8 @@ export class Collector extends EventEmitter<CollectorEvents>
     }).catch((error: unknown) => {
       if(receipt) this.invalidateReceipts(name, receipt.state);
       if(!matchesZone()) throw new ParserApiRequestError("unavailable", "Zone identity does not match");
+      if(expectedPlantId !== undefined && !plantWriteStarted && !matchesPlant())
+        throw new ParserApiRequestError("unavailable", "Initialized plant configuration does not match");
       throw error;
     });
   }
@@ -562,7 +584,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     }
   }
 
-  async command(name: string, commandLine: string, expectedBoardId?: string, expectedZoneId?: string): Promise<void>
+  async command(name: string, commandLine: string, expectedBoardId?: string, expectedZoneId?: string, expectedPlantId?: string): Promise<void>
   {
     if(this.loadConfiguration && this.initialization.get(name)?.status !== "initialized")
       throw new ParserApiRequestError("unavailable", "Board is not initialized");
@@ -576,7 +598,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(!config.boardType) throw new ParserApiRequestError("invalid-command", "Device board type is not configured");
     if(/[\r\n\0]/.test(commandLine) || !parseCommand(config.boardType, commandLine))
       throw new ParserApiRequestError("invalid-command", "Command does not match the board protocol");
-    try { await this.send(name, commandLine, expectedBoardId, expectedZoneId); }
+    try { await this.send(name, commandLine, expectedBoardId, expectedZoneId, undefined, undefined, expectedPlantId); }
     catch(error)
     {
       if(!device.isOpen || this.maintenanceDisabled.has(name) ||
@@ -992,6 +1014,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     }
     const state: InitializationState = {
       device, boardId: config.boardId, status: "waiting", readyTimer: null, waiter: null, identities: new Map(), moistureCalibrations: new Map(),
+      moistureLocations: new Map(),
       zoneIdentities: new Map(),
       scheduleGeneration: null, knownTemperatureSchedules: [],
       confirmed: false, pendingReadings: [],
@@ -1037,10 +1060,13 @@ export class Collector extends EventEmitter<CollectorEvents>
     {
       const parsed = parseCommand(config.boardType, command);
       if(parsed?.name !== "plant.addPlant") continue;
-      const [plant, , , , dry, wet] = parsed.args;
+      const [plant, bus, expander, port, dry, wet] = parsed.args;
       const calibration = { dry, wet };
       if(typeof plant === "number" && state.identities.has(plant) && validMoistureCalibration(calibration))
         state.moistureCalibrations.set(plant, calibration);
+      if(typeof plant === "number" && state.identities.has(plant) &&
+        typeof bus === "number" && typeof expander === "number" && typeof port === "number")
+        state.moistureLocations.set(plant, { bus, expander, port });
     }
     state.zoneIdentities = new Map(snapshot.zoneIdentities.map((identity) => [identity.zone, identity.zoneId]));
     if(scheduleObservation)
@@ -1316,6 +1342,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       {
         state.identities.clear();
         state.moistureCalibrations.clear();
+        state.moistureLocations.clear();
         state.zoneIdentities.clear();
         state.scheduleGeneration = null;
         state.knownTemperatureSchedules = [];

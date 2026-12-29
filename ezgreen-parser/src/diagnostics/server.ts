@@ -49,7 +49,7 @@ function authorized(request: IncomingMessage, secret: string): boolean
 export interface ParserApiHandlers
 {
   test?: TestHandler;
-  command?: (board: string, command: string, boardId?: string, zoneId?: string) => Promise<void>;
+  command?: (board: string, command: string, boardId?: string, zoneId?: string, plantId?: string) => Promise<void>;
   maintenance?: (board: string, disabled: boolean, boardId?: string) => Promise<void>;
   windowMode?: (board: string, boardId: string, position: "f" | "s" | "t", automatic: boolean,
     guard?: ScheduleGuard) => Promise<WindowModeResult>;
@@ -224,7 +224,8 @@ export function createDiagnosticsServer(
       }
       try
       {
-        if(value.boardId === undefined) await handlers.command(value.board, value.command);
+        if(value.plantId !== undefined) await handlers.command(value.board, value.command, value.boardId, undefined, value.plantId);
+        else if(value.boardId === undefined) await handlers.command(value.board, value.command);
         else if(value.zoneId === undefined) await handlers.command(value.board, value.command, value.boardId);
         else await handlers.command(value.board, value.command, value.boardId, value.zoneId);
         response.writeHead(200);
@@ -272,10 +273,11 @@ function isBoardCommand(value: unknown, allowZoneId: boolean): value is {
   if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const request = value as { [key: string]: unknown };
   return Object.keys(request).every((key) => key === "board" || key === "command" || key === "boardId" ||
-      (allowZoneId ? key === "zoneId" : key === "plantId")) &&
+      key === "plantId" || (allowZoneId && key === "zoneId")) &&
     (request.boardId === undefined || validId(request.boardId)) &&
     (request.zoneId === undefined || (allowZoneId && validId(request.boardId) && validId(request.zoneId))) &&
-    (request.plantId === undefined || (!allowZoneId && validId(request.boardId) && validId(request.plantId))) &&
+    (request.plantId === undefined || (validId(request.boardId) && validId(request.plantId))) &&
+    (request.zoneId === undefined || request.plantId === undefined) &&
     typeof request.board === "string" && request.board.length > 0 && request.board.length <= 128 &&
     !/[\0\r\n]/.test(request.board) &&
     typeof request.command === "string" && request.command.length > 0 && request.command.length <= 128 &&

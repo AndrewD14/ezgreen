@@ -210,11 +210,12 @@ function throwParserRejection(body: Record<string, unknown>, fallback: string): 
 }
 
 export async function sendParserCommand(
-  baseUrl: URL, secret: string, board: string, command: string, boardId?: string, zoneId?: string,
+  baseUrl: URL, secret: string, board: string, command: string, boardId?: string, zoneId?: string, plantId?: string,
 ): Promise<void>
 {
   const { response, body } = await postParserOperation(baseUrl, secret, "command", {
     board, command, ...(boardId === undefined ? {} : { boardId }), ...(zoneId === undefined ? {} : { zoneId }),
+    ...(plantId === undefined ? {} : { plantId }),
   });
   if(response.status === 200 && body.status === "written") return;
   throwParserRejection(body, "Parser command was rejected");

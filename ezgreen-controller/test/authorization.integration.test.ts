@@ -2294,6 +2294,110 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
+  it("saves plant ranges, reconciles alerts, and guards writes to the initialized plant", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant-range-board", type: "plant", port: 0 }], 0, 100000);
+    await simulator.start();
+    const pool = createPool({ ...settings, database });
+    const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+      VALUES ('plant-range-board', 'plant', 'plant-range-port', 1000000) RETURNING id`)).rows[0].id;
+    const plant: string = (await pool.query(`INSERT INTO plants (name, device, plant, board_id, moisture_low, moisture_high)
+      VALUES ('plant-range', 'plant-range-board', 1, $1, 40, 70) RETURNING id`, [board])).rows[0].id;
+    const unassigned: string = (await pool.query(`INSERT INTO plants (name, device, plant)
+      VALUES ('plant-range-unassigned', 'plant-range-unassigned', 1) RETURNING id`)).rows[0].id;
+    await pool.query(`INSERT INTO devices
+      (name, device_type, board_id, assigned_plant_id, serial_bus, expander_board, port, calibration_low, calibration_high)
+      VALUES ('plant-range-sensor', 'moisture_sensor', $1, $2, 1, 2, 3, 1, 3)`, [board, plant]);
+    await pool.query(`INSERT INTO plant_moisture
+      (device, plant, value, watering_attempt, device_time, received_at, plant_id, calibration_dry, calibration_wet, moisture_percent)
+      VALUES ('plant-range-board', 1, 2, 0, 1, now(), $1, 1, 3, 50)`, [plant]);
+    const cache = new BoardConfigurationCache(pool, null, () => {});
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "plant-range-board", boardId: board, boardType: "plant",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      loadConfiguration: async () => cache.get(board),
+    });
+    const parserSecret = "p".repeat(32);
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
+      { command: (name, line, boardId, zoneId, plantId) => collector.command(name, line, boardId, zoneId, plantId) });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret, pool,
+      { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret }, null, pool, cache);
+    try
+    {
+      const user: string = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('plant-range-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const set = (id: string, payload: object) => app.inject({
+        method: "PUT", url: `/internal/plants/${id}/moisture-range`, headers, payload,
+      });
+      const publish = vi.spyOn(app.topicHub, "publish");
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      for(const payload of [{ low: -1, high: 40 }, { low: 0, high: 101 }, { low: 1, high: 1 },
+        { low: 1, high: 1 + Number.EPSILON }, { low: 1, high: 50, extra: true }])
+        expect((await set(plant, payload)).statusCode).toBe(400);
+      expect((await set("9223372036854775807", { low: 10, high: 20 })).statusCode).toBe(404);
+      expect((await set(unassigned, { low: 10, high: 20 })).json())
+        .toEqual({ status: "unconfigured", persisted: true, range: { low: 10, high: 20 } });
+
+      expect((await set(plant, { low: 60, high: 80 })).json())
+        .toEqual({ status: "written", persisted: true, range: { low: 60, high: 80 } });
+      expect(publish).toHaveBeenCalledWith(["plant", `plant/${plant}`], plant);
+      expect(publish).toHaveBeenCalledWith(["dashboard", "alert"]);
+      await vi.waitFor(() => expect(simulator.boards[0].commandHistory().commands.at(-1)?.line)
+        .toBe("up;1;p;1;2;3;1;3;60;80"));
+      expect((await pool.query(`SELECT reading_value, range_low, range_high FROM alerts
+        WHERE moisture_range_plant_id = $1 AND closed_at IS NULL`, [plant])).rows)
+        .toEqual([{ reading_value: 50, range_low: 60, range_high: 80 }]);
+      expect((await set(plant, { low: 65, high: 85 })).statusCode).toBe(200);
+      expect((await pool.query(`SELECT range_low, range_high FROM alerts
+        WHERE moisture_range_plant_id = $1 AND closed_at IS NULL`, [plant])).rows)
+        .toEqual([{ range_low: 65, range_high: 85 }]);
+      expect((await set(plant, { low: 20, high: 70 })).statusCode).toBe(200);
+      expect((await pool.query(`SELECT closing_reason FROM alerts WHERE moisture_range_plant_id = $1`, [plant])).rows)
+        .toEqual([{ closing_reason: "in_range" }]);
+      await pool.query(`UPDATE devices SET port = 4 WHERE name = 'plant-range-sensor'`);
+      const before = simulator.boards[0].commandHistory().commands.length;
+      const mismatch = await set(plant, { low: 25, high: 70 });
+      expect(mismatch.statusCode).toBe(502);
+      expect(mismatch.json()).toMatchObject({ status: "partial_failure", persisted: true });
+      expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
+      await pool.query(`UPDATE devices SET port = 3 WHERE name = 'plant-range-sensor'`);
+      await pool.query(`ALTER TABLE plants ADD CONSTRAINT range_test_reject
+        CHECK (name <> 'plant-range' OR moisture_low <> 29) NOT VALID`);
+      try
+      {
+        const rejected = await set(plant, { low: 29, high: 70 });
+        expect(rejected.statusCode).toBe(503);
+        expect(rejected.json()).toMatchObject({ status: "partial_failure", persisted: null });
+        expect((await pool.query("SELECT moisture_low FROM plants WHERE id = $1", [plant])).rows[0].moisture_low).toBe(25);
+        expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
+      }
+      finally { await pool.query("ALTER TABLE plants DROP CONSTRAINT range_test_reject"); }
+      await collector.stop();
+      const failed = await set(plant, { low: 30, high: 70 });
+      expect(failed.statusCode).toBe(502);
+      expect(failed.json()).toMatchObject({ status: "partial_failure", persisted: true, error: { code: "parser" } });
+      expect((await cache.get(board)).commands).toContain("ap;1;1;2;3;1;3;30;70\n");
+    }
+    finally
+    {
+      await app.close();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      await collector.stop();
+      await simulator.stop();
+    }
+  }, 30000);
+
   it("tests environmental sensors through the real parser and simulator", async () =>
   {
     const simulator = new Simulator([{ name: "device-test-environment", type: "environment", port: 0 }], 0, 100000);

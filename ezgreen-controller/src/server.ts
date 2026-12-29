@@ -16,7 +16,7 @@ import { InitializationBoardNotFound, initializationNotification } from "./parse
 import { DailyScheduleBoardNotFound, dailyScheduleNotification } from "./parserDailySchedule.ts";
 import { reconcileConfigurationAlerts } from "./configurationAlerts.ts";
 import { decodeRecoveryEvent, type RecoveryJournal } from "ezgreen-parser/events";
-import { formatCommand } from "ezgreen-parser/protocol";
+import { formatCommand, parseCommand } from "ezgreen-parser/protocol";
 import { ParserEventStore } from "./parser/eventStore.ts";
 import { checkReadingAlarms, lockAlarmReading, type AlarmReading } from "./parser/readingAlarms.ts";
 import { publishParserEvent } from "./parser/eventNotifications.ts";
@@ -24,7 +24,8 @@ import { ParserEventProcessor } from "./parser/eventProcessor.ts";
 import { ParserEventRecovery } from "./parser/eventRecovery.ts";
 import { ParserPersistenceAlerts } from "./parser/persistenceAlerts.ts";
 import { loadBoardRegistry } from "./parser/boardRegistry.ts";
-import type { BoardConfigurationCache } from "./parser/configurationCache.ts";
+import { PlantAssignmentChanged, savePlantMoistureRange } from "./parser/plantRange.ts";
+import type { BoardConfigurationCache, BoardConfigurationSnapshot } from "./parser/configurationCache.ts";
 import type { SunTimesSettings } from "./sun/sunTimes.ts";
 import { environmentReadingChange, environmentReadingTopics, isEnvironmentReadingKind, isStateKind,
   plantMoistureChange, stateChange, storedEnvironmentReading, storedPlantMoisture, storedStateChange,
@@ -2329,6 +2330,101 @@ export async function createServer(
       await databaseFailure(request, reply, error);
       return reply;
     }
+  });
+  app.put<{ Params: { id: string } }>("/internal/plants/:id/moisture-range", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const body = request.body;
+    if(!validDatabaseId(request.params.id) || !isRecord(body) ||
+      Object.keys(body).some((key) => key !== "low" && key !== "high") ||
+      typeof body.low !== "number" || typeof body.high !== "number" ||
+      !Number.isFinite(body.low) || !Number.isFinite(body.high) || body.low < 0 || body.high > 100 ||
+      Math.fround(body.low) >= Math.fround(body.high))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid plant moisture range" } });
+    const plantId = request.params.id;
+    const low = body.low;
+    const high = body.high;
+    let boardId: string | null;
+    try
+    {
+      const plant = (await pool.query<{ boardId: string | null }>(
+        `SELECT board_id AS "boardId" FROM plants WHERE id = $1::bigint AND deleted_at IS NULL`, [plantId],
+      )).rows[0];
+      if(!plant) return reply.code(404).send({ error: { code: "not_found", message: "Active plant not found" } });
+      boardId = plant.boardId;
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    if(boardId && !configurationCache)
+      return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
+
+    const change = async (
+      refresh?: () => Promise<BoardConfigurationSnapshot>, invalidate?: () => void,
+    ): Promise<FastifyReply> => {
+      let saved: Awaited<ReturnType<typeof savePlantMoistureRange>>;
+      try { saved = await savePlantMoistureRange(pool, plantId, boardId, low, high); }
+      catch(error)
+      {
+        if(error instanceof PlantAssignmentChanged)
+          return reply.code(409).send({ error: { code: "assignment_changed", message: error.message } });
+        invalidate?.();
+        request.log.error({ code: databaseErrorCode(error) }, "Plant range database outcome is unknown");
+        return reply.code(503).send({ status: "partial_failure", persisted: null,
+          error: { code: "database_unavailable", message: "Plant range could not be saved or confirmed" } });
+      }
+      void topicHub.publish(["plant", `plant/${plantId}`], plantId)
+        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish plant range refresh"));
+      void topicHub.publish(["dashboard", ...(saved.alertChanged ? ["alert"] : [])])
+        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish plant alert refresh"));
+      const range = { low: saved.low, high: saved.high };
+      if(!boardId) return reply.send({ status: "unconfigured", persisted: true, range });
+
+      let snapshot: BoardConfigurationSnapshot;
+      try
+      {
+        if(!refresh) throw new Error("Missing board configuration lock");
+        snapshot = await refresh();
+      }
+      catch(error)
+      {
+        request.log.error({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Saved plant configuration refresh failed");
+        return reply.code(502).send({ status: "partial_failure", persisted: true, range,
+          error: { code: "configuration", message: "Plant range was saved, but board configuration could not be refreshed" } });
+      }
+      const identity = snapshot.moistureIdentities.find((item) => item.plantId === plantId);
+      if(!identity) return reply.send({ status: "unconfigured", persisted: true, range });
+      try
+      {
+        const command = snapshot.commands.map((line) => parseCommand("plant", line))
+          .find((item) => item?.name === "plant.addPlant" && item.args[0] === identity.plant);
+        const args = command?.args;
+        if(!args || args.length !== 8 || !args.every((value) => typeof value === "number"))
+          throw new Error("Missing configured plant command");
+        const [plant, bus, expander, port, dry, wet, low, high] = args;
+        if(typeof plant !== "number" || typeof bus !== "number" || typeof expander !== "number" ||
+          typeof port !== "number" || typeof dry !== "number" || typeof wet !== "number" ||
+          typeof low !== "number" || typeof high !== "number") throw new Error("Invalid configured plant command");
+        const board = (await pool.query<{ name: string }>(
+          "SELECT name FROM boards WHERE id = $1::bigint AND deleted_at IS NULL", [boardId],
+        )).rows[0];
+        if(!board || !parserDiagnostics) throw new Error("Parser or board is unavailable");
+        await sendParserCommand(parserDiagnostics.url, parserDiagnostics.secret, board.name,
+          formatCommand("plant.updatePlant", plant, bus, expander, port, dry, wet, low, high).slice(0, -1),
+          boardId, undefined, plantId);
+        return reply.send({ status: "written", persisted: true, range });
+      }
+      catch(error)
+      {
+        request.log.warn({ code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
+          "Saved plant range was not confirmed by parser");
+        return reply.code(502).send({ status: "partial_failure", persisted: true, range,
+          error: { code: "parser", message: "Plant range was saved, but its board write is unavailable or uncertain" } });
+      }
+    };
+    return boardId && configurationCache ? configurationCache.withBoardLock(boardId, change) : change();
   });
   for(const mode of ["full", "recent"] as const) app.get<{ Querystring: Record<string, unknown> }>(`/internal/history/${mode}`, async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");

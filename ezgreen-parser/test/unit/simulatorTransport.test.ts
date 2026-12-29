@@ -599,14 +599,36 @@ describe("simulator transport", () =>
       await vi.waitFor(() => expect(collector.snapshot()[0].readings)
         .toContainEqual(expect.objectContaining({ kind: "plantMoisture", plantId: "42",
           moistureCalibration: { dry: 1, wet: 2 } })));
-      await collector.command("plant", "up;1;p;1;2;3;1;3;40;70");
-      simulator.boards[0].send("pm;1;250;0;43");
+      await expect(collector.command("plant", "up;1;p;1;2;3;1;3;40;70", "1", undefined, "43"))
+        .rejects.toMatchObject({ code: "unavailable" });
+      await expect(collector.command("plant", "sp;1", "1", undefined, "42"))
+        .rejects.toMatchObject({ code: "unavailable" });
+      expect(simulator.boards[0].commandHistory().commands.map((command) => command.line))
+        .not.toContain("up;1;p;1;2;3;1;3;40;70");
+      await collector.command("plant", "up;1;p;1;2;3;1;2;40;75", "1", undefined, "42");
+      simulator.boards[0].send("pm;1;240;0;43");
+      await vi.waitFor(() => {
+        const latest = collector.snapshot()[0].readings.find((reading) => reading.kind === "plantMoisture");
+        expect(latest).toMatchObject({ plantId: "42", moistureCalibration: { dry: 1, wet: 2 } });
+        expect(latest?.message).toMatchObject({ value: 2.4 });
+      });
+      await expect(collector.command("plant", "up;1;p;1;2;3;1;3;40;70", "1", undefined, "42"))
+        .rejects.toMatchObject({ code: "unavailable" });
+      await expect(collector.command("plant", "up;1;p;1;2;4;1;2;40;70", "1", undefined, "42"))
+        .rejects.toMatchObject({ code: "unavailable" });
+      simulator.boards[0].send("pm;1;250;0;44");
       await vi.waitFor(() => {
         const latest = collector.snapshot()[0].readings.find((reading) => reading.kind === "plantMoisture");
         expect(latest?.message).toMatchObject({ value: 2.5 });
-        expect(latest?.plantId).toBeUndefined();
-        expect(latest?.moistureCalibration).toBeUndefined();
+        expect(latest?.plantId).toBe("42");
+        expect(latest?.moistureCalibration).toEqual({ dry: 1, wet: 2 });
       });
+      const queued = collector.command("plant", "up;1;p;1;2;3;1;2;20;80", "1", undefined, "42");
+      const removed = collector.command("plant", "rd;p;1", "1");
+      await expect(queued).rejects.toMatchObject({ code: "unavailable" });
+      await removed;
+      expect(simulator.boards[0].commandHistory().commands.map((command) => command.line))
+        .not.toContain("up;1;p;1;2;3;1;2;20;80");
       simulator.boards[0].disconnect();
       await vi.waitFor(() => expect(collector.snapshot()[0].status).toBe("disconnected"));
       expect(collector.snapshot()[0].connectedAt).toBeNull();

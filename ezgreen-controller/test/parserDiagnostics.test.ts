@@ -5,7 +5,7 @@ import { ParserApiRequestError } from "../../ezgreen-parser/src/collector.ts";
 import { createDiagnosticsServer } from "../../ezgreen-parser/src/diagnostics/server.ts";
 import { createPool } from "../src/db.ts";
 import { readParserDiagnostics } from "../src/parserDiagnostics.ts";
-import { moveParserWindow, setParserWindowMode } from "../src/parserClient.ts";
+import { moveParserWindow, sendParserCommand, setParserWindowMode } from "../src/parserClient.ts";
 import { createServer } from "../src/server.ts";
 
 const parserSecret = "parser-secret-".padEnd(32, "p");
@@ -128,11 +128,25 @@ describe("controller parser diagnostics", () =>
       response.writeHead(500, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: { code: "unavailable" } }));
     });
+
     const url = await listen(parser);
     try
     {
       await expect(setParserWindowMode(url, parserSecret, "window", "7", "s", true))
         .rejects.toMatchObject({ code: "unavailable" });
+    }
+    finally { await close(parser); }
+  });
+
+  it("forwards the plant identity guard on a plant update", async () =>
+  {
+    const command = vi.fn(async () => {});
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: [], controllerState: "connected" }), { command });
+    const url = await listen(parser);
+    try
+    {
+      await sendParserCommand(url, parserSecret, "plant", "up;1;p;1;2;3;1;2;40;70", "7", undefined, "8");
+      expect(command).toHaveBeenCalledWith("plant", "up;1;p;1;2;3;1;2;40;70", "7", undefined, "8");
     }
     finally { await close(parser); }
   });

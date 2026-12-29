@@ -270,9 +270,11 @@ or null when unknown). Board status describes the serial connection; a separate
 and retained errors may already be clear. `POST /internal/test` accepts `board`,
 `command`, an optional expected `boardId`, and an optional `plantId` with the
 board ID. It validates the command against the board protocol and waits for its
-test result. `POST /internal/command` also accepts an optional `zoneId` with
-`boardId`, validates any canonical command for that board, and returns `{ status: "written" }` only
+test result. `POST /internal/command` also accepts an optional `zoneId` or
+`plantId` with `boardId`, validates any canonical command for that board, and returns `{ status: "written" }` only
 after the serial write drains; this is not board confirmation.
+The plant guard permits only a range update for the same initialized plant,
+sensor location, and calibration, rechecked immediately before the serial write.
 `POST /internal/maintenance` accepts `board`, `disabled`, and an optional `boardId` and waits
 for the parser to close or reopen the board connection. All three POST routes
 require JSON and the same API secret. Only the trusted controller should call

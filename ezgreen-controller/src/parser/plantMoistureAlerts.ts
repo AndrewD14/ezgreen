@@ -4,7 +4,7 @@ type Queryable = Pick<pg.Pool, "query">;
 const invalidRanges = new Set<string>();
 
 /** Call with the plant moisture advisory lock held in the reading transaction. */
-export async function checkPlantMoistureAlert(database: Queryable, plantId: string): Promise<boolean>
+export async function checkPlantMoistureAlert(database: Queryable, plantId: string, refreshRange = false): Promise<boolean>
 {
   const plant = await database.query<{ moisture_low: number | null; moisture_high: number | null }>(`
     SELECT moisture_low, moisture_high FROM plants WHERE id = $1::bigint AND deleted_at IS NULL FOR UPDATE
@@ -47,5 +47,13 @@ export async function checkPlantMoistureAlert(database: Queryable, plantId: stri
       AND $2::real >= p.moisture_low AND $2::real <= p.moisture_high
       AND alerts.moisture_range_plant_id = p.id AND alerts.closed_at IS NULL
   `, [plantId, percent]);
-  return Boolean(opened.rowCount) || Boolean(closed.rowCount);
+  const updated = refreshRange ? await database.query(`
+    UPDATE alerts SET message = format('Plant %s: moisture %s%% is outside the desired range %s%% to %s%%',
+      p.name, $2::real, p.moisture_low, p.moisture_high),
+      reading_value = $2::real, range_low = p.moisture_low, range_high = p.moisture_high, moisture_verified = true
+    FROM plants p WHERE p.id = $1::bigint AND p.deleted_at IS NULL
+      AND ($2::real < p.moisture_low OR $2::real > p.moisture_high)
+      AND alerts.moisture_range_plant_id = p.id AND alerts.closed_at IS NULL AND alerts.moisture_verified
+  `, [plantId, percent]) : null;
+  return Boolean(opened.rowCount) || Boolean(closed.rowCount) || Boolean(updated?.rowCount);
 }
