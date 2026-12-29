@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { ParserApiRequestError, type BoardTestResult, type DeviceSnapshot, type WindowModeResult, type WindowMoveResult } from "../collector.js";
+import { ParserApiRequestError, type BoardTestResult, type DeviceSnapshot, type ScheduleGuard,
+  type WindowModeResult, type WindowMoveResult } from "../collector.js";
 import { validPlantId as validId } from "../sinks/sink.js";
 
 export interface DiagnosticsSettings
@@ -50,7 +51,8 @@ export interface ParserApiHandlers
   test?: TestHandler;
   command?: (board: string, command: string, boardId?: string, zoneId?: string) => Promise<void>;
   maintenance?: (board: string, disabled: boolean, boardId?: string) => Promise<void>;
-  windowMode?: (board: string, boardId: string, position: "f" | "s" | "t", automatic: boolean) => Promise<WindowModeResult>;
+  windowMode?: (board: string, boardId: string, position: "f" | "s" | "t", automatic: boolean,
+    guard?: ScheduleGuard) => Promise<WindowModeResult>;
   windowMove?: (board: string, boardId: string, position: "f" | "s" | "t", action: "o" | "c" | "s") => Promise<WindowMoveResult>;
 }
 
@@ -173,7 +175,9 @@ export function createDiagnosticsServer(
       }
       try
       {
-        const result = await handlers.windowMode(value.board, value.boardId, value.position, value.automatic);
+        const result = value.guard
+          ? await handlers.windowMode(value.board, value.boardId, value.position, value.automatic, value.guard)
+          : await handlers.windowMode(value.board, value.boardId, value.position, value.automatic);
         response.writeHead(result.status === "confirmed" ? 200 : 502);
         response.end(JSON.stringify(result));
       }
@@ -289,12 +293,22 @@ function isMaintenanceRequest(value: unknown): value is { board: string; disable
 }
 
 function isWindowModeRequest(value: unknown): value is {
-  board: string; boardId: string; position: "f" | "s" | "t"; automatic: boolean;
+  board: string; boardId: string; position: "f" | "s" | "t"; automatic: boolean; guard?: ScheduleGuard;
 }
 {
   if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const request = value as { [key: string]: unknown };
-  return Object.keys(request).every((key) => ["board", "boardId", "position", "automatic"].includes(key)) &&
+  const guard = request.guard;
+  if(guard !== undefined)
+  {
+    if(!guard || typeof guard !== "object" || Array.isArray(guard) || request.automatic !== true ||
+      !("board" in guard) || typeof guard.board !== "string" || !guard.board || guard.board.length > 128 ||
+      /[\0\r\n]/.test(guard.board) || !("boardId" in guard) || !validId(guard.boardId) ||
+      !("generation" in guard) || typeof guard.generation !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(guard.generation) ||
+      Object.keys(guard).some((key) => !["board", "boardId", "generation"].includes(key))) return false;
+  }
+  return Object.keys(request).every((key) => ["board", "boardId", "position", "automatic", "guard"].includes(key)) &&
     typeof request.board === "string" && request.board.length > 0 && request.board.length <= 128 &&
     !/[\0\r\n]/.test(request.board) && validId(request.boardId) &&
     (request.position === "f" || request.position === "s" || request.position === "t") &&

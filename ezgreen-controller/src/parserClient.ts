@@ -15,6 +15,13 @@ export type ParserWindowMoveResult =
   | { status: "unconfirmed"; phase: "mode"; mode: Extract<ParserWindowModeResult, { status: "unconfirmed" }> }
   | { status: "unconfirmed"; phase: "movement"; writeUncertain: boolean };
 
+export interface ParserScheduleGuard
+{
+  board: string;
+  boardId: string;
+  generation: string;
+}
+
 export class ParserRequestError extends Error
 {
   readonly code: "busy" | "board-unavailable" | "invalid-command" | "unavailable";
@@ -144,10 +151,11 @@ function unconfirmedWindowMode(body: unknown): Extract<ParserWindowModeResult, {
 
 export async function setParserWindowMode(
   baseUrl: URL, secret: string, board: string, boardId: string, position: "f" | "s" | "t", automatic: boolean,
+  guard?: ParserScheduleGuard,
 ): Promise<ParserWindowModeResult>
 {
   const { response, body } = await postParserOperation(baseUrl, secret, "window-mode",
-    { board, boardId, position, automatic }, 125000);
+    { board, boardId, position, automatic, ...(guard ? { guard } : {}) }, 125000);
   if(response.status === 200 && body.status === "confirmed")
   {
     if(!validWindowConfirmation(body.message, position, automatic))

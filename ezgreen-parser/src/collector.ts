@@ -50,6 +50,13 @@ export type WindowMoveResult =
   | { status: "unconfirmed"; phase: "mode"; mode: Extract<WindowModeResult, { status: "unconfirmed" }> }
   | { status: "unconfirmed"; phase: "movement"; writeUncertain: boolean };
 
+export interface ScheduleGuard
+{
+  board: string;
+  boardId: string;
+  generation: string;
+}
+
 class BoardReceiptTimeout extends Error {}
 
 export class ParserApiRequestError extends Error
@@ -162,6 +169,7 @@ export class Collector extends EventEmitter<CollectorEvents>
   private readonly receipts = new Map<string, ReceiptState>();
   private readonly dailyUpdates = new Map<string, SerialDevice>();
   private readonly windowOperations = new Map<string, { token: symbol; done: Promise<void> }>();
+  private readonly scheduleGuards = new Map<string, { token: symbol; done: Promise<void> }>();
   private readonly outputWatchdogs = new Map<string, OutputWatchdog>();
   private readonly devices = new Map<string, SerialDevice>();
   private readonly latestByDevice = new Map<string, Map<string, ReadingRecord>>();
@@ -254,7 +262,8 @@ export class Collector extends EventEmitter<CollectorEvents>
     return this.syncing;
   }
 
-  send(name: string, command: string, expectedBoardId?: string, expectedZoneId?: string, operation?: symbol): Promise<void>
+  send(name: string, command: string, expectedBoardId?: string, expectedZoneId?: string, operation?: symbol,
+    guard?: () => boolean): Promise<void>
   {
     if(expectedBoardId !== undefined && this.configs.find((config) => config.name === name)?.boardId !== expectedBoardId)
       return Promise.reject(new ParserApiRequestError("unavailable", "Board identity does not match"));
@@ -265,6 +274,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       return Promise.reject(new ParserApiRequestError("unavailable", "Board is not initialized"));
     if(this.tests.has(name)) return Promise.reject(new ParserApiRequestError("busy", "A test request is in progress for this device"));
     if(this.dailyUpdates.has(name)) return Promise.reject(new ParserApiRequestError("busy", "A daily schedule update is in progress"));
+    if(this.scheduleGuards.has(name)) return Promise.reject(new ParserApiRequestError("busy", "A schedule-guarded operation is in progress"));
     if(this.windowOperations.has(name) && this.windowOperations.get(name)?.token !== operation)
       return Promise.reject(new ParserApiRequestError("busy", "A window operation is in progress"));
     const device = this.devices.get(name);
@@ -318,7 +328,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     return device.writeLine(command, () => {
       const allowed = this.running && !this.maintenanceDisabled.has(name) &&
         (expectedBoardId === undefined || (this.devices.get(name) === device &&
-          this.configs.find((item) => item.name === name)?.boardId === expectedBoardId)) && matchesZone();
+          this.configs.find((item) => item.name === name)?.boardId === expectedBoardId)) && matchesZone() && (!guard || guard());
       if(allowed && receipt?.entry && this.receipts.get(name) === receipt.state && !receipt.state.uncertain)
       {
         receipt.entry.timer = setTimeout(() => {
@@ -349,6 +359,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(!matchesBoard()) throw new ParserApiRequestError("unavailable", "Board identity does not match");
     if(this.tests.has(name)) throw new ParserApiRequestError("busy", "A test request is already in progress for this device");
     if(this.dailyUpdates.has(name)) throw new ParserApiRequestError("busy", "A daily schedule update is in progress");
+    if(this.scheduleGuards.has(name)) throw new ParserApiRequestError("busy", "A schedule-guarded operation is in progress");
     if(this.windowOperations.has(name) && this.windowOperations.get(name)?.token !== operation)
       throw new ParserApiRequestError("busy", "A window operation is in progress");
     const receipt = this.receipts.get(name);
@@ -416,9 +427,35 @@ export class Collector extends EventEmitter<CollectorEvents>
     return completed;
   }
 
-  windowMode(name: string, expectedBoardId: string, position: "f" | "s" | "t", automatic: boolean): Promise<WindowModeResult>
+  async windowMode(
+    name: string, expectedBoardId: string, position: "f" | "s" | "t", automatic: boolean, guard?: ScheduleGuard,
+  ): Promise<WindowModeResult>
   {
-    return this.windowOperation(name, expectedBoardId, position, automatic, undefined);
+    if(!guard) return this.windowOperation(name, expectedBoardId, position, automatic, undefined);
+    if(!automatic) throw new ParserApiRequestError("invalid-command", "Schedule guards require automatic mode");
+    const config = this.configs.find((item) => item.name === guard.board);
+    const device = this.devices.get(guard.board);
+    const state = this.initialization.get(guard.board);
+    const matches = (): boolean => this.running && config?.boardId === guard.boardId &&
+      config.boardType === "environment" && config.enabled !== false && !!device?.isOpen &&
+      this.configs.some((item) => item.name === guard.board && item.boardId === guard.boardId &&
+        item.boardType === "environment" && item.enabled !== false) &&
+      this.devices.get(guard.board) === device && this.initialization.get(guard.board) === state &&
+      state?.device === device && state.status === "initialized" && state.scheduleGeneration === guard.generation &&
+      !this.maintenanceDisabled.has(guard.board);
+    if(!matches()) throw new ParserApiRequestError("unavailable", "Schedule generation is unavailable or changed");
+    if(this.scheduleGuards.has(guard.board) || this.dailyUpdates.has(guard.board) || this.tests.has(guard.board))
+      throw new ParserApiRequestError("busy", "A schedule-board operation is in progress");
+    const token = Symbol(guard.board);
+    let finish!: () => void;
+    const done = new Promise<void>((resolve) => { finish = resolve; });
+    this.scheduleGuards.set(guard.board, { token, done });
+    try { return await this.windowOperation(name, expectedBoardId, position, automatic, undefined, matches); }
+    finally
+    {
+      if(this.scheduleGuards.get(guard.board)?.token === token) this.scheduleGuards.delete(guard.board);
+      finish();
+    }
   }
 
   windowMove(name: string, expectedBoardId: string, position: "f" | "s" | "t", action: "o" | "c" | "s"): Promise<WindowMoveResult>
@@ -428,12 +465,15 @@ export class Collector extends EventEmitter<CollectorEvents>
 
   private windowOperation(
     name: string, expectedBoardId: string, position: "f" | "s" | "t", automatic: boolean, action: undefined,
+    guard?: () => boolean,
   ): Promise<WindowModeResult>;
   private windowOperation(
     name: string, expectedBoardId: string, position: "f" | "s" | "t", automatic: boolean, action: "o" | "c" | "s",
+    guard?: () => boolean,
   ): Promise<WindowMoveResult>;
   private async windowOperation(
     name: string, expectedBoardId: string, position: "f" | "s" | "t", automatic: boolean, action: "o" | "c" | "s" | undefined,
+    guard?: () => boolean,
   ): Promise<WindowModeResult | WindowMoveResult>
   {
     const config = this.configs.find((item) => item.name === name);
@@ -463,14 +503,17 @@ export class Collector extends EventEmitter<CollectorEvents>
       await this.waitForReceipts(name, receipt);
       for(const action of ["o", "c"] as const)
       {
+        if(guard && !guard()) throw new Error("Schedule generation changed during window operation");
         writing = true;
         await this.send(name, formatCommand("window.automatic", position, action, automatic).trimEnd(),
-          expectedBoardId, undefined, token);
+          expectedBoardId, undefined, token, guard);
         written++;
         writing = false;
         await this.waitForReceipts(name, receipt);
       }
+      if(guard && !guard()) throw new Error("Schedule generation changed during window operation");
       const result = await this.test(name, "sa", expectedBoardId, undefined, token);
+      if(guard && !guard()) throw new Error("Schedule generation changed during window operation");
       if(result.status !== "reply")
       {
         this.invalidateReceipts(name, receipt);
@@ -568,6 +611,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     const loadDailySchedules = this.loadDailySchedules;
     if(!loadDailySchedules) return;
     await Promise.all(this.configs.map(async (config) => {
+      while(this.scheduleGuards.has(config.name)) await this.scheduleGuards.get(config.name)?.done;
       const device = this.devices.get(config.name);
       const state = this.initialization.get(config.name);
       if(config.boardType !== "environment" || !config.boardId || config.enabled === false ||
@@ -1108,6 +1152,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     {
       while(this.tests.has(config.name)) await this.tests.get(config.name)?.done;
       while(this.windowOperations.has(config.name)) await this.windowOperations.get(config.name)?.done;
+      while(this.scheduleGuards.has(config.name)) await this.scheduleGuards.get(config.name)?.done;
       if(!this.running || this.devices.get(config.name) !== device || config.enabled === false ||
         this.maintenanceDisabled.has(config.name) || !device.isOpen) return;
       await this.send(config.name, command.trimEnd());

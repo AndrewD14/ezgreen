@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { randomUUID } from "node:crypto";
 import { createServer, type Socket } from "node:net";
 import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -475,6 +476,94 @@ describe("simulator transport", () =>
     {
       await collector.stop();
       await simulator.stop();
+    }
+  });
+
+  it("holds the schedule generation while confirming a window mode change", async () =>
+  {
+    const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 100000);
+    await simulator.start();
+    const windowServer = createServer();
+    windowServer.listen(0, "127.0.0.1");
+    await once(windowServer, "listening");
+    const address = windowServer.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    let peer: Socket | undefined;
+    let hold = true;
+    const commands: string[] = [];
+    windowServer.on("connection", (socket) => {
+      peer = socket;
+      createInterface({ input: socket }).on("line", (line) => {
+        commands.push(line);
+        if(line.startsWith("ts;")) socket.write("ok\n");
+        else if(line.startsWith("am;"))
+        {
+          if(hold) hold = false;
+          else socket.write("ok\n");
+        }
+        else if(line === "sa") socket.write("ok\nwc;1;1;0;0;0;0;123\n");
+      });
+      socket.write("ready\n");
+    });
+    const now = new Date();
+    const plannedDay = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const identities = [{ zone: 1, zoneId: "10" }];
+    const daily = vi.fn(async () => ({ boardId: "1", plannedDay, zoneIdentities: identities,
+      commands: ["Tt;1;8;0;20;0\n"], notices: [] }));
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 1000,
+      loadConfiguration: async (id, type) => ({
+        boardId: id, boardType: type,
+        commands: type === "environment" ? ["az;1\n", "Tt;1;6;0;18;0\n"] : [],
+        notices: [], zoneIdentities: type === "environment" ? identities : [], moistureIdentities: [],
+        plannedDay, staleSchedule: false,
+      }),
+      loadDailySchedules: daily,
+      configs: [
+        { name: "environment", boardId: "1", boardType: "environment",
+          port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 },
+        { name: "window", boardId: "2", boardType: "window",
+          port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 },
+      ],
+    });
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot().map((board) => board.initialization))
+        .toEqual(["initialized", "initialized"]));
+      const generation = collector.snapshot()[0].scheduleGeneration;
+      if(!generation) throw new Error("Expected initialized schedule generation");
+      const guard = { board: "environment", boardId: "1", generation };
+      await expect(collector.windowMode("window", "2", "f", true, { ...guard, generation: randomUUID() }))
+        .rejects.toMatchObject({ code: "unavailable" });
+      const operation = collector.windowMode("window", "2", "f", true, guard);
+      await vi.waitFor(() => expect(commands).toContain("am;f;o;1"));
+      await expect(collector.command("environment", "Tt;1;9;0;21;0", "1")).rejects.toMatchObject({ code: "busy" });
+      const update = collector.syncDailySchedules();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(daily).not.toHaveBeenCalled();
+      peer?.write("ok\n");
+      await expect(operation).resolves.toMatchObject({ status: "confirmed" });
+      await update;
+      expect(daily).toHaveBeenCalledOnce();
+      await expect(collector.windowMode("window", "2", "f", true, guard)).rejects.toMatchObject({ code: "unavailable" });
+      const current = collector.snapshot()[0].scheduleGeneration;
+      if(!current) throw new Error("Expected updated schedule generation");
+      hold = true;
+      const before = commands.length;
+      const interrupted = collector.windowMode("window", "2", "f", true, { ...guard, generation: current });
+      await vi.waitFor(() => expect(commands.length).toBe(before + 1));
+      await collector.setMaintenance("environment", true, "1");
+      peer?.write("ok\n");
+      await expect(interrupted).resolves.toMatchObject({ status: "unconfirmed", written: 1, reason: "operation_failed" });
+      expect(commands).toHaveLength(before + 1);
+    }
+    finally
+    {
+      await collector.stop();
+      await simulator.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => windowServer.close((error) => error ? reject(error) : resolve()));
     }
   });
 

@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { describe, expect, it, vi } from "vitest";
+import { ParserApiRequestError } from "../../ezgreen-parser/src/collector.ts";
 import { createDiagnosticsServer } from "../../ezgreen-parser/src/diagnostics/server.ts";
 import { createPool } from "../src/db.ts";
 import { readParserDiagnostics } from "../src/parserDiagnostics.ts";
@@ -100,6 +101,13 @@ describe("controller parser diagnostics", () =>
       expect(await setParserWindowMode(url, parserSecret, "window", "7", "s", true))
         .toEqual({ status: "confirmed", message });
       expect(windowMode).toHaveBeenCalledWith("window", "7", "s", true);
+      const guard = { board: "environment", boardId: "8", generation: "93a4c484-3ec9-4a40-a3bc-756464d473e2" };
+      expect(await setParserWindowMode(url, parserSecret, "window", "7", "s", true, guard))
+        .toEqual({ status: "confirmed", message });
+      expect(windowMode).toHaveBeenCalledWith("window", "7", "s", true, guard);
+      windowMode.mockRejectedValueOnce(new ParserApiRequestError("unavailable", "Schedule generation changed"));
+      await expect(setParserWindowMode(url, parserSecret, "window", "7", "s", true, guard))
+        .rejects.toMatchObject({ code: "board-unavailable" });
       await expect(setParserWindowMode(url, parserSecret, "window", "7", "f", true))
         .rejects.toThrow("Invalid window mode confirmation");
       confirmed = false;

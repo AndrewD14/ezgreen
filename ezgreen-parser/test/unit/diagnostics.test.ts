@@ -134,7 +134,8 @@ describe("parser diagnostics API", () =>
   {
     const windowMode = vi.fn()
       .mockResolvedValueOnce({ status: "confirmed", message: { kind: "windowAutomatic", frontOpen: true } })
-      .mockResolvedValueOnce({ status: "unconfirmed", written: 1, writeUncertain: false, reason: "operation_failed" });
+      .mockResolvedValueOnce({ status: "unconfirmed", written: 1, writeUncertain: false, reason: "operation_failed" })
+      .mockResolvedValueOnce({ status: "confirmed", message: { kind: "windowAutomatic", frontOpen: true } });
     const server = createDiagnosticsServer(secret, () => ({ boards: [], controllerState: null }), { windowMode });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -150,11 +151,16 @@ describe("parser diagnostics API", () =>
       const failed = await fetch(url, { method: "POST", headers, body: JSON.stringify(payload) });
       expect(failed.status).toBe(502);
       expect(await failed.json()).toMatchObject({ status: "unconfirmed", written: 1, reason: "operation_failed" });
+      const guard = { board: "environment", boardId: "8", generation: "93a4c484-3ec9-4a40-a3bc-756464d473e2" };
+      expect((await fetch(url, { method: "POST", headers, body: JSON.stringify({ ...payload, guard }) })).status).toBe(200);
+      expect(windowMode).toHaveBeenLastCalledWith("window", "7", "f", true, guard);
       for(const invalid of [
         { ...payload, boardId: "0" }, { ...payload, position: "a" }, { ...payload, automatic: 1 },
-        { ...payload, extra: true },
+        { ...payload, extra: true }, { ...payload, automatic: false, guard },
+        { ...payload, guard: { ...guard, generation: "invalid" } },
+        { ...payload, guard: { ...guard, boardId: "0" } }, { ...payload, guard: { ...guard, extra: true } },
       ]) expect((await fetch(url, { method: "POST", headers, body: JSON.stringify(invalid) })).status).toBe(400);
-      expect(windowMode).toHaveBeenCalledTimes(2);
+      expect(windowMode).toHaveBeenCalledTimes(3);
     }
     finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
   });
