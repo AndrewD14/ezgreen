@@ -109,6 +109,9 @@ Measurement and equipment-state deduplication compares the typed value for
 the same board and source, not the board timestamp. The first value after a
 parser start or board reconnect is always recorded. Board errors, device
 information, and malformed lines are not deduplicated.
+Zone measurements and fan, heater, and humidifier states carry the zone
+identity known when received, including in recovery records; unknown identities
+remain unassigned. Identity changes count even when the reported value does not.
 Database events are ordered per board by the Controller/API. A value enters
 the deduplication cache only after its write succeeds, so a failed write
 cannot suppress a later identical reading. An unchanged value does not

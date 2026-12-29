@@ -36,6 +36,8 @@ describe("recovery records", () =>
     const message = parseMessage(line, "plant");
     const moistureLine = "pm;1;225;0;1";
     const moisture = parseMessage(moistureLine);
+    const equipmentLine = "zF;1;on;1";
+    const equipment = parseMessage(equipmentLine);
     const at = new Date("2026-01-02T03:04:05.000Z");
     const events: RecoveryEvent[] = [
       { id: randomUUID(), type: "reading", record: {
@@ -44,6 +46,10 @@ describe("recovery records", () =>
       { id: randomUUID(), type: "reading", record: {
         device: "board", key: messageKey(moisture), kind: moisture.kind, line: moistureLine,
         message: moisture, receivedAt: at, plantId: "8", moistureCalibration: { dry: 3, wet: 1 },
+      } },
+      { id: randomUUID(), type: "reading", record: {
+        device: "board", key: messageKey(equipment), kind: equipment.kind, line: equipmentLine,
+        message: equipment, receivedAt: at, zoneId: "7",
       } },
       ...["dfcfg", "cfgok"].map((line): RecoveryEvent => {
         const status = parseMessage(line, "environment");

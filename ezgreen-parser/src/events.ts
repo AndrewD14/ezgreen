@@ -1,4 +1,4 @@
-export { validMoistureCalibration, validPlantId } from "./sinks/sink.js";
+export { hasZoneIdentity, validMoistureCalibration, validPlantId } from "./sinks/sink.js";
 export type { ConnectionEventKind, ConnectionRecord, ReadingRecord, ReadingSink, UnparsedRecord } from "./sinks/sink.js";
 export { decodeRecoveryEvent } from "./recovery/record.js";
 export type { RecoveryEvent, StatusRecord } from "./recovery/record.js";

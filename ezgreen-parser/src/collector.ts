@@ -12,7 +12,7 @@ import {
   type BoardType,
 } from "./serial/serialUsb.js";
 import type { ConnectionEventKind, ConnectionRecord, ReadingRecord, UnparsedRecord } from "./sinks/sink.js";
-import { validMoistureCalibration } from "./sinks/sink.js";
+import { hasZoneIdentity, validMoistureCalibration } from "./sinks/sink.js";
 import type { BoardConfigurationSnapshot, DailySchedulePlan } from "./controller/client.js";
 
 export interface DeviceStatusEvent
@@ -1258,8 +1258,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     const plantId = message.kind === "plantMoisture" ? state?.identities.get(message.plant) : undefined;
     const moistureCalibration = message.kind === "plantMoisture" && plantId
       ? state?.moistureCalibrations.get(message.plant) : undefined;
-    const zoneId = message.kind === "zoneTemperature" || message.kind === "zoneHumidity" || message.kind === "zoneLight"
-      ? state?.zoneIdentities.get(message.zone) : undefined;
+    const zoneId = hasZoneIdentity(message) ? state?.zoneIdentities.get(message.zone) : undefined;
     const record: ReadingRecord = {
       device: name, key, kind: message.kind, line, message, receivedAt, ...(plantId ? { plantId } : {}),
       ...(moistureCalibration ? { moistureCalibration } : {}),

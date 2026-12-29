@@ -255,8 +255,9 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   by board ID and position. Equipment can be selected by recorded board,
   zone number, and type, and environmental measurements by recorded board
   name and zone or sensor number, without claiming historical assignments.
-  Environmental zone measurements now capture zone IDs at initialization;
-  the streams include those IDs and can select a zone across former sources.
+  Environmental zone measurements and fan, heater, and humidifier states
+  capture zone IDs at initialization; the streams include those IDs and can
+  select a zone across former sources.
   Moisture streams include captured percentages separately from voltage, and
   alerts include the moisture-evaluation verification flag.
   Unknown historical identities remain unassigned. Stable device filters,

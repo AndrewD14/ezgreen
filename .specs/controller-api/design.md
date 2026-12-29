@@ -642,9 +642,12 @@ not attributed to a plant. Connection events and metadata remain unfiltered;
 clients must match each reading's recorded board to its connection events.
 With `kind=window`, `boardId` selects a board's window positions and optional
 `position` selects `front`, `side`, or `top`; each selected position retains
-its own predecessor. With `kind=equipment`, `boardId` selects recorded
-equipment sources and optional `zoneNumber` and `equipment` narrow the
-results. With `kind=temperature`, `humidity`, or `luminosity`, `zoneId`
+its own predecessor. With `kind=equipment`, `zoneId` selects states with
+that captured identity, including the latest predecessor for each equipment
+type across former sources. Alternatively, `boardId` selects recorded
+equipment sources and optional `zoneNumber` narrows the results; `equipment`
+can narrow either selection. Unknown historical identities remain unassigned.
+With `kind=temperature`, `humidity`, or `luminosity`, `zoneId`
 selects readings with that captured identity and the latest predecessor across
 former sources. Alternatively, `boardName` selects the recorded board name and
 optional `zoneNumber` or `sensorNumber` selects the reported source.
@@ -654,6 +657,10 @@ These source identifiers are not historical device or zone assignments;
 names and numbers can be reused. Every selected source retains its predecessor
 and unknown sources return an empty reading set. These are snapshot reads,
 not the live relay; stable device history filters remain open.
+
+Migration 032 must be applied and the Controller updated before deploying a
+parser that sends zone identities for equipment states; older Controller
+versions reject those events. Existing equipment rows retain null identities.
 
 `POST /internal/alerts/{id}/acknowledge` records the trusted user's
 acknowledgement without closing the alert or sending a board command. Either

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type pg from "pg";
-import { validMoistureCalibration, validPlantId, type ConnectionRecord, type ReadingRecord, type ReadingSink, type StatusRecord, type UnparsedRecord } from "ezgreen-parser/events";
+import { hasZoneIdentity, validMoistureCalibration, validPlantId,
+  type ConnectionRecord, type ReadingRecord, type ReadingSink, type StatusRecord, type UnparsedRecord } from "ezgreen-parser/events";
 import { initializationNotification, storeInitializationStatus } from "../parserInitialization.ts";
 import { dailyScheduleNotification, storeDailyScheduleStatus } from "../parserDailySchedule.ts";
 import { alarmReading, checkReadingAlarms, lockAlarmReading } from "./readingAlarms.ts";
@@ -38,8 +39,7 @@ export class ParserEventStore implements ReadingSink
       if(record.moistureCalibration !== undefined && (m.kind !== "plantMoisture" ||
         !validPlantId(record.plantId) || !validMoistureCalibration(record.moistureCalibration)))
         throw new ParserEventRejected("Invalid moisture calibration on reading");
-      if(record.zoneId !== undefined && ((m.kind !== "zoneTemperature" && m.kind !== "zoneHumidity" &&
-        m.kind !== "zoneLight") || !validPlantId(record.zoneId)))
+      if(record.zoneId !== undefined && (!hasZoneIdentity(m) || !validPlantId(record.zoneId)))
         throw new ParserEventRejected("Invalid zone identity on reading");
       if(m.kind === "plantMoisture")
       {
@@ -51,7 +51,7 @@ export class ParserEventStore implements ReadingSink
         }
         else if(record.plantId !== undefined) this.missingPlantIdentity.delete(source);
       }
-      if(m.kind === "zoneTemperature" || m.kind === "zoneHumidity" || m.kind === "zoneLight")
+      if(hasZoneIdentity(m))
       {
         const source = JSON.stringify([record.device, record.key]);
         if(record.zoneId === undefined && !this.missingZoneIdentity.has(source))
@@ -75,7 +75,7 @@ export class ParserEventStore implements ReadingSink
       const alarmTarget = alarmReading(record);
       const signature = JSON.stringify(m.kind === "plantMoisture"
         ? { value, plantId: record.plantId ?? null, moistureCalibration: record.moistureCalibration ?? null } :
-        m.kind === "zoneTemperature" || m.kind === "zoneHumidity" || m.kind === "zoneLight"
+        hasZoneIdentity(m)
           ? { value, zoneId: record.zoneId ?? null } : value);
       const previous = this.lastStored.get(record.device);
 
@@ -157,13 +157,13 @@ export class ParserEventStore implements ReadingSink
         );
 
       case "zoneFan":
-        return this.equipment(database, device, m.zone, "fan", m.state, null, m.timestamp, receivedAt);
+        return this.equipment(database, device, m.zone, "fan", m.state, null, m.timestamp, receivedAt, record.zoneId);
 
       case "zoneHeat":
-        return this.equipment(database, device, m.zone, "heater", m.state, m.stage, m.timestamp, receivedAt);
+        return this.equipment(database, device, m.zone, "heater", m.state, m.stage, m.timestamp, receivedAt, record.zoneId);
 
       case "zoneHumidifier":
-        return this.equipment(database, device, m.zone, "humidifier", m.state, null, m.timestamp, receivedAt);
+        return this.equipment(database, device, m.zone, "humidifier", m.state, null, m.timestamp, receivedAt, record.zoneId);
 
       case "windowState":
         return this.run(database,
@@ -285,12 +285,13 @@ export class ParserEventStore implements ReadingSink
     stage: number | null,
     deviceTime: number,
     receivedAt: Date,
+    zoneId?: string,
   ): Promise<void>
   {
     return this.run(database,
-      `INSERT INTO equipment_state_readings (board_id, zone_number, equipment, state, stage, device_time, received_at)
-       VALUES ((SELECT id FROM boards WHERE name = $1 AND deleted_at IS NULL), $2, $3, $4, $5, $6, $7)`,
-      [device, zone, equipment, state, stage, deviceTime, receivedAt],
+      `INSERT INTO equipment_state_readings (board_id, zone_number, equipment, state, stage, device_time, received_at, zone_id)
+       VALUES ((SELECT id FROM boards WHERE name = $1 AND deleted_at IS NULL), $2, $3, $4, $5, $6, $7, $8)`,
+      [device, zone, equipment, state, stage, deviceTime, receivedAt, zoneId ?? null],
     );
   }
 

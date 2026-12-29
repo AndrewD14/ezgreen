@@ -13,8 +13,14 @@ export interface ReadingRecord
   plantId?: string;
   /** Calibration sent to the board for this plant, if still known. */
   moistureCalibration?: { dry: number; wet: number };
-  /** Zone identity captured when a zone measurement is received, if known. */
+  /** Zone identity captured when a zone measurement or equipment state is received, if known. */
   zoneId?: string;
+}
+
+export function hasZoneIdentity(message: ParsedMessage): message is Extract<ParsedMessage, { zone: number }>
+{
+  return message.kind === "zoneTemperature" || message.kind === "zoneHumidity" || message.kind === "zoneLight" ||
+    message.kind === "zoneFan" || message.kind === "zoneHeat" || message.kind === "zoneHumidifier";
 }
 
 export function validMoistureCalibration(value: unknown): value is { dry: number; wet: number }

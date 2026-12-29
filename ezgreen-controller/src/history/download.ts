@@ -11,7 +11,7 @@ const sources = [
   { kind: "humidity", sql: "SELECT id, device, sensor, zone, zone_id, value, device_time, received_at FROM humidity ORDER BY id" },
   { kind: "luminosity", sql: "SELECT id, device, sensor, zone, zone_id, value, device_time, received_at FROM luminosity ORDER BY id" },
   { kind: "moisture", sql: "SELECT id, device, plant, plant_id, value, moisture_percent, watering_attempt, device_time, received_at FROM plant_moisture ORDER BY id" },
-  { kind: "equipment", sql: `SELECT id, board_id, zone_number, equipment, state, stage, device_time, received_at
+  { kind: "equipment", sql: `SELECT id, board_id, zone_number, zone_id, equipment, state, stage, device_time, received_at
     FROM equipment_state_readings ORDER BY id` },
   { kind: "window", sql: "SELECT id, board_id, position, state, device_time, received_at FROM window_position_readings ORDER BY id" },
   { kind: "connection", sql: "SELECT id, device, event, at FROM connection_events ORDER BY id" },
@@ -30,6 +30,7 @@ export const historyEquipment = ["fan", "heater", "humidifier", "light"] as cons
 export type RecentHistorySelection = { kind: "moisture"; plantId: string } |
   { kind: "window"; boardId: string; position?: typeof historyWindowPositions[number] } |
   { kind: "equipment"; boardId: string; zoneNumber?: string; equipment?: typeof historyEquipment[number] } |
+  { kind: "equipment"; zoneId: string; equipment?: typeof historyEquipment[number] } |
   { kind: "temperature" | "humidity" | "luminosity"; zoneId: string } |
   { kind: "temperature" | "humidity" | "luminosity"; boardName: string; zoneNumber?: string; sensorNumber?: string };
 
@@ -51,8 +52,9 @@ export function parseRecentHistoryFilter(query: Record<string, unknown>):
   const kind = recentHistoryKinds.find((item) => item === query.kind);
   const measurement = kind === "temperature" || kind === "humidity" || kind === "luminosity";
   if(query.plantId !== undefined && (kind !== "moisture" || !validDatabaseId(query.plantId))) return null;
-  if(query.zoneId !== undefined && (!measurement || !validDatabaseId(query.zoneId) ||
-    query.boardName !== undefined || query.zoneNumber !== undefined || query.sensorNumber !== undefined)) return null;
+  if(query.zoneId !== undefined && ((!measurement && kind !== "equipment") || !validDatabaseId(query.zoneId) ||
+    query.boardId !== undefined || query.boardName !== undefined || query.zoneNumber !== undefined ||
+    query.sensorNumber !== undefined)) return null;
   if(query.boardId !== undefined && ((kind !== "window" && kind !== "equipment") || !validDatabaseId(query.boardId))) return null;
   if(query.position !== undefined && (kind !== "window" || !validDatabaseId(query.boardId) ||
     !historyWindowPositions.some((position) => position === query.position))) return null;
@@ -62,7 +64,8 @@ export function parseRecentHistoryFilter(query: Record<string, unknown>):
       (!measurement || !validBoardName(query.boardName))))) return null;
   if(query.sensorNumber !== undefined && (!validSourceNumber(query.sensorNumber) ||
     !measurement || !validBoardName(query.boardName) || query.zoneNumber !== undefined)) return null;
-  if(query.equipment !== undefined && (kind !== "equipment" || !validDatabaseId(query.boardId) ||
+  if(query.equipment !== undefined && (kind !== "equipment" ||
+    (!validDatabaseId(query.boardId) && !validDatabaseId(query.zoneId)) ||
     !historyEquipment.some((item) => item === query.equipment))) return null;
   if(kind === "moisture" && validDatabaseId(query.plantId))
     return { kind, selection: { kind, plantId: query.plantId } };
@@ -71,6 +74,9 @@ export function parseRecentHistoryFilter(query: Record<string, unknown>):
   if(kind === "equipment" && validDatabaseId(query.boardId))
     return { kind, selection: { kind, boardId: query.boardId,
       zoneNumber: validSourceNumber(query.zoneNumber) ? query.zoneNumber : undefined,
+      equipment: historyEquipment.find((item) => item === query.equipment) } };
+  if(kind === "equipment" && validDatabaseId(query.zoneId))
+    return { kind, selection: { kind, zoneId: query.zoneId,
       equipment: historyEquipment.find((item) => item === query.equipment) } };
   if((kind === "temperature" || kind === "humidity" || kind === "luminosity") && validDatabaseId(query.zoneId))
     return { kind, selection: { kind, zoneId: query.zoneId } };
@@ -96,8 +102,8 @@ const recentSources: Readonly<Record<string, string>> = {
   humidity: recentRows("humidity", "id, device, sensor, zone, zone_id, value, device_time, received_at", "device, sensor, zone", "received_at"),
   luminosity: recentRows("luminosity", "id, device, sensor, zone, zone_id, value, device_time, received_at", "device, sensor, zone", "received_at"),
   moisture: recentRows("plant_moisture", "id, device, plant, plant_id, value, moisture_percent, watering_attempt, device_time, received_at", "device, plant", "received_at"),
-  equipment: recentRows("equipment_state_readings", "id, board_id, zone_number, equipment, state, stage, device_time, received_at",
-    "board_id, zone_number, equipment", "received_at"),
+  equipment: recentRows("equipment_state_readings", "id, board_id, zone_number, zone_id, equipment, state, stage, device_time, received_at",
+    "board_id, zone_number, zone_id, equipment", "received_at"),
   window: recentRows("window_position_readings", "id, board_id, position, state, device_time, received_at", "board_id, position", "received_at"),
   connection: recentRows("connection_events", "id, device, event, at", "device", "at"),
   alert: `SELECT a.id, a.kind, a.category, a.message, a.alarm_id, a.board_id, a.device_id,
@@ -163,9 +169,10 @@ export async function* downloadHistory(
       }
       if(selection?.kind === "equipment" && source.kind === "equipment")
       {
-        parameters.push(selection.boardId);
-        let filter = "board_id = $3::bigint";
-        if(selection.zoneNumber !== undefined)
+        const byZone = "zoneId" in selection;
+        parameters.push(byZone ? selection.zoneId : selection.boardId);
+        let filter = byZone ? "zone_id = $3::bigint" : "board_id = $3::bigint";
+        if(!byZone && selection.zoneNumber !== undefined)
         {
           parameters.push(selection.zoneNumber);
           filter += ` AND zone_number = $${parameters.length}::integer`;
@@ -176,8 +183,8 @@ export async function* downloadHistory(
           filter += ` AND equipment = $${parameters.length}::text`;
         }
         recentSql = recentRows("equipment_state_readings",
-          "id, board_id, zone_number, equipment, state, stage, device_time, received_at",
-          "board_id, zone_number, equipment", "received_at", filter);
+          "id, board_id, zone_number, zone_id, equipment, state, stage, device_time, received_at",
+          byZone ? "zone_id, equipment" : "board_id, zone_number, zone_id, equipment", "received_at", filter);
       }
       if(selection && (selection.kind === "temperature" || selection.kind === "humidity" || selection.kind === "luminosity") &&
         source.kind === selection.kind)

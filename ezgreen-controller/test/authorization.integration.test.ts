@@ -4626,6 +4626,23 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       ]);
       expect(await equipmentRows(`boardId=${otherBoard}&zoneNumber=0`)).toEqual([]);
       expect(await equipmentRows(`boardId=${board}&zoneNumber=2147483647`)).toEqual([]);
+      const oldEquipmentZone: string = (await pool.query(`INSERT INTO zones (name, board_id, zone_number, deleted_at)
+        VALUES ('recent-old-zone', $1, 3, now()) RETURNING id`, [board])).rows[0].id;
+      const newEquipmentZone: string = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('recent-new-zone', $1, 3) RETURNING id`, [board])).rows[0].id;
+      await pool.query(`INSERT INTO equipment_state_readings
+        (board_id, zone_number, zone_id, equipment, state, device_time, received_at)
+        VALUES ($1, 3, $2, 'fan', 'off', 1, now() - interval '8 days'),
+          ($1, 3, $3, 'fan', 'on', 2, now() - interval '8 days'),
+          ($1, 3, $2, 'fan', 'on', 3, now() - interval '1 day'),
+          ($1, 3, NULL, 'fan', 'off', 4, now() - interval '1 day'),
+          ($4, 4, $2, 'fan', 'on', 5, now() - interval '7 days 1 hour')`,
+        [board, oldEquipmentZone, newEquipmentZone, otherBoard]);
+      expect(await equipmentRows(`zoneId=${oldEquipmentZone}&equipment=fan`))
+        .toEqual([[board, 3, "fan", "on"], [otherBoard, 4, "fan", "on"]]);
+      expect(await equipmentRows(`zoneId=${newEquipmentZone}`)).toEqual([[board, 3, "fan", "on"]]);
+      expect((await app.inject({ method: "GET", headers,
+        url: `/internal/history/recent?kind=equipment&zoneId=${oldEquipmentZone}&boardId=${board}` })).statusCode).toBe(400);
       for(const table of ["humidity", "luminosity"])
         await pool.query(`INSERT INTO ${table} (device, sensor, zone, value, device_time, received_at)
           VALUES ('recent-history-board', 2, NULL, 11, 1, now() - interval '8 days'),
