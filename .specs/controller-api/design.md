@@ -724,6 +724,18 @@ checks it against that latest reading right away. An edit that changes the
 measurement closes any open alert for the old measurement before checking the
 new one.
 
+`POST /internal/alarms` creates an enabled alarm, and
+`PUT /internal/alarms/{id}` replaces its settings without changing its enabled
+state. Both accept `name`, `measurement`, `low`, `high`, and either `zoneId`
+for temperature, humidity, or luminosity or `plantId` for moisture. Values are
+finite and must remain ordered at database precision. Humidity and moisture
+are 0–100 percent, luminosity is nonnegative, and temperature has no assumed
+sensor-model bounds. The user chooses the acceptable temperature range, and
+zone readings are the board's averages. Active resources are required. The
+latest captured reading is rechecked transactionally; changing the target
+closes its old alert as `alarm_target_changed`. Historical alerts retain their
+original measurement (migration 031).
+
 `DELETE /internal/alarms/{id}` allows ADMIN and USER to soft-delete an active
 alarm and close its open alert in the same database transaction, with closing
 reason `alarm_deleted`. `POST /internal/alarms/{id}/disable` similarly disables
@@ -741,8 +753,7 @@ lock and the alarm row lock serialize concurrent readings and disable/delete.
 Delayed readings are checked against the latest stored value, so they cannot
 reverse a newer alert state. Unidentified readings do not trigger resource
 alarms. New alerts use category `custom_alarms`; matching readings publish
-alert refreshes after commit. Creating and editing alarms and mobile
-notification delivery remain.
+alert refreshes after commit. Mobile notification delivery remains.
 
 Moisture readings are volts, whereas moisture-alarm ranges are percentages.
 The parser captures the initialized dry/wet calibration with identified

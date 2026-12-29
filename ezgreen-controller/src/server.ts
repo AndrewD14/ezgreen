@@ -177,7 +177,7 @@ function zoneReadingLive(
 
 const alertColumns = `a.id, a.kind, a.category, a.message, a.alarm_id AS "alarmId",
   a.board_id AS "boardId", a.device_id AS "deviceId", a.plant_id AS "plantId",
-  a.zone_id AS "zoneId", alarms.measurement, a.reading_value AS "readingValue",
+  a.zone_id AS "zoneId", COALESCE(a.alarm_measurement, alarms.measurement) AS measurement, a.reading_value AS "readingValue",
   CASE WHEN a.kind = 'alarm' AND a.plant_id IS NOT NULL AND NOT a.moisture_verified
     THEN 'moisture_calibration_unavailable' END AS "evaluationIssue",
   a.range_low AS "rangeLow", a.range_high AS "rangeHigh",
@@ -197,6 +197,50 @@ function validUtcTimestamp(value: unknown): value is string
 function isRecord(value: unknown): value is Record<string, unknown>
 {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+interface AlarmInput
+{
+  name: string;
+  target: AlarmReading;
+  low: number;
+  high: number;
+}
+
+function parseAlarmInput(body: unknown): AlarmInput | null
+{
+  if(!isRecord(body) || Object.keys(body).some((key) =>
+    !["name", "measurement", "zoneId", "plantId", "low", "high"].includes(key)) ||
+    typeof body.name !== "string" || !body.name.trim() || body.name.includes("\0") ||
+    (body.measurement !== "temperature" && body.measurement !== "humidity" &&
+      body.measurement !== "luminosity" && body.measurement !== "moisture") ||
+    typeof body.low !== "number" || typeof body.high !== "number") return null;
+  const low = Math.fround(body.low);
+  const high = Math.fround(body.high);
+  if(!Number.isFinite(body.low) || !Number.isFinite(body.high) || !Number.isFinite(low) ||
+    !Number.isFinite(high) || low >= high) return null;
+  if((body.measurement === "humidity" || body.measurement === "moisture") &&
+    (body.low < 0 || body.high > 100)) return null;
+  if(body.measurement === "luminosity" && body.low < 0) return null;
+  const resource = body.measurement === "moisture" ? "plant" : "zone";
+  const id = resource === "plant" ? body.plantId : body.zoneId;
+  const other = resource === "plant" ? body.zoneId : body.plantId;
+  if(!validDatabaseId(id) || (other !== undefined && other !== null)) return null;
+  return { name: body.name.trim(), target: { measurement: body.measurement, resource, id }, low, high };
+}
+
+function alarmTarget(row: { measurement: AlarmReading["measurement"]; plant_id: string | null; zone_id: string | null }): AlarmReading
+{
+  if(row.measurement === "moisture" && validDatabaseId(row.plant_id))
+    return { measurement: row.measurement, resource: "plant", id: row.plant_id };
+  if(row.measurement !== "moisture" && validDatabaseId(row.zone_id))
+    return { measurement: row.measurement, resource: "zone", id: row.zone_id };
+  throw new Error("Invalid alarm resource");
+}
+
+function alarmTargetKey(target: AlarmReading): string
+{
+  return `${target.resource}:${target.id}:${target.measurement}`;
 }
 
 function validParserNotificationEnvelope(value: unknown): boolean
@@ -1292,6 +1336,118 @@ export async function createServer(
       return reply;
     }
   });
+  async function saveAlarm(request: FastifyRequest<{ Params: { id?: string } }>, reply: FastifyReply)
+  {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const id = request.params.id;
+    const input = parseAlarmInput(request.body);
+    if((id !== undefined && !validDatabaseId(id)) || !input)
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid alarm settings" } });
+    let client: pg.PoolClient | undefined;
+    let transaction = false;
+    let discard = false;
+    try
+    {
+      client = await pool.connect();
+      await client.query("BEGIN");
+      transaction = true;
+      let previous: AlarmReading | undefined;
+      if(id !== undefined)
+      {
+        const found = await client.query<{
+          measurement: AlarmReading["measurement"]; plant_id: string | null; zone_id: string | null;
+        }>("SELECT measurement, plant_id, zone_id FROM alarms WHERE id = $1::bigint AND deleted_at IS NULL", [id]);
+        if(!found.rows[0])
+        {
+          await client.query("ROLLBACK");
+          transaction = false;
+          return reply.code(404).send({ error: { code: "not_found", message: "Active alarm not found" } });
+        }
+        previous = alarmTarget(found.rows[0]);
+      }
+      const locks = [input.target, ...(previous ? [previous] : [])]
+        .sort((a, b) => alarmTargetKey(a).localeCompare(alarmTargetKey(b)));
+      let lastLock: string | undefined;
+      for(const target of locks)
+      {
+        if(alarmTargetKey(target) !== lastLock)
+          await lockAlarmReading(client, target);
+        lastLock = alarmTargetKey(target);
+      }
+
+      const resource = input.target.resource === "plant" ? "plants" : "zones";
+      const active = await client.query(`SELECT id FROM ${resource} WHERE id = $1::bigint AND deleted_at IS NULL FOR UPDATE`,
+        [input.target.id]);
+      if(!active.rows[0])
+      {
+        await client.query("ROLLBACK");
+        transaction = false;
+        return reply.code(404).send({ error: { code: "not_found", message: "Active alarm resource not found" } });
+      }
+      let alertChanged = false;
+      if(id !== undefined && previous)
+      {
+        const current = await client.query<{
+          measurement: AlarmReading["measurement"]; plant_id: string | null; zone_id: string | null;
+        }>("SELECT measurement, plant_id, zone_id FROM alarms WHERE id = $1::bigint AND deleted_at IS NULL FOR UPDATE", [id]);
+        if(!current.rows[0] || alarmTargetKey(alarmTarget(current.rows[0])) !== alarmTargetKey(previous))
+        {
+          await client.query("ROLLBACK");
+          transaction = false;
+          return reply.code(409).send({ error: { code: "conflict", message: "Alarm changed during edit" } });
+        }
+        if(alarmTargetKey(previous) !== alarmTargetKey(input.target))
+        {
+          await client.query(`UPDATE alerts SET alarm_measurement = $2
+            WHERE alarm_id = $1::bigint AND alarm_measurement IS NULL`, [id, previous.measurement]);
+          const closed = await client.query(`UPDATE alerts SET closed_at = now(), closing_reason = 'alarm_target_changed'
+            WHERE alarm_id = $1::bigint AND closed_at IS NULL`, [id]);
+          alertChanged = Boolean(closed.rowCount);
+        }
+      }
+      const parameters = [input.name, input.target.measurement,
+        input.target.resource === "zone" ? input.target.id : null,
+        input.target.resource === "plant" ? input.target.id : null, input.low, input.high];
+      const fields = `id, name, measurement, zone_id AS "zoneId", plant_id AS "plantId",
+        low_value AS "low", high_value AS "high", enabled`;
+      const saved = id === undefined
+        ? await client.query<{ id: string; enabled: boolean }>(`
+          INSERT INTO alarms (name, measurement, zone_id, plant_id, low_value, high_value, enabled)
+          VALUES ($1, $2, $3::bigint, $4::bigint, $5::real, $6::real, true) RETURNING ${fields}
+        `, parameters)
+        : await client.query<{ id: string; enabled: boolean }>(`
+          UPDATE alarms SET name = $1, measurement = $2, zone_id = $3::bigint, plant_id = $4::bigint,
+            low_value = $5::real, high_value = $6::real, updated_at = now()
+          WHERE id = $7::bigint AND deleted_at IS NULL RETURNING ${fields}
+        `, [...parameters, id]);
+      const alarm = saved.rows[0];
+      if(!alarm) throw new Error("Alarm disappeared during save");
+      if(alarm.enabled)
+        alertChanged = await checkReadingAlarms(client, input.target, alarm.id) || alertChanged;
+      await client.query("COMMIT");
+      transaction = false;
+      void topicHub.publish(alertChanged ? ["environment", "alert"] : ["environment"]).catch((error: unknown) => {
+        request.log.error({ err: error }, "Failed to publish alarm save refresh");
+      });
+      return reply.code(id === undefined ? 201 : 200).send(alarm);
+    }
+    catch(error)
+    {
+      discard = true;
+      if(transaction && client)
+      {
+        try { await client.query("ROLLBACK"); }
+        catch(rollbackError) { request.log.error({ err: rollbackError }, "Alarm save rollback failed"); }
+      }
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    finally { client?.release(discard); }
+  }
+  app.post<{ Params: { id?: string } }>("/internal/alarms", (request, reply) => saveAlarm(request, reply));
+  app.put<{ Params: { id: string } }>("/internal/alarms/:id", (request, reply) => saveAlarm(request, reply));
+
   async function changeAlarm(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply, action: "delete" | "disable" | "enable")
   {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
@@ -1319,11 +1475,7 @@ export async function createServer(
           transaction = false;
           return reply.code(404).send({ error: { code: "not_found", message: "Active alarm not found" } });
         }
-        if(alarm.measurement === "moisture" && validDatabaseId(alarm.plant_id))
-          target = { measurement: alarm.measurement, resource: "plant", id: alarm.plant_id };
-        else if(alarm.measurement !== "moisture" && validDatabaseId(alarm.zone_id))
-          target = { measurement: alarm.measurement, resource: "zone", id: alarm.zone_id };
-        else throw new Error("Invalid alarm resource");
+        target = alarmTarget(alarm);
         await lockAlarmReading(client, target);
       }
       const update = action === "delete" ? "deleted_at = now(), updated_at = now()" :

@@ -122,7 +122,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }, { version: "027" }, { version: "028" }, { version: "029" }, { version: "030" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }, { version: "027" }, { version: "028" }, { version: "029" }, { version: "030" }, { version: "031" }]);
       const defaultPlant = await client.query(`INSERT INTO plants (name, device, plant)
         VALUES ('default-watering', 'default-watering-board', 1) RETURNING watering_enabled`);
       expect(defaultPlant.rows).toEqual([{ watering_enabled: false }]);
@@ -251,6 +251,15 @@ describe.skipIf(!enabled)("database migrations", () =>
       await expect(client.query("INSERT INTO alerts (kind, message, alarm_id) VALUES ('alarm', 'duplicate', $1)", [alarm.rows[0].id])).rejects.toThrow();
       await client.query("UPDATE alerts SET closed_at = now(), closing_reason = 'returned' WHERE alarm_id = $1", [alarm.rows[0].id]);
       await client.query("INSERT INTO alerts (kind, message, alarm_id) VALUES ('alarm', 'new excursion', $1)", [alarm.rows[0].id]);
+      await client.query("BEGIN");
+      try
+      {
+        await client.query("ALTER TABLE alerts DROP COLUMN alarm_measurement");
+        await client.query(await readFile(join(controllerRoot, "sql", "migrations", "031_alarm_alert_measurement.sql"), "utf8"));
+        expect((await client.query("SELECT alarm_measurement FROM alerts WHERE alarm_id = $1 ORDER BY id",
+          [alarm.rows[0].id])).rows).toEqual([{ alarm_measurement: "temperature" }, { alarm_measurement: "temperature" }]);
+      }
+      finally { await client.query("ROLLBACK"); }
     }
     finally
     {

@@ -77,10 +77,10 @@ export async function checkReadingAlarms(database: Queryable, reading: AlarmRead
     }
     const opened = await database.query(`
       INSERT INTO alerts (kind, category, message, alarm_id, plant_id, zone_id, reading_value, range_low, range_high,
-        moisture_verified)
+        moisture_verified, alarm_measurement)
       SELECT 'alarm', 'custom_alarms', format('Alarm %s: reading %s is outside the range %s to %s',
         a.name, $2::real, a.low_value, a.high_value), a.id, a.plant_id, a.zone_id, $2::real, a.low_value, a.high_value,
-        a.measurement = 'moisture'
+        a.measurement = 'moisture', a.measurement
       FROM alarms a WHERE a.id = $1::bigint AND a.enabled AND a.deleted_at IS NULL
         AND ($2::real < a.low_value OR $2::real > a.high_value)
       ON CONFLICT (alarm_id) WHERE alarm_id IS NOT NULL AND closed_at IS NULL DO NOTHING

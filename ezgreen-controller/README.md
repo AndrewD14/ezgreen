@@ -364,8 +364,17 @@ Stored zone temperature, humidity, luminosity, and calibrated plant-moisture
 readings with captured resource IDs are checked against enabled custom alarms in the
 same transaction as the reading. Out-of-range values open one alert per alarm;
 an in-range value closes it. Delayed readings cannot override a newer stored
-value, and unknown identities are not inferred. Alarm creation, editing,
-and mobile notification delivery remain unimplemented. ADMIN and USER can
+value, and unknown identities are not inferred. ADMIN and USER can create an
+enabled alarm with `POST /internal/alarms` or replace its settings with
+`PUT /internal/alarms/{id}`. The JSON body has `name`, `measurement`, `low`,
+`high`, and a `zoneId` for temperature, humidity, or luminosity, or a `plantId`
+for moisture. The low value must be below the high value at database precision;
+percentages must be within 0–100, and lux cannot be negative. Temperature
+limits are chosen by the user; no sensor-model limits are assumed. Zone alarms
+check the board's averaged zone reading. Each save rechecks the latest captured
+reading, and changing the target closes its old alert first. Migration 031
+preserves the measurement shown on historical alarm alerts. Mobile
+notification delivery remains unimplemented. ADMIN and USER can
 enable an alarm with `POST /internal/alarms/{id}/enable`, which
 immediately checks its latest captured reading in the same transaction.
 Moisture readings are volts; captured dry/wet calibration converts them to a

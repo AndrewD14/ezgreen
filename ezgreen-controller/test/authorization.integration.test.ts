@@ -2574,6 +2574,151 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally { await app.close(); }
   }, 30000);
 
+  it("creates and edits alarms against current zone readings while preserving alert history", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    try
+    {
+      const user: string = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('alarm-save-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const roles = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const zone: string = (await pool.query("INSERT INTO zones (name, zone_number) VALUES ('alarm-save-zone', 1) RETURNING id")).rows[0].id;
+      await pool.query(`INSERT INTO temperature (device, zone, zone_id, value, device_time)
+        VALUES ('alarm-save-board', 1, $1, 64, 1)`, [zone]);
+      await pool.query(`INSERT INTO humidity (device, zone, zone_id, value, device_time)
+        VALUES ('alarm-save-board', 1, $1, 90, 1)`, [zone]);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`, { headers });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["environment", "alert"] }));
+      await subscribed;
+      const messages: object[] = [];
+      socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+      const body = { name: " Cold ", measurement: "temperature", zoneId: zone, low: 65, high: 80 };
+      const create = (payload: object, requestHeaders = headers) =>
+        app.inject({ method: "POST", url: "/internal/alarms", headers: requestHeaders, payload });
+      const edit = (id: string, payload: object) =>
+        app.inject({ method: "PUT", url: `/internal/alarms/${id}`, headers, payload });
+      expect((await app.inject({ method: "POST", url: "/internal/alarms", payload: body })).statusCode).toBe(401);
+      for(const invalid of [
+        { ...body, low: 80 }, { ...body, low: 1, high: 1.000000001 },
+        { ...body, low: 1e100 }, { ...body, measurement: "humidity", low: -1 },
+        { ...body, measurement: "humidity", high: 101 }, { ...body, measurement: "luminosity", low: -1 },
+        { ...body, plantId: "1" }, { ...body, extra: true },
+      ]) expect((await create(invalid)).statusCode).toBe(400);
+      expect((await create({ ...body, zoneId: "9223372036854775807" })).statusCode).toBe(404);
+      const result = await create(body);
+      expect(result.statusCode).toBe(201);
+      expect(result.json()).toMatchObject({ name: "Cold", measurement: "temperature", zoneId: zone,
+        plantId: null, low: 65, high: 80, enabled: true });
+      const alarm: string = result.json().id;
+      expect((await pool.query("SELECT reading_value, alarm_measurement FROM alerts WHERE alarm_id = $1 AND closed_at IS NULL",
+        [alarm])).rows).toEqual([{ reading_value: 64, alarm_measurement: "temperature" }]);
+      await vi.waitFor(() => expect(messages).toEqual([
+        { type: "refresh", topic: "environment" }, { type: "refresh", topic: "alert" },
+      ]));
+      expect((await edit(alarm, { ...body, low: 60 })).statusCode).toBe(200);
+      expect((await pool.query("SELECT closing_reason FROM alerts WHERE alarm_id = $1", [alarm])).rows)
+        .toEqual([{ closing_reason: "in_range" }]);
+      expect((await edit(alarm, { ...body, measurement: "humidity", low: 30, high: 80 })).statusCode).toBe(200);
+      expect((await pool.query(`SELECT alarm_measurement, reading_value, closing_reason FROM alerts
+        WHERE alarm_id = $1 ORDER BY id`, [alarm])).rows).toEqual([
+        { alarm_measurement: "temperature", reading_value: 64, closing_reason: "in_range" },
+        { alarm_measurement: "humidity", reading_value: 90, closing_reason: null },
+      ]);
+      const history = await app.inject({ method: "GET", url: "/internal/alerts/history", headers });
+      expect(history.json().alerts.filter((item: { alarmId: string }) => item.alarmId === alarm)
+        .map((item: { measurement: string }) => item.measurement)).toEqual(["humidity", "temperature"]);
+      expect((await edit(alarm, { ...body, low: 65 })).statusCode).toBe(200);
+      expect((await pool.query(`SELECT alarm_measurement, closing_reason FROM alerts WHERE alarm_id = $1 ORDER BY id`,
+        [alarm])).rows).toEqual([
+        { alarm_measurement: "temperature", closing_reason: "in_range" },
+        { alarm_measurement: "humidity", closing_reason: "alarm_target_changed" },
+        { alarm_measurement: "temperature", closing_reason: null },
+      ]);
+      await pool.query(`ALTER TABLE alerts ADD CONSTRAINT alarm_save_test_reject
+        CHECK (alarm_id IS DISTINCT FROM ${alarm}::bigint OR closing_reason IS DISTINCT FROM 'alarm_target_changed') NOT VALID`);
+      try
+      {
+        expect((await edit(alarm, { ...body, measurement: "humidity", low: 30 })).statusCode).toBe(503);
+        expect((await pool.query("SELECT measurement FROM alarms WHERE id = $1", [alarm])).rows)
+          .toEqual([{ measurement: "temperature" }]);
+        expect((await pool.query("SELECT count(*)::int AS count FROM alerts WHERE alarm_id = $1 AND closed_at IS NULL",
+          [alarm])).rows[0].count).toBe(1);
+      }
+      finally { await pool.query("ALTER TABLE alerts DROP CONSTRAINT alarm_save_test_reject"); }
+      expect((await app.inject({ method: "POST", url: `/internal/alarms/${alarm}/disable`, headers })).statusCode).toBe(200);
+      expect((await edit(alarm, { ...body, measurement: "humidity", low: 30 })).statusCode).toBe(200);
+      expect((await pool.query("SELECT count(*)::int AS count FROM alerts WHERE alarm_id = $1 AND closed_at IS NULL",
+        [alarm])).rows[0].count).toBe(0);
+      const plant: string = (await pool.query(`INSERT INTO plants (name, device, plant)
+        VALUES ('alarm-save-plant', 'alarm-save-board', 1) RETURNING id`)).rows[0].id;
+      await pool.query(`INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, plant_id)
+        VALUES ('alarm-save-board', 1, 2.8, 0, 1, $1)`, [plant]);
+      const moisture = await create({ name: "Moisture", measurement: "moisture", plantId: plant, low: 20, high: 70 });
+      expect(moisture.statusCode).toBe(201);
+      expect((await pool.query("SELECT id FROM alerts WHERE alarm_id = $1", [moisture.json().id])).rows).toEqual([]);
+      await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
+      expect((await create(body)).statusCode).toBe(403);
+      socket.terminate();
+    }
+    finally { await app.close(); }
+  }, 30000);
+
+  it("serializes alarm creation with concurrent captured readings", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    try
+    {
+      const user: string = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('alarm-create-race-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const roles = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const zone: string = (await pool.query(`INSERT INTO zones (name, zone_number)
+        VALUES ('alarm-create-race-zone', 1) RETURNING id`)).rows[0].id;
+      const writer = await pool.connect();
+      let transaction = false;
+      try
+      {
+        await writer.query("BEGIN");
+        transaction = true;
+        await writer.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 20261228))", [`zone:${zone}:temperature`]);
+        await writer.query(`INSERT INTO temperature (device, zone, zone_id, value, device_time)
+          VALUES ('alarm-race-board', 1, $1, 64, 1)`, [zone]);
+        const request = Promise.resolve(app.inject({ method: "POST", url: "/internal/alarms",
+          headers: { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user },
+          payload: { name: "Race", measurement: "temperature", zoneId: zone, low: 65, high: 80 } }));
+        await vi.waitFor(async () => {
+          const waiting = await pool.query(`SELECT count(*)::int AS count FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'
+              AND query LIKE '%pg_advisory_xact_lock%'`);
+          expect(waiting.rows[0].count).toBeGreaterThan(0);
+        });
+        await writer.query("COMMIT");
+        transaction = false;
+        const result = await request;
+        expect(result.statusCode).toBe(201);
+        expect((await pool.query("SELECT reading_value FROM alerts WHERE alarm_id = $1 AND closed_at IS NULL",
+          [result.json().id])).rows).toEqual([{ reading_value: 64 }]);
+      }
+      finally
+      {
+        if(transaction) await writer.query("ROLLBACK");
+        writer.release();
+      }
+    }
+    finally { await app.close(); }
+  }, 30000);
+
   it("enables alarms and immediately rechecks their latest captured reading", async () =>
   {
     const pool = createPool({ ...settings, database });

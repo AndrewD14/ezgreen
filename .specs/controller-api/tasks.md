@@ -336,7 +336,7 @@ reports partial failures (API-015, API-019).
 - [ ] **CT-044 Schedules.** Automatic or manual per temperature, humidity,
   and light schedule; manual times sent only in manual mode; switching to
   automatic sends today's sun times (WEB-046, PAR-031).
-- [ ] **CT-045 Alarms.** Create, edit, enable, disable, and soft delete
+- [x] **CT-045 Alarms.** Create, edit, enable, disable, and soft delete
   alarms; check each new reading against enabled alarms; one open alert per
   alarm; re-check on create, edit, and enable; close on disable or delete
   (WEB-047, API-031).
@@ -348,7 +348,10 @@ reports partial failures (API-015, API-019).
   open alert, or enable an alarm and recheck its latest captured reading.
   Missing moisture calibration is exposed in configuration and does not change
   alert state.
-  Creation and editing remain.
+  ADMIN and USER can also create and edit alarms, atomically rechecking the
+  latest reading. Changes to measurement or resource close the old alert before
+  checking the new target. Zone alarms use the board's averaged zone reading;
+  temperature limits are user-defined rather than inferred sensor bounds.
 - [ ] **CT-046 Return windows to automatic.** The on/off setting and the
   timer at each day/night change of the window board's zone temperature
   schedule (WEB-049, API-032).
