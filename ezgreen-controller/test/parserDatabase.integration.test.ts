@@ -21,6 +21,7 @@ import { E2E_BOARDS, Simulator } from "../../ezgreen-parser/src/simulator/simula
 import { EventProcessor } from "../../ezgreen-parser/src/notifications/eventProcessor.js";
 import { NotificationClient, type ParserNotification } from "../../ezgreen-parser/src/notifications/client.js";
 import { loadSchedulePlan } from "../src/sun/schedules.ts";
+import { localDay, SunTimesUpdater } from "../src/sun/sunTimes.ts";
 import { loadBoardRegistry } from "../src/parser/boardRegistry.ts";
 import { loadPlantConfiguration } from "../src/parser/plantConfiguration.ts";
 import { loadEnvironmentConfiguration, loadEnvironmentHardware } from "../src/parser/environmentHardware.ts";
@@ -322,6 +323,66 @@ describe.skipIf(!enabled)("database migrations", () =>
     finally
     {
       await client.end();
+    }
+  }, 30000);
+
+  it("retries and replaces invalid stored sun times without overwriting usable days", async () =>
+  {
+    runScript("scripts/migrate.mjs", { ...process.env, PGDB: databases[4] });
+    const pool = new pg.Pool({ ...settings, database: databases[4] });
+    const day = (offset: number, hour: number) => {
+      const date = new Date();
+      date.setHours(hour, 0, 0, 0);
+      date.setDate(date.getDate() + offset);
+      return date;
+    };
+    const today = localDay(day(0, 12));
+    try
+    {
+      await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
+        VALUES ($1, 11.125, -13.125, 'UTC', '+00:00', 'normal', $2, $3, '{"old":true}'),
+          ($4, 11.125, -13.125, 'UTC', '+00:00', 'normal', $5, $6, '{"valid":true}'),
+          ($7, 11.125, -13.125, 'UTC', '+00:00', 'polar_night', NULL, NULL, '{"polar":true}')`,
+      [today, day(0, 18), day(0, 6), localDay(day(1, 12)), day(1, 6), day(1, 18), localDay(day(2, 12))]);
+      let invalid = true;
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+        date: today, tzid: "UTC", utc_offset: "+00:00", sun_status: "normal",
+        sunrise: day(0, invalid ? 18 : 6).toISOString(), sunset: day(0, invalid ? 6 : 18).toISOString(),
+      })));
+      vi.stubGlobal("fetch", fetchMock);
+      const updater = new SunTimesUpdater(pool, { lat: 11.125, lng: -13.125 }, { daysAhead: 3 });
+      expect(await updater.sync()).toBe(false);
+      expect((await pool.query("SELECT raw FROM sun_times WHERE lat = 11.125 AND day = $1", [today])).rows[0].raw)
+        .toEqual({ old: true });
+      invalid = false;
+      expect(await updater.sync()).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const records = await pool.query(`SELECT sun_status, raw FROM sun_times
+        WHERE lat = 11.125 AND lng = -13.125 ORDER BY day`);
+      expect(records.rows[0].raw).toMatchObject({ date: today });
+      expect(records.rows[1]).toEqual({ sun_status: "normal", raw: { valid: true } });
+      expect(records.rows[2]).toEqual({ sun_status: "polar_night", raw: { polar: true } });
+      expect(await updater.sync()).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await pool.query(`UPDATE sun_times SET sunrise = $2, sunset = $3 WHERE lat = 11.125 AND day = $1`,
+        [today, day(0, 18), day(0, 6)]);
+      let release: ((response: Response) => void) | undefined;
+      vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { release = resolve; })));
+      const updating = updater.sync();
+      await vi.waitFor(() => expect(release).toBeDefined());
+      await pool.query(`UPDATE sun_times SET sunrise = $2, sunset = $3, raw = '{"concurrent":true}'
+        WHERE lat = 11.125 AND day = $1`, [today, day(0, 7), day(0, 19)]);
+      if(!release) throw new Error("Sun-time fetch did not start");
+      release(new Response(JSON.stringify({ date: today, tzid: "UTC", utc_offset: "+00:00", sun_status: "normal",
+        sunrise: day(0, 6).toISOString(), sunset: day(0, 18).toISOString() })));
+      expect(await updating).toBe(true);
+      expect((await pool.query("SELECT raw FROM sun_times WHERE lat = 11.125 AND day = $1", [today])).rows[0].raw)
+        .toEqual({ concurrent: true });
+    }
+    finally
+    {
+      vi.unstubAllGlobals();
+      await pool.end();
     }
   }, 30000);
 

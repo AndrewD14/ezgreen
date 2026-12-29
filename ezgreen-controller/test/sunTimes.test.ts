@@ -44,7 +44,8 @@ describe("sun times", () =>
 
   function response(date: string)
   {
-    return new Response(JSON.stringify({ date, tzid: "UTC", utc_offset: "+00:00", sun_status: "normal" }));
+    return new Response(JSON.stringify({ date, tzid: "UTC", utc_offset: "+00:00", sun_status: "normal",
+      sunrise: new Date(`${date}T06:00:00`).toISOString(), sunset: new Date(`${date}T18:00:00`).toISOString() }));
   }
 
   it("requires both coordinates when sun-times fetching is configured", () =>
@@ -93,6 +94,21 @@ describe("sun times", () =>
     expect(await updater.sync()).toBe(true);
     expect(stored.has("2026-01-01")).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("retries invalid normal sun times instead of storing them", async () =>
+  {
+    const { pool, stored } = fakeDatabase();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ date: "2026-01-01", sun_status: "normal",
+        sunrise: "2026-01-01T22:00:00Z", sunset: "2026-01-01T02:00:00Z" })))
+      .mockImplementation(async (url: URL) => response(url.searchParams.get("date")!));
+    vi.stubGlobal("fetch", fetchMock);
+    const updater = new SunTimesUpdater(pool, { lat: 0, lng: 0 }, { daysAhead: 1 });
+    expect(await updater.sync()).toBe(false);
+    expect(stored.size).toBe(0);
+    expect(await updater.sync()).toBe(true);
+    expect(stored.has("2026-01-01")).toBe(true);
   });
 
   it("schedules a retry after a network failure", async () =>

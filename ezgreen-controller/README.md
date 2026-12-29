@@ -23,6 +23,8 @@ Automatic board schedules use normal sun records only when sunrise precedes
 sunset and both fall on the recorded local day. Initialization can use the
 most recent valid earlier day with a notice; daily updates leave the board's
 existing times unchanged when today's times are unavailable or invalid.
+The updater retries invalid normal records and replaces them only with valid
+responses; valid and polar records are retained.
 
 `POST /internal/zones/{id}/control` sends manual cooling, heating-stage, or
 humidifier commands for an active zone. It requires the updated parser and

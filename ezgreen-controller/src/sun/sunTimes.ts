@@ -2,8 +2,8 @@ import type pg from "pg";
 
 /**
  * Keeps the sun_times table filled for the next N days from https://api.sunrise-sunset.org/v2
- * (attribution required). Runs once a day, only fetches days that are not already stored, and
- * never deletes old rows.
+ * (attribution required). Runs once a day, fetches missing or invalid days,
+ * and never deletes old rows.
  */
 
 const DEFAULT_ENDPOINT = "https://api.sunrise-sunset.org/v2";
@@ -173,7 +173,7 @@ export class SunTimesUpdater
     await this.running;
   }
 
-  /** Fetches and stores every missing day in [today, today + daysAhead). Resolves true when nothing is missing afterwards. */
+  /** Fetches missing or invalid days in [today, today + daysAhead). */
   sync(): Promise<boolean>
   {
     if(!this.syncing)
@@ -225,7 +225,7 @@ export class SunTimesUpdater
       return true;
     }
 
-    console.info(`[sun] fetching ${missing.length} missing day(s) for ${this.settings.lat},${this.settings.lng}`);
+    console.info(`[sun] fetching ${missing.length} missing or invalid day(s) for ${this.settings.lat},${this.settings.lng}`);
 
     let failed = 0;
 
@@ -267,8 +267,10 @@ export class SunTimesUpdater
     const { rows } = await this.pool.query<{ day: string }>(
       `SELECT to_char(day, 'YYYY-MM-DD') AS day
        FROM sun_times
-       WHERE lat = $1 AND lng = $2 AND day BETWEEN $3::date AND $4::date`,
-      [this.settings.lat, this.settings.lng, from, to],
+       WHERE lat = $1 AND lng = $2 AND day BETWEEN $3::date AND $4::date
+         AND (sun_status <> 'normal' OR (sunrise IS NOT NULL AND sunset IS NOT NULL AND sunrise < sunset
+           AND (sunrise AT TIME ZONE $5)::date = day AND (sunset AT TIME ZONE $5)::date = day))`,
+      [this.settings.lat, this.settings.lng, from, to, Intl.DateTimeFormat().resolvedOptions().timeZone],
     );
 
     return new Set(rows.map((row) => row.day));
@@ -306,6 +308,16 @@ export class SunTimesUpdater
     }
 
     if(body.date !== day) throw new Error(`Response date does not match requested day ${day}`);
+    if(body.sun_status !== "normal" && body.sun_status !== "midnight_sun" && body.sun_status !== "polar_night")
+      throw new Error("Invalid sun status");
+    if(body.sun_status === "normal")
+    {
+      const sunrise = typeof body.sunrise === "string" ? new Date(body.sunrise) : new Date(NaN);
+      const sunset = typeof body.sunset === "string" ? new Date(body.sunset) : new Date(NaN);
+      if(!Number.isFinite(sunrise.getTime()) || !Number.isFinite(sunset.getTime()) ||
+        sunrise >= sunset || localDay(sunrise) !== day || localDay(sunset) !== day)
+        throw new Error(`Invalid sunrise or sunset for ${day}`);
+    }
 
     return body;
   }
@@ -343,10 +355,32 @@ export class SunTimesUpdater
          $29, $30, $31, $32,
          $33
        )
-       ON CONFLICT (day, lat, lng) DO NOTHING`,
+       ON CONFLICT (day, lat, lng) DO UPDATE SET
+         (tzid, utc_offset, sun_status, sunrise, sunset, solar_noon, day_length,
+          civil_twilight_begin, civil_twilight_end, nautical_twilight_begin, nautical_twilight_end,
+          astronomical_twilight_begin, astronomical_twilight_end,
+          golden_hour_morning_begin, golden_hour_morning_end, golden_hour_evening_begin, golden_hour_evening_end,
+          blue_hour_morning_begin, blue_hour_morning_end, blue_hour_evening_begin, blue_hour_evening_end,
+          sunrise_azimuth, sunset_azimuth, solar_noon_azimuth, solar_noon_altitude,
+          moonrise, moonset, moon_phase, moon_illumination, raw, fetched_at) =
+         (EXCLUDED.tzid, EXCLUDED.utc_offset, EXCLUDED.sun_status, EXCLUDED.sunrise, EXCLUDED.sunset,
+          EXCLUDED.solar_noon, EXCLUDED.day_length, EXCLUDED.civil_twilight_begin, EXCLUDED.civil_twilight_end,
+          EXCLUDED.nautical_twilight_begin, EXCLUDED.nautical_twilight_end,
+          EXCLUDED.astronomical_twilight_begin, EXCLUDED.astronomical_twilight_end,
+          EXCLUDED.golden_hour_morning_begin, EXCLUDED.golden_hour_morning_end,
+          EXCLUDED.golden_hour_evening_begin, EXCLUDED.golden_hour_evening_end,
+          EXCLUDED.blue_hour_morning_begin, EXCLUDED.blue_hour_morning_end,
+          EXCLUDED.blue_hour_evening_begin, EXCLUDED.blue_hour_evening_end,
+          EXCLUDED.sunrise_azimuth, EXCLUDED.sunset_azimuth, EXCLUDED.solar_noon_azimuth, EXCLUDED.solar_noon_altitude,
+          EXCLUDED.moonrise, EXCLUDED.moonset, EXCLUDED.moon_phase, EXCLUDED.moon_illumination, EXCLUDED.raw, now())
+       WHERE sun_times.sun_status = 'normal' AND
+         (sun_times.sunrise IS NULL OR sun_times.sunset IS NULL OR sun_times.sunrise >= sun_times.sunset
+          OR (sun_times.sunrise AT TIME ZONE $34)::date <> sun_times.day
+          OR (sun_times.sunset AT TIME ZONE $34)::date <> sun_times.day)`,
       [
         day, lat, lng, d.tzid, d.utc_offset, d.sun_status,
-        d.sunrise, d.sunset, d.solar_noon, d.day_length,
+        d.sun_status === "normal" && d.sunrise !== null ? new Date(d.sunrise) : d.sunrise,
+        d.sun_status === "normal" && d.sunset !== null ? new Date(d.sunset) : d.sunset, d.solar_noon, d.day_length,
         d.civil_twilight_begin, d.civil_twilight_end,
         d.nautical_twilight_begin, d.nautical_twilight_end,
         d.astronomical_twilight_begin, d.astronomical_twilight_end,
@@ -357,7 +391,7 @@ export class SunTimesUpdater
         d.solar_position?.sunrise_azimuth ?? null, d.solar_position?.sunset_azimuth ?? null,
         d.solar_position?.solar_noon_azimuth ?? null, d.solar_position?.solar_noon_altitude ?? null,
         d.moonrise, d.moonset, d.moon_phase, d.moon_illumination,
-        JSON.stringify(d),
+        JSON.stringify(d), Intl.DateTimeFormat().resolvedOptions().timeZone,
       ],
     );
   }
