@@ -4,7 +4,7 @@ import { loadPlantConfiguration } from "./plantConfiguration.ts";
 import { loadEnvironmentConfiguration } from "./environmentHardware.ts";
 import { loadWindowConfiguration } from "./windowConfiguration.ts";
 import { localDay, type SunTimesSettings } from "../sun/sunTimes.ts";
-import { loadSchedulePlan, type SchedulePlan } from "../sun/schedules.ts";
+import { loadSchedulePlan, type BoardSchedulePlan } from "../sun/schedules.ts";
 
 export interface BoardConfigurationSnapshot
 {
@@ -157,7 +157,7 @@ export class BoardConfigurationCache
     }
   }
 
-  async dailySchedules(boardId: string, now = new Date()): Promise<SchedulePlan & { plannedDay: string }>
+  async dailySchedules(boardId: string, now = new Date()): Promise<BoardSchedulePlan & { plannedDay: string }>
   {
     const plan = await loadSchedulePlan(this.pool, boardId, this.location, now, "daily");
     return { ...plan, plannedDay: localDay(now) };

@@ -116,6 +116,7 @@ describe("parser Controller client", () =>
     let auth: string | undefined;
     const plan = {
       boardId: "12", plannedDay: "2026-05-10", commands: ["Tt;1;6;20;20;40\n"],
+      zoneIdentities: [{ zone: 1, zoneId: "5" }, { zone: 2, zoneId: "6" }],
       notices: [{ zone: 2, type: "light", message: "No usable sunrise and sunset" }],
     };
     let result: unknown = plan;
@@ -140,6 +141,10 @@ describe("parser Controller client", () =>
         { ...plan, plannedDay: "2026-02-30" },
         { ...plan, commands: ["ca;1;1;1;1\n"] },
         { ...plan, commands: ["Tt;1;6;20;20;40\nsL;1;6;20;20;40\n"] },
+        { ...plan, zoneIdentities: [] },
+        { ...plan, zoneIdentities: [{ zone: 1, zoneId: "0" }] },
+        { ...plan, zoneIdentities: [{ zone: 1, zoneId: "5" }, { zone: 1, zoneId: "6" }] },
+        { ...plan, zoneIdentities: [{ zone: 1, zoneId: "5" }, { zone: 2, zoneId: "5" }] },
         { ...plan, notices: [{ zone: -1, type: "light", message: "missing" }] },
       ])
       {

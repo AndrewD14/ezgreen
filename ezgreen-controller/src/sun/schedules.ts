@@ -24,6 +24,11 @@ export interface SchedulePlan
   notices: { zone: number; type: ZoneSchedule["type"]; message: string }[];
 }
 
+export interface BoardSchedulePlan extends SchedulePlan
+{
+  zoneIdentities: { zone: number; zoneId: string }[];
+}
+
 function manualTime(time: string | null): [number, number]
 {
   const match = time?.match(/^(\d{2}):(\d{2})(?::00(?:\.0+)?)?$/);
@@ -111,11 +116,11 @@ export async function planBoardSchedules(
   location: SunTimesSettings | null,
   now: Date,
   purpose: "initialization" | "daily",
-): Promise<SchedulePlan>
+): Promise<BoardSchedulePlan>
 {
   validateScheduleRequest(boardId, location, now);
-  const schedules = await client.query<ZoneSchedule>(`
-    SELECT z.zone_number AS zone, s.schedule_type AS type, s.mode,
+  const schedules = await client.query<ZoneSchedule & { zoneId: string }>(`
+    SELECT z.zone_number AS zone, z.id::text AS "zoneId", s.schedule_type AS type, s.mode,
            s.manual_day_start::text AS "manualDayStart", s.manual_night_start::text AS "manualNightStart"
     FROM zones z JOIN zone_schedules s ON s.zone_id = z.id
     WHERE z.board_id = $1 AND z.deleted_at IS NULL
@@ -129,7 +134,9 @@ export async function planBoardSchedules(
       AND (sunrise AT TIME ZONE $4)::date = day AND (sunset AT TIME ZONE $4)::date = day
     ORDER BY day DESC LIMIT 1
   `, [location.lat, location.lng, localDay(now), Intl.DateTimeFormat().resolvedOptions().timeZone]) : { rows: [] };
-  return planSchedules(schedules.rows, sunDays.rows, now, purpose);
+  const identities = new Map(schedules.rows.map((schedule) => [schedule.zone, schedule.zoneId]));
+  return { ...planSchedules(schedules.rows, sunDays.rows, now, purpose),
+    zoneIdentities: [...identities].map(([zone, zoneId]) => ({ zone, zoneId })) };
 }
 
 /** Loads one consistent configuration snapshot. This does not send commands. */
@@ -139,7 +146,7 @@ export async function loadSchedulePlan(
   location: SunTimesSettings | null,
   now: Date,
   purpose: "initialization" | "daily",
-): Promise<SchedulePlan>
+): Promise<BoardSchedulePlan>
 {
   validateScheduleRequest(boardId, location, now);
 

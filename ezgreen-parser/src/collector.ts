@@ -583,6 +583,10 @@ export class Collector extends EventEmitter<CollectorEvents>
           if(!command.endsWith("\n") || /[\r\0]/.test(command) || command.slice(0, -1).includes("\n") ||
             !parsed || !["environment.temperatureSchedule", "environment.humiditySchedule", "environment.lightSchedule"]
               .includes(parsed.name)) throw new Error("Controller returned an invalid daily schedule command");
+          const zone = parsed.args[0];
+          const identity = plan.zoneIdentities.find((item) => item.zone === zone);
+          if(!identity || state.zoneIdentities.get(identity.zone) !== identity.zoneId)
+            throw new Error("Daily schedule zone identity does not match the initialized board");
         }
         const notices = plan.notices.map((notice) => `Zone ${notice.zone} ${notice.type}: ${notice.message}`);
         for(const command of plan.commands)
@@ -592,6 +596,10 @@ export class Collector extends EventEmitter<CollectorEvents>
             throw new Error("Board disconnected or was disabled during the daily schedule update");
           if(plan.plannedDay !== localDay(new Date()))
             throw new Error("Daily schedule plan is no longer for today");
+          const zone = parseCommand("environment", command)?.args[0];
+          const identity = plan.zoneIdentities.find((item) => item.zone === zone);
+          if(!identity || state.zoneIdentities.get(identity.zone) !== identity.zoneId)
+            throw new Error("Daily schedule zone identity changed during the update");
           sending = true;
           await this.initializationExchange(config.name, state, command, "acknowledged");
           sending = false;

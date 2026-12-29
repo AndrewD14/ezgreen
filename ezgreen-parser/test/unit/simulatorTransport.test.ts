@@ -291,11 +291,13 @@ describe("simulator transport", () =>
     const plannedDay = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     const loadDailySchedules = vi.fn(async () => ({
       boardId: "1", plannedDay, commands: ["Tt;1;6;20;20;40\n", "sL;1;6;20;20;40\n"], notices: [],
+      zoneIdentities: [{ zone: 1, zoneId: "10" }],
     }));
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 500,
       loadConfiguration: async () => ({
-        boardId: "1", boardType: "environment", commands: [], notices: [], zoneIdentities: [], moistureIdentities: [],
+        boardId: "1", boardType: "environment", commands: ["az;1\n"], notices: [],
+        zoneIdentities: [{ zone: 1, zoneId: "10" }], moistureIdentities: [],
         plannedDay, staleSchedule: false,
       }),
       loadDailySchedules,
@@ -318,35 +320,47 @@ describe("simulator transport", () =>
       peer.write("ready\n");
       await vi.waitFor(() => expect(commands).toHaveLength(1));
       peer.write("ok\n");
-      await vi.waitFor(() => expect(commands[1]).toBe("dn"));
+      await vi.waitFor(() => expect(commands[1]).toBe("az;1"));
+      peer.write("ok\n");
+      await vi.waitFor(() => expect(commands[2]).toBe("dn"));
       peer.write("ok\ncfgok\n");
       await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
 
       await collector.command("environment", "Tt;1;7;0;19;0");
-      await vi.waitFor(() => expect(commands).toHaveLength(3));
+      await vi.waitFor(() => expect(commands).toHaveLength(4));
       const update = collector.syncDailySchedules();
       await expect(collector.command("environment", "Ht;1;7;0;19;0")).rejects.toMatchObject({ code: "busy" });
       expect(loadDailySchedules).not.toHaveBeenCalled();
       peer.write("ok\n");
-      await vi.waitFor(() => expect(commands[3]).toBe("Tt;1;6;20;20;40"));
-      expect(commands).toHaveLength(4);
+      await vi.waitFor(() => expect(commands[4]).toBe("Tt;1;6;20;20;40"));
+      expect(commands).toHaveLength(5);
       peer.write("ok\n");
-      await vi.waitFor(() => expect(commands[4]).toBe("sL;1;6;20;20;40"));
+      await vi.waitFor(() => expect(commands[5]).toBe("sL;1;6;20;20;40"));
       peer.write("ok\n");
       await update;
       expect(loadDailySchedules).toHaveBeenCalledOnce();
       loadDailySchedules.mockResolvedValueOnce({
         boardId: "1", plannedDay: "2000-01-01", commands: ["Tt;1;6;20;20;40\n"], notices: [],
+        zoneIdentities: [{ zone: 1, zoneId: "10" }],
       });
       await collector.syncDailySchedules();
-      expect(commands).toHaveLength(5);
+      expect(commands).toHaveLength(6);
       expect(errors).toHaveBeenCalledWith(expect.objectContaining({
         message: expect.stringContaining("different board or day"),
       }));
-      const timedOut = collector.syncDailySchedules();
-      await vi.waitFor(() => expect(commands).toHaveLength(6));
-      await timedOut;
+      loadDailySchedules.mockResolvedValueOnce({
+        boardId: "1", plannedDay, commands: ["Tt;1;6;20;20;40\n", "sL;2;6;20;20;40\n"], notices: [],
+        zoneIdentities: [{ zone: 1, zoneId: "10" }, { zone: 2, zoneId: "11" }],
+      });
+      await collector.syncDailySchedules();
       expect(commands).toHaveLength(6);
+      expect(errors).toHaveBeenCalledWith(expect.objectContaining({
+        state: "failed", message: expect.stringContaining("zone identity does not match"),
+      }));
+      const timedOut = collector.syncDailySchedules();
+      await vi.waitFor(() => expect(commands).toHaveLength(7));
+      await timedOut;
+      expect(commands).toHaveLength(7);
       expect(initializationStatus).toHaveBeenCalledWith(expect.objectContaining({ state: "failed" }));
       reader.close();
     }
@@ -371,7 +385,7 @@ describe("simulator transport", () =>
         plannedDay, staleSchedule: false,
       }),
       loadDailySchedules: async () => ({
-        boardId: "1", plannedDay, commands: [],
+        boardId: "1", plannedDay, commands: [], zoneIdentities: [],
         notices: [{ zone: 1, type: "temperature", message: "No usable sunrise and sunset" }],
       }),
       configs: [{ name: "environment", boardId: "1", boardType: "environment",

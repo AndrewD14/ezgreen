@@ -157,8 +157,10 @@ outside it. Multiple Controller instances and external configuration writers
 are not supported.
 
 Authenticated `GET /internal/parser/boards/{id}/daily-schedules` returns the
-board ID, planned local day, automatic schedule commands using today's sun times, and notices
-identifying any unavailable sun times. Manual schedules and prior-day fallback
+board ID, planned local day, automatic schedule commands using today's sun times,
+captured zone identities, and notices identifying any unavailable sun times.
+The parser rejects the entire plan before sending if any command's zone
+identity differs from the initialized board snapshot. Manual schedules and prior-day fallback
 are excluded. The plan is read from a consistent database snapshot; an
 unavailable database or board returns an error. Only normal sun records with
 sunrise before sunset and both times on their stored server-local day are
@@ -170,6 +172,8 @@ signals alert topics after commit. Configured recovery journals retain outcomes
 during outages; refresh delivery remains best-effort. Future schedule mutations need coordination with daily delivery
 to prevent a stale automatic plan from overwriting a newly selected manual
 schedule.
+Deploy the updated Controller before the parser: the parser requires zone
+identities in daily plans and rejects older responses without them.
 
 The parser consumes these plans at initialization and sends status outcomes
 and notices to the Controller. The Controller records the latest status,

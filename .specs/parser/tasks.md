@@ -201,7 +201,9 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   serial open and has a local-time 02:00 clock-sync scheduler with simulator
   coverage. Initialization delivers the planned schedules. The Controller
   exposes an authenticated daily schedule plan, and the parser validates and
-  sends the plan sequentially after earlier replies. PostgreSQL-to-simulator
+  sends the plan sequentially after earlier replies. Plans carry zone IDs and
+  are rejected before sending when a zone differs from the initialized board.
+  PostgreSQL-to-simulator
   coverage verifies that manual schedules are not sent. The Controller persists
   alerts for missing sun times and delivery failures, and closes them after a
   clean update. Configured recovery journals retain status events across

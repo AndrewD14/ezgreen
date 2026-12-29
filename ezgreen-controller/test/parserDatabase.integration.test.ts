@@ -423,10 +423,11 @@ describe.skipIf(!enabled)("database migrations", () =>
         new Date(2026, 4, 10, 9, 0), new Date(2026, 4, 10, 18, 0),
       ]);
       const current = await loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "initialization");
-      expect(current).toEqual({ commands: ["Ht;1;7;15;20;45\n", "Tt;1;6;20;20;40\n"], notices: [] });
+      const zoneIdentities = [{ zone: 1, zoneId: zone.rows.find((row) => row.zone_number === 1).id }];
+      expect(current).toEqual({ commands: ["Ht;1;7;15;20;45\n", "Tt;1;6;20;20;40\n"], notices: [], zoneIdentities });
       const cache = new BoardConfigurationCache(pool, { lat: 1, lng: 2 }, () => {});
       expect(await cache.dailySchedules(boardId, now)).toEqual({
-        commands: ["Tt;1;6;20;20;40\n"], notices: [], plannedDay: "2026-05-10",
+        commands: ["Tt;1;6;20;20;40\n"], notices: [], zoneIdentities, plannedDay: "2026-05-10",
       });
       for(const [status, sunrise, sunset] of [
         ["normal", new Date(2026, 4, 10, 20), new Date(2026, 4, 10, 6)],

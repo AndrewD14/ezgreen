@@ -85,7 +85,8 @@ describe("controller service", () =>
     const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
     const parserSecret = "parser-secret-for-controller-tests-012345";
     const cache = new BoardConfigurationCache(pool, null, () => {});
-    const plan = { commands: ["Tt;1;6;20;20;40\n"], notices: [], plannedDay: "2026-05-10" };
+    const plan = { commands: ["Tt;1;6;20;20;40\n"], zoneIdentities: [{ zone: 1, zoneId: "5" }],
+      notices: [], plannedDay: "2026-05-10" };
     const dailySchedules = vi.spyOn(cache, "dailySchedules").mockResolvedValue(plan);
     const app = await createServer(pool, "x".repeat(32), pool, null, parserSecret, pool, cache);
     try

@@ -198,6 +198,10 @@ duplicate device numbers for the same type fail the plan. I2C addresses use
 two hexadecimal characters, optionally prefixed by `0x`. Missing required
 settings or schedules fail the plan. Review the planners and simulator against
 the hardware before deployment.
+Daily plans include captured zone identities. Before sending any daily
+schedule, the parser verifies every command against the currently initialized
+board's identities and checks again during delivery. An identity mismatch
+fails the update instead of applying a schedule to a reused zone number.
 
 The window board requests configuration with `ready`; resend its saved
 settings, with an `ok` received for each command. The reference does not

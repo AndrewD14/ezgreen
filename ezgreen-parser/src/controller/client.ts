@@ -40,6 +40,7 @@ export interface DailySchedulePlan
   boardId: string;
   plannedDay: string;
   commands: string[];
+  zoneIdentities: { zone: number; zoneId: string }[];
   notices: { zone: number; type: "temperature" | "humidity" | "light"; message: string }[];
 }
 
@@ -156,8 +157,21 @@ export class ParserControllerClient
       throw error;
     }
     if(!isRecord(body) || body.boardId !== boardId || !validDay(body.plannedDay) ||
-      !Array.isArray(body.commands) || !Array.isArray(body.notices))
+      !Array.isArray(body.commands) || !Array.isArray(body.notices) || !Array.isArray(body.zoneIdentities))
       throw new Error("Controller returned an invalid daily schedule plan");
+    const zones = new Set<number>();
+    const zoneIds = new Set<string>();
+    const zoneIdentities: DailySchedulePlan["zoneIdentities"] = [];
+    const rawZoneIdentities: unknown[] = body.zoneIdentities;
+    for(const identity of rawZoneIdentities)
+    {
+      if(!isRecord(identity) || typeof identity.zone !== "number" || !Number.isSafeInteger(identity.zone) ||
+        identity.zone < 0 || !validDatabaseId(identity.zoneId) || zones.has(identity.zone) || zoneIds.has(identity.zoneId))
+        throw new Error("Controller returned invalid daily schedule identities");
+      zones.add(identity.zone);
+      zoneIds.add(identity.zoneId);
+      zoneIdentities.push({ zone: identity.zone, zoneId: identity.zoneId });
+    }
     const commands: string[] = [];
     const rawCommands: unknown[] = body.commands;
     for(const line of rawCommands)
@@ -167,6 +181,8 @@ export class ParserControllerClient
       const command = parseCommand("environment", line);
       if(!command || !["environment.temperatureSchedule", "environment.humiditySchedule", "environment.lightSchedule"]
         .includes(command.name)) throw new Error("Controller returned an invalid daily schedule command");
+      if(typeof command.args[0] !== "number" || !zones.has(command.args[0]))
+        throw new Error("Controller returned an invalid daily schedule identity");
       commands.push(line);
     }
     const notices: DailySchedulePlan["notices"] = [];
@@ -178,7 +194,7 @@ export class ParserControllerClient
         typeof notice.message !== "string") throw new Error("Controller returned an invalid daily schedule notice");
       notices.push({ zone: notice.zone, type: notice.type, message: notice.message });
     }
-    return { boardId, plannedDay: body.plannedDay, commands, notices };
+    return { boardId, plannedDay: body.plannedDay, commands, zoneIdentities, notices };
   }
 
   async configuration(boardId: string, boardType: BoardType): Promise<BoardConfigurationSnapshot>
