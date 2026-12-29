@@ -368,7 +368,7 @@ reports partial failures (API-015, API-019).
   having no board in the same database change; device disable sends the
   type's remove command and enable sends its add command; Test; calibration;
   board-wide settings (WEB-080–089, API-023, API-024, API-033).
-  Progress: ADMIN can test an eligible moisture sensor through its assigned
+  Progress: ADMIN can register a board for discovery, and can test an eligible moisture sensor through its assigned
   plant, or a humidity/temperature or luminosity sensor through its active zone,
   with reply, board-error, timeout, and disconnect outcomes. Tests reject
   incomplete sensor hardware locations before contacting the parser. ADMIN can

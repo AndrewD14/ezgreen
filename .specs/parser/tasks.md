@@ -381,6 +381,10 @@ requests. Database integration tests live in `ezgreen-controller`.
   other boards.
 - [ ] **PT-100** Registry changes returned by the Controller/API take effect
   without a restart.
+  Progress: a PostgreSQL-backed Controller registration is discovered and
+  initialized by a running parser against a simulator. Parser tests also cover
+  changing, disabling, and removing registry entries; full Controller-backed
+  coverage of those changes remains.
 
 End-to-end tests that cover the whole system are in the
 [website tasks](../website/tasks.md) and [mobile tasks](../mobile/tasks.md).
