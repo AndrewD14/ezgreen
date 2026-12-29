@@ -159,6 +159,9 @@ describe("controller parser diagnostics", () =>
         : mode === "bad-output"
         ? JSON.stringify({ boards: [{ device: "board", path: "path", status: "connected", wasConnected: true,
           maintenanceDisabled: false, outputStatus: "unknown", readings: [], errors: [] }], controllerState: "connected" })
+        : mode === "bad-generation"
+        ? JSON.stringify({ boards: [{ device: "board", path: "path", status: "connected", wasConnected: true,
+          maintenanceDisabled: false, scheduleGeneration: "invalid", readings: [], errors: [] }], controllerState: "connected" })
         : mode === "bad-record"
         ? JSON.stringify({ boards: [{ device: "board", path: "path", status: "connected", wasConnected: true, maintenanceDisabled: false,
           readings: [{}], errors: [] }], controllerState: "connected" })
@@ -180,6 +183,8 @@ describe("controller parser diagnostics", () =>
       mode = "bad-initialization";
       await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("Invalid parser diagnostics response");
       mode = "bad-output";
+      await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("Invalid parser diagnostics response");
+      mode = "bad-generation";
       await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("Invalid parser diagnostics response");
       mode = "duplicate";
       await expect(readParserDiagnostics(url, parserSecret)).rejects.toThrow("Invalid parser diagnostics response");

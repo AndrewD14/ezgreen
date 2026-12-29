@@ -94,9 +94,11 @@ export async function storeParserStatus(
       [event.eventId, board.id, event.component, event.state, event.at]);
     if(event.scheduleObservation)
       await client.query(`INSERT INTO parser_schedule_observations
-        (event_id, board_id, component, observed_at, temperatures)
-        VALUES ($1::uuid, $2::bigint, $3, $4::timestamptz, $5::jsonb)`,
-      [event.eventId, board.id, event.component, event.at, JSON.stringify(event.scheduleObservation.temperatures)]);
+        (event_id, board_id, component, observed_at, temperatures, generation, current_temperatures)
+        VALUES ($1::uuid, $2::bigint, $3, $4::timestamptz, $5::jsonb, $6::uuid, $7::jsonb)`,
+      [event.eventId, board.id, event.component, event.at, JSON.stringify(event.scheduleObservation.temperatures),
+        event.scheduleObservation.generation ?? null,
+        event.scheduleObservation.currentTemperatures ? JSON.stringify(event.scheduleObservation.currentTemperatures) : null]);
     if(board.deleted_at)
     {
       await client.query("COMMIT");

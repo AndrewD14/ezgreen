@@ -70,7 +70,9 @@ describe("recovery records", () =>
       { id: randomUUID(), type: "status", record: {
         device: "board", component: "dailySchedule", state: "updated", message: null, notices: ["Fallback"],
         at: "2026-01-02T03:04:06Z",
-        scheduleObservation: { boardId: "5", temperatures: [{ zone: 1, zoneId: "7", dayStart: 380, nightStart: 1240 }] },
+        scheduleObservation: { boardId: "5", temperatures: [{ zone: 1, zoneId: "7", dayStart: 380, nightStart: 1240 }],
+          generation: "93a4c484-3ec9-4a40-a3bc-756464d473e2",
+          currentTemperatures: [{ zone: 1, zoneId: "7", dayStart: 380, nightStart: 1240 }] },
       } },
     ];
     for(const event of events)
@@ -93,6 +95,11 @@ describe("recovery records", () =>
       { ...event.record, state: "failed", message: "Failed" },
       { ...event.record, scheduleObservation: { ...observation, boardId: "0" } },
       { ...event.record, boardId: "6" },
+      { ...event.record, scheduleObservation: { ...observation, generation: randomUUID() } },
+      { ...event.record, scheduleObservation: { ...observation, generation: "invalid",
+        currentTemperatures: observation.temperatures } },
+      { ...event.record, scheduleObservation: { ...observation, generation: randomUUID(),
+        currentTemperatures: [{ ...observation.temperatures[0], nightStart: 1200 }] } },
       { ...event.record, scheduleObservation: { ...observation, temperatures: [
         { ...observation.temperatures[0], dayStart: 1440 },
       ] } },

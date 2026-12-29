@@ -5,17 +5,16 @@ export interface TemperatureScheduleObservation
 {
   boardId: string;
   temperatures: { zone: number; zoneId: string; dayStart: number; nightStart: number }[];
+  generation?: string;
+  currentTemperatures?: { zone: number; zoneId: string; dayStart: number; nightStart: number }[];
 }
 
-export function validTemperatureScheduleObservation(value: unknown): value is TemperatureScheduleObservation
+function validTemperatures(value: unknown): value is TemperatureScheduleObservation["temperatures"]
 {
-  if(!value || typeof value !== "object" || Array.isArray(value) ||
-    !("boardId" in value) || !validPlantId(value.boardId) ||
-    !("temperatures" in value) || !Array.isArray(value.temperatures) ||
-    Object.keys(value).some((key) => key !== "boardId" && key !== "temperatures")) return false;
+  if(!Array.isArray(value)) return false;
   const zones = new Set<number>();
   const identities = new Set<string>();
-  const temperatures: unknown[] = value.temperatures;
+  const temperatures: unknown[] = value;
   for(const item of temperatures)
   {
     if(!item || typeof item !== "object" || Array.isArray(item) ||
@@ -30,6 +29,26 @@ export function validTemperatureScheduleObservation(value: unknown): value is Te
     identities.add(item.zoneId);
   }
   return true;
+}
+
+export function validTemperatureScheduleObservation(value: unknown): value is TemperatureScheduleObservation
+{
+  if(!value || typeof value !== "object" || Array.isArray(value) ||
+    !("boardId" in value) || !validPlantId(value.boardId) ||
+    !("temperatures" in value) || !validTemperatures(value.temperatures) ||
+    Object.keys(value).some((key) => !["boardId", "temperatures", "generation", "currentTemperatures"].includes(key)))
+    return false;
+  const hasGeneration = "generation" in value;
+  const hasSnapshot = "currentTemperatures" in value;
+  if(hasGeneration !== hasSnapshot) return false;
+  if(!hasGeneration) return true;
+  if(typeof value.generation !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value.generation) ||
+    !("currentTemperatures" in value) || !validTemperatures(value.currentTemperatures)) return false;
+  const current = value.currentTemperatures;
+  return value.temperatures.every((update) => current.some((item) =>
+    item.zone === update.zone && item.zoneId === update.zoneId &&
+    item.dayStart === update.dayStart && item.nightStart === update.nightStart));
 }
 
 export function temperatureScheduleObservation(

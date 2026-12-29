@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { messageKey, parseMessage, type ErrorMessage, type ParsedMessage } from "./serial/serialProtocol.js";
 import { CommandSequencer } from "./serial/commandSequencer.js";
@@ -98,6 +99,7 @@ export interface DeviceSnapshot
   connectedAt?: Date | null;
   maintenanceDisabled: boolean;
   initialization: "waiting" | "initializing" | "initialized" | "failed" | null;
+  scheduleGeneration: string | null;
   outputStatus: "normal" | "warning" | "alert" | null;
   /** Latest non-error reading per key, most recent first. */
   readings: ReadingRecord[];
@@ -116,6 +118,8 @@ interface InitializationState
   identities: Map<number, string>;
   moistureCalibrations: Map<number, { dry: number; wet: number }>;
   zoneIdentities: Map<number, string>;
+  scheduleGeneration: string | null;
+  knownTemperatureSchedules: TemperatureScheduleObservation["temperatures"];
   confirmed: boolean;
   pendingReadings: { line: string; receivedAt: Date }[];
 }
@@ -286,6 +290,12 @@ export class Collector extends EventEmitter<CollectorEvents>
     const initialization = this.initialization.get(name);
     if(initialization?.device === device)
     {
+      if(parsed.name === "environment.temperatureSchedule" || parsed.name === "environment.addZone" ||
+        parsed.name === "environment.removeZone")
+      {
+        initialization.scheduleGeneration = null;
+        initialization.knownTemperatureSchedules = [];
+      }
       if(parsed.name === "plant.initialize")
       {
         initialization.identities.clear();
@@ -593,6 +603,9 @@ export class Collector extends EventEmitter<CollectorEvents>
             throw new Error("Daily schedule zone identity does not match the initialized board");
         }
         const scheduleObservation = temperatureScheduleObservation(config.boardId, plan.commands, plan.zoneIdentities);
+        const previousGeneration = state.scheduleGeneration;
+        const previousSchedules = state.knownTemperatureSchedules;
+        if(scheduleObservation.temperatures.length) state.scheduleGeneration = null;
         const notices = plan.notices.map((notice) => `Zone ${notice.zone} ${notice.type}: ${notice.message}`);
         for(const command of plan.commands)
         {
@@ -609,6 +622,15 @@ export class Collector extends EventEmitter<CollectorEvents>
           await this.initializationExchange(config.name, state, command, "acknowledged");
           sending = false;
           applied = true;
+        }
+        if(previousGeneration)
+        {
+          const current = new Map(previousSchedules.map((schedule) => [schedule.zoneId, schedule]));
+          for(const schedule of scheduleObservation.temperatures) current.set(schedule.zoneId, schedule);
+          state.knownTemperatureSchedules = [...current.values()];
+          state.scheduleGeneration = scheduleObservation.temperatures.length ? randomUUID() : previousGeneration;
+          scheduleObservation.generation = state.scheduleGeneration;
+          scheduleObservation.currentTemperatures = state.knownTemperatureSchedules.map((schedule) => ({ ...schedule }));
         }
         this.emit("dailyScheduleStatus", { device: config.name, boardId: config.boardId,
           state: "updated", message: null, notices, scheduleObservation });
@@ -701,6 +723,7 @@ export class Collector extends EventEmitter<CollectorEvents>
         connectedAt: this.connectedAt.get(config.name) ?? null,
         maintenanceDisabled: this.maintenanceDisabled.has(config.name),
         initialization: this.initialization.get(config.name)?.status ?? null,
+        scheduleGeneration: this.initialization.get(config.name)?.scheduleGeneration ?? null,
         outputStatus: this.outputWatchdogs.get(config.name)?.state ?? null,
         readings,
         errors,
@@ -921,6 +944,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     const state: InitializationState = {
       device, boardId: config.boardId, status: "waiting", readyTimer: null, waiter: null, identities: new Map(), moistureCalibrations: new Map(),
       zoneIdentities: new Map(),
+      scheduleGeneration: null, knownTemperatureSchedules: [],
       confirmed: false, pendingReadings: [],
     };
     this.initialization.set(config.name, state);
@@ -970,6 +994,13 @@ export class Collector extends EventEmitter<CollectorEvents>
         state.moistureCalibrations.set(plant, calibration);
     }
     state.zoneIdentities = new Map(snapshot.zoneIdentities.map((identity) => [identity.zone, identity.zoneId]));
+    if(scheduleObservation)
+    {
+      state.knownTemperatureSchedules = scheduleObservation.temperatures.map((schedule) => ({ ...schedule }));
+      state.scheduleGeneration = randomUUID();
+      scheduleObservation.generation = state.scheduleGeneration;
+      scheduleObservation.currentTemperatures = state.knownTemperatureSchedules.map((schedule) => ({ ...schedule }));
+    }
     state.status = "initialized";
     if(hasOutputSensor)
     {
@@ -1012,6 +1043,8 @@ export class Collector extends EventEmitter<CollectorEvents>
   {
     if(!this.running || this.initialization.get(name) !== state || state.status === "failed") return;
     state.status = "failed";
+    state.scheduleGeneration = null;
+    state.knownTemperatureSchedules = [];
     this.stopOutputWatchdog(name);
     if(state.readyTimer) clearTimeout(state.readyTimer);
     state.waiter?.reject(error instanceof Error ? error : new Error(String(error)));
@@ -1234,6 +1267,8 @@ export class Collector extends EventEmitter<CollectorEvents>
         state.identities.clear();
         state.moistureCalibrations.clear();
         state.zoneIdentities.clear();
+        state.scheduleGeneration = null;
+        state.knownTemperatureSchedules = [];
       }
       if(message.kind === "error" && state.waiter)
         state.waiter.reject(new Error(`Board reported ${message.code}: ${message.description}`));

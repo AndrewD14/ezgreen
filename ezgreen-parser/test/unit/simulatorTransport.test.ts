@@ -422,6 +422,62 @@ describe("simulator transport", () =>
     }
   });
 
+  it("tracks known temperature schedules and invalidates the generation on an untracked write", async () =>
+  {
+    const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 100000);
+    await simulator.start();
+    const now = new Date();
+    const plannedDay = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const identities = [{ zone: 1, zoneId: "10" }, { zone: 2, zoneId: "11" }];
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      loadConfiguration: async () => ({ boardId: "1", boardType: "environment",
+        commands: ["az;1\n", "az;2\n", "Tt;1;6;0;18;0\n", "Tt;2;7;0;19;0\n"],
+        notices: [], zoneIdentities: identities, moistureIdentities: [], plannedDay, staleSchedule: false }),
+      loadDailySchedules: async () => ({ boardId: "1", plannedDay, zoneIdentities: identities,
+        commands: ["Tt;1;8;0;20;0\n"], notices: [] }),
+      configs: [{ name: "environment", boardId: "1", boardType: "environment",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+    });
+    const initialized = vi.fn();
+    const daily = vi.fn();
+    collector.on("initializationStatus", initialized);
+    collector.on("dailyScheduleStatus", daily);
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+      const firstGeneration = collector.snapshot()[0].scheduleGeneration;
+      expect(firstGeneration).toEqual(expect.any(String));
+      expect(initialized).toHaveBeenCalledWith(expect.objectContaining({ scheduleObservation: expect.objectContaining({
+        generation: firstGeneration, currentTemperatures: [
+          { zone: 1, zoneId: "10", dayStart: 360, nightStart: 1080 },
+          { zone: 2, zoneId: "11", dayStart: 420, nightStart: 1140 },
+        ],
+      }) }));
+      await collector.syncDailySchedules();
+      const updatedGeneration = collector.snapshot()[0].scheduleGeneration;
+      expect(updatedGeneration).toEqual(expect.any(String));
+      expect(updatedGeneration).not.toBe(firstGeneration);
+      expect(daily).toHaveBeenLastCalledWith(expect.objectContaining({ scheduleObservation: expect.objectContaining({
+        generation: updatedGeneration, currentTemperatures: [
+          { zone: 1, zoneId: "10", dayStart: 480, nightStart: 1200 },
+          { zone: 2, zoneId: "11", dayStart: 420, nightStart: 1140 },
+        ],
+      }) }));
+      await collector.command("environment", "Tt;1;9;0;21;0", "1");
+      expect(collector.snapshot()[0].scheduleGeneration).toBeNull();
+      await collector.syncDailySchedules();
+      expect(collector.snapshot()[0].scheduleGeneration).toBeNull();
+      expect(daily.mock.lastCall?.[0].scheduleObservation).not.toHaveProperty("generation");
+    }
+    finally
+    {
+      await collector.stop();
+      await simulator.stop();
+    }
+  });
+
   it("initializes on every plant connection before collecting and captures plant identity", async () =>
   {
     const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100000);

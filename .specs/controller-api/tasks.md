@@ -378,8 +378,9 @@ reports partial failures (API-015, API-019).
   that scheduling is not implemented. Successful initialization and daily
   updates durably record acknowledged temperature schedule commands with
   board and zone identities. Identified success and failure statuses are also
-  retained; ordering across restarts and invalidating observations after other commands,
-  the timer, and failure alerts remain.
+  retained. A live generation token invalidates schedule knowledge on
+  untracked changes and matches a persisted snapshot. Coordinating that
+  generation with a window transition, the timer, and failure alerts remain.
 - [ ] **CT-047 Alerts.** Acknowledge alerts and clear board errors, sending
   the board's clear-error command (WEB-061).
   Progress: either role can acknowledge an alert idempotently without closing

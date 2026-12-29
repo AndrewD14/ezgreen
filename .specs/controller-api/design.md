@@ -914,13 +914,20 @@ event submissions do not duplicate it. Initialization and daily outcomes
 carrying a board ID are also recorded, including failures; delayed events
 for a deleted board remain associated with that board and do not open alerts
 on its replacement. The parser orders these statuses within one process.
+For a known initialized environmental configuration, it exposes a random
+schedule generation in live diagnostics and persists the matching snapshot
+of known temperature schedules. A daily update carries forward unaffected
+known zones; an untracked temperature command, zone change, uncertain schedule write,
+default configuration, or reconnect invalidates the live generation.
+Older observations and unavailable diagnostics must not be used as evidence
+of the live generation.
 An acknowledgement is not proof of
 physical operation, and these observations alone are not a complete current
 schedule: failures, partial writes, reconnects, and other commands can change
 what is known. A timer must not assume the latest desired database schedule is in effect:
 initialization can use older sun times, and a daily update can fail after
-partially sending commands. Reliable ordering across parser restarts and
-invalidation after other commands remain prerequisites. Transition processing must also survive
+partially sending commands. Coordinating a matched generation with an actual
+window transition remains a prerequisite. Transition processing must also survive
 restart without repeating an uncertain board operation or overwriting a later
 manual change.
 

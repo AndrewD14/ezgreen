@@ -206,7 +206,11 @@ Successful initialization and daily updates report the acknowledged temperature
 schedule commands and their captured board and zone IDs with their status.
 Failed or partially sent updates do not claim a successful observation.
 Recovery records preserve this data, but it does not by itself establish the
-board's current schedule.
+board's current schedule. Live diagnostics expose a generation token for the
+known initialized temperature schedules; the parser invalidates it on an
+untracked temperature command, zone change, uncertain schedule write, default
+configuration, or reconnect. Successful daily updates retain unaffected known
+zones in the matching generation snapshot.
 
 The window board requests configuration with `ready`; resend its saved
 settings, with an `ok` received for each command. The reference does not
