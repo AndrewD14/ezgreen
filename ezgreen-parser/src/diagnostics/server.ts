@@ -50,6 +50,7 @@ export interface ParserApiHandlers
 {
   test?: TestHandler;
   command?: (board: string, command: string, boardId?: string, zoneId?: string, plantId?: string) => Promise<void>;
+  schedule?: (board: string, boardId: string, zoneId: string, command: string, day: string) => Promise<void>;
   maintenance?: (board: string, disabled: boolean, boardId?: string) => Promise<void>;
   windowMode?: (board: string, boardId: string, position: "f" | "s" | "t", automatic: boolean,
     guard?: ScheduleGuard) => Promise<WindowModeResult>;
@@ -102,7 +103,8 @@ export function createDiagnosticsServer(
       return;
     }
     if(request.method !== "POST" ||
-      !["/internal/test", "/internal/command", "/internal/maintenance", "/internal/window-mode", "/internal/window-move"].includes(request.url ?? ""))
+      !["/internal/test", "/internal/command", "/internal/maintenance", "/internal/window-mode", "/internal/window-move",
+        "/internal/schedule"].includes(request.url ?? ""))
     {
       request.resume();
       response.writeHead(404);
@@ -134,6 +136,29 @@ export function createDiagnosticsServer(
     {
       response.writeHead(400);
       response.end(JSON.stringify({ error: "Invalid JSON" }));
+      return;
+    }
+    if(request.url === "/internal/schedule")
+    {
+      if(!isScheduleRequest(value))
+      {
+        response.writeHead(400);
+        response.end(JSON.stringify({ error: "Invalid schedule request" }));
+        return;
+      }
+      if(!handlers.schedule)
+      {
+        response.writeHead(503);
+        response.end(JSON.stringify({ error: "Schedule API unavailable" }));
+        return;
+      }
+      try
+      {
+        await handlers.schedule(value.board, value.boardId, value.zoneId, value.command, value.day);
+        response.writeHead(200);
+        response.end(JSON.stringify({ status: "confirmed" }));
+      }
+      catch(error) { sendCommandError(response, error); }
       return;
     }
     if(request.url === "/internal/window-move")
@@ -265,6 +290,18 @@ export function createDiagnosticsServer(
 export type TestHandler = (board: string, command: string, boardId?: string, plantId?: string) => Promise<BoardTestResult>;
 
 class RequestTooLargeError extends Error {}
+
+function isScheduleRequest(value: unknown): value is {
+  board: string; boardId: string; zoneId: string; command: string; day: string;
+}
+{
+  if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const request = value as { [key: string]: unknown };
+  return Object.keys(request).length === 5 &&
+    isBoardCommand({ board: request.board, boardId: request.boardId, zoneId: request.zoneId, command: request.command }, true) &&
+    validId(request.boardId) && validId(request.zoneId) && typeof request.day === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(request.day);
+}
 
 function isBoardCommand(value: unknown, allowZoneId: boolean): value is {
   board: string; command: string; boardId?: string; zoneId?: string; plantId?: string;

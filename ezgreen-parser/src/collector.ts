@@ -695,7 +695,9 @@ export class Collector extends EventEmitter<CollectorEvents>
           if(!identity || state.zoneIdentities.get(identity.zone) !== identity.zoneId)
             throw new Error("Daily schedule zone identity changed during the update");
           sending = true;
-          await this.initializationExchange(config.name, state, command, "acknowledged");
+          await this.initializationExchange(config.name, state, command, "acknowledged", false,
+            () => this.devices.get(config.name) === device && state.zoneIdentities.get(identity.zone) === identity.zoneId &&
+              plan.plannedDay === localDay(new Date()));
           sending = false;
           applied = true;
         }
@@ -724,6 +726,67 @@ export class Collector extends EventEmitter<CollectorEvents>
         if(this.dailyUpdates.get(config.name) === device) this.dailyUpdates.delete(config.name);
       }
     }));
+  }
+
+  async setZoneSchedule(name: string, boardId: string, zoneId: string, command: string, day: string): Promise<void>
+  {
+    const config = this.configs.find((item) => item.name === name);
+    const device = this.devices.get(name);
+    const state = this.initialization.get(name);
+    const parsed = parseCommand("environment", command);
+    const zone = parsed?.args[0];
+    if(/[\r\n\0]/.test(command) || !parsed ||
+      !["environment.temperatureSchedule", "environment.humiditySchedule", "environment.lightSchedule"].includes(parsed.name) ||
+      typeof zone !== "number" || day !== localDay(new Date()))
+      throw new ParserApiRequestError("invalid-command", "Invalid zone schedule");
+    const matches = (): boolean => this.running && this.devices.get(name) === device &&
+      this.initialization.get(name) === state && state?.status === "initialized" &&
+      state.device === device && state.boardId === boardId && state.zoneIdentities.get(zone) === zoneId &&
+      this.configs.find((item) => item.name === name)?.boardId === boardId &&
+      !this.maintenanceDisabled.has(name) && day === localDay(new Date());
+    if(config?.boardType !== "environment" || !device?.isOpen || !state || !matches())
+      throw new ParserApiRequestError("unavailable", "Initialized zone schedule target is unavailable");
+    if(this.dailyUpdates.has(name) || this.scheduleGuards.has(name) || this.tests.has(name))
+      throw new ParserApiRequestError("busy", "Another board operation is in progress");
+    this.dailyUpdates.set(name, device);
+    let sending = false;
+    try
+    {
+      const receipts = this.receipts.get(name);
+      if(!receipts || receipts.device !== device) throw new Error("Board command receipts are unavailable");
+      await this.waitForReceipts(name, receipts);
+      if(!matches()) throw new Error("Zone identity or schedule day changed");
+      const observation = temperatureScheduleObservation(boardId, [`${command}\n`], [{ zone, zoneId }]);
+      const previousGeneration = state.scheduleGeneration;
+      if(observation.temperatures.length) state.scheduleGeneration = null;
+      sending = true;
+      await this.initializationExchange(name, state, `${command}\n`, "acknowledged", false, matches);
+      sending = false;
+      if(!matches()) throw new Error("Zone identity or schedule day changed after the write");
+      if(previousGeneration)
+      {
+        const current = new Map(state.knownTemperatureSchedules.map((schedule) => [schedule.zoneId, schedule]));
+        for(const schedule of observation.temperatures) current.set(schedule.zoneId, schedule);
+        state.knownTemperatureSchedules = [...current.values()];
+        state.scheduleGeneration = observation.temperatures.length ? randomUUID() : previousGeneration;
+        observation.generation = state.scheduleGeneration;
+        observation.currentTemperatures = state.knownTemperatureSchedules.map((schedule) => ({ ...schedule }));
+      }
+      this.emit("dailyScheduleStatus", { device: name, boardId, state: "updated", message: null,
+        notices: [], scheduleObservation: observation });
+    }
+    catch(error)
+    {
+      if(sending) this.failInitialization(name, state, error);
+      const message = error instanceof Error ? error.message : String(error);
+      this.emit("dailyScheduleStatus", { device: name, boardId, state: "failed",
+        message: message || "Zone schedule update failed", notices: [] });
+      throw error;
+    }
+    finally
+    {
+      if(this.dailyUpdates.get(name) === device) this.dailyUpdates.delete(name);
+    }
   }
 
   setMaintenance(name: string, disabled: boolean, expectedBoardId?: string): Promise<void>
@@ -1096,7 +1159,7 @@ export class Collector extends EventEmitter<CollectorEvents>
 
   private initializationExchange(
     name: string, state: InitializationState, command: string, expected: "acknowledged" | "configurationComplete",
-    final = false,
+    final = false, guard?: () => boolean,
   ): Promise<void>
   {
     if(state.waiter) return Promise.reject(new Error("Board initialization command already pending"));
@@ -1112,7 +1175,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     });
     const write = state.device.write(command, () =>
       this.running && this.initialization.get(name) === state && state.status !== "failed" &&
-      !this.maintenanceDisabled.has(name));
+      !this.maintenanceDisabled.has(name) && (!guard || guard()));
     return Promise.all([write, reply]).then(() => undefined).finally(() => {
       clearTimeout(timer);
       if(state.waiter === waiter) state.waiter = null;

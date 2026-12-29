@@ -467,7 +467,21 @@ describe("simulator transport", () =>
           { zone: 2, zoneId: "11", dayStart: 420, nightStart: 1140 },
         ],
       }) }));
-      await collector.command("environment", "Tt;1;9;0;21;0", "1");
+      await expect(collector.setZoneSchedule("environment", "1", "11", "Tt;1;9;0;21;0", plannedDay))
+        .rejects.toMatchObject({ code: "unavailable" });
+      await expect(collector.setZoneSchedule("environment", "1", "10", "Tt;1;9;0;21;0", "2000-01-01"))
+        .rejects.toMatchObject({ code: "invalid-command" });
+      await expect(collector.setZoneSchedule("environment", "1", "10", "cC;1;1", plannedDay))
+        .rejects.toMatchObject({ code: "invalid-command" });
+      await collector.setZoneSchedule("environment", "1", "10", "Tt;1;9;0;21;0", plannedDay);
+      const manualGeneration = collector.snapshot()[0].scheduleGeneration;
+      expect(manualGeneration).toEqual(expect.any(String));
+      expect(manualGeneration).not.toBe(updatedGeneration);
+      expect(daily).toHaveBeenLastCalledWith(expect.objectContaining({ state: "updated",
+        scheduleObservation: expect.objectContaining({ generation: manualGeneration, temperatures: [
+          { zone: 1, zoneId: "10", dayStart: 540, nightStart: 1260 },
+        ] }) }));
+      await collector.command("environment", "Tt;1;10;0;22;0", "1");
       expect(collector.snapshot()[0].scheduleGeneration).toBeNull();
       await collector.syncDailySchedules();
       expect(collector.snapshot()[0].scheduleGeneration).toBeNull();
@@ -477,6 +491,58 @@ describe("simulator transport", () =>
     {
       await collector.stop();
       await simulator.stop();
+    }
+  });
+
+  it("fails closed when a schedule update is not acknowledged", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const now = new Date();
+    const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 300,
+      loadConfiguration: async () => ({ boardId: "1", boardType: "environment",
+        commands: ["az;1\n", "Tt;1;6;0;18;0\n"], notices: [],
+        zoneIdentities: [{ zone: 1, zoneId: "10" }], moistureIdentities: [], plannedDay: day, staleSchedule: false }),
+      configs: [{ name: "environment", boardId: "1", boardType: "environment",
+        port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    const connection = once(server, "connection");
+    const statuses = vi.fn();
+    collector.on("dailyScheduleStatus", statuses);
+    let peer: Socket | undefined;
+    try
+    {
+      await collector.start();
+      [peer] = await connection;
+      const reader = createInterface({ input: peer });
+      const commands: string[] = [];
+      reader.on("line", (line) => {
+        commands.push(line);
+        if(line === "dn") peer?.write("ok\ncfgok\n");
+        else if(line !== "Tt;1;9;0;21;0") peer?.write("ok\n");
+      });
+      peer.write("ready\n");
+      await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+      const result = collector.setZoneSchedule("environment", "1", "10", "Tt;1;9;0;21;0", day);
+      const rejected = expect(result).rejects.toThrow();
+      await vi.waitFor(() => expect(commands).toContain("Tt;1;9;0;21;0"));
+      await expect(collector.command("environment", "cC;1;1")).rejects.toMatchObject({ code: "busy" });
+      await rejected;
+      expect(statuses).toHaveBeenCalledWith(expect.objectContaining({ state: "failed" }));
+      expect(collector.snapshot()[0].scheduleGeneration).toBeNull();
+      expect(collector.snapshot()[0].initialization).not.toBe("initialized");
+      expect(commands.filter((line) => line === "Tt;1;9;0;21;0")).toHaveLength(1);
+    }
+    finally
+    {
+      peer?.destroy();
+      await collector.stop();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     }
   });
 

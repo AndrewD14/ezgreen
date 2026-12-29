@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { request } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDiagnosticsServer, diagnosticsSettingsFromEnv } from "../../src/diagnostics/server.js";
+import { ParserApiRequestError } from "../../src/collector.js";
 
 const secret = "parser-api-test-secret-0123456789";
 
@@ -161,6 +162,39 @@ describe("parser diagnostics API", () =>
         { ...payload, guard: { ...guard, boardId: "0" } }, { ...payload, guard: { ...guard, extra: true } },
       ]) expect((await fetch(url, { method: "POST", headers, body: JSON.stringify(invalid) })).status).toBe(400);
       expect(windowMode).toHaveBeenCalledTimes(3);
+    }
+    finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
+  });
+
+  it("authenticates and validates acknowledged zone schedule operations", async () =>
+  {
+    const schedule = vi.fn().mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new ParserApiRequestError("unavailable", "Zone identity does not match"))
+      .mockRejectedValueOnce(new Error("Board acknowledgement timed out"));
+    const server = createDiagnosticsServer(secret, () => ({ boards: [], controllerState: null }), { schedule });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const url = `http://127.0.0.1:${address.port}/internal/schedule`;
+    const headers = { "x-ezgreen-parser-api-secret": secret, "content-type": "application/json" };
+    const payload = { board: "environment", boardId: "7", zoneId: "8", command: "Tt;1;6;0;18;0", day: "2026-01-02" };
+    const send = (body: object, requestHeaders = headers) =>
+      fetch(url, { method: "POST", headers: requestHeaders, body: JSON.stringify(body) });
+    try
+    {
+      expect((await send(payload, { ...headers, "x-ezgreen-parser-api-secret": "wrong" })).status).toBe(401);
+      for(const invalid of [
+        { ...payload, boardId: "0" }, { ...payload, zoneId: "01" }, { ...payload, day: "2026-1-2" },
+        { ...payload, command: "Tt;1;6;0;18;0\n" }, { ...payload, extra: true },
+      ]) expect((await send(invalid)).status).toBe(400);
+      expect(schedule).not.toHaveBeenCalled();
+      const confirmed = await send(payload);
+      expect(confirmed.status).toBe(200);
+      expect(await confirmed.json()).toEqual({ status: "confirmed" });
+      expect(schedule).toHaveBeenCalledWith("environment", "7", "8", payload.command, payload.day);
+      expect((await send(payload)).status).toBe(409);
+      expect((await send(payload)).status).toBe(502);
     }
     finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
   });

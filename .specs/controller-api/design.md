@@ -458,6 +458,17 @@ Cooling on must exceed off; heating on must be below off, after REAL rounding.
 Humidity is 0–100; the differential and light threshold are nonnegative.
 Intervals are 0–4294967296 ms. The command uses values reloaded from the
 committed snapshot and returns `written` only after serial drain.
+`PUT /internal/zones/{id}/schedule` accepts a `type` of `temperature`,
+`humidity`, or `light`, a `mode` of `manual` or `automatic`, and optional
+paired `dayStart` and `nightStart` values in 24-hour `HH:mm` format. Manual
+times are retained across mode changes and required when no previous manual
+times exist. The saved schedule is applied using the refreshed configuration;
+automatic mode requires today's sun times, not an earlier fallback. The parser
+checks the board, zone, and local day before writing, waits for acknowledgement,
+and reports uncertain outcomes as persisted partial failures without retrying.
+Temperature updates publish a new schedule generation; window automation
+defers until the matching observation has been persisted. `confirmed` denotes
+board acknowledgement, not independent verification of the resulting state.
 `POST /internal/admin/parser/maintenance` accepts `{ board, disabled }` and
 updates `boards.maintenance_disabled` before forwarding. It reports success
 only after the parser confirms disable/resume; if that confirmation fails, it

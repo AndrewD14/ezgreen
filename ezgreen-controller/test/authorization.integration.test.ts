@@ -37,9 +37,9 @@ import { messageKey, parseMessage } from "../../ezgreen-parser/src/serial/serial
 import { ConnectionAlertMonitor, reconcileConnectionAlerts, reconcileOutputAlerts } from "../src/connectionAlerts.ts";
 import { BoardErrorMonitor, InvalidBoardErrorReport, reconcileBoardErrors } from "../src/boardErrorReconciliation.ts";
 import { ConfigurationAlertMonitor, reconcileConfigurationAlerts } from "../src/configurationAlerts.ts";
-import type { ParserSnapshot } from "../src/parserDiagnostics.ts";
+import { readParserDiagnostics, type ParserSnapshot } from "../src/parserDiagnostics.ts";
 import { claimWindowAutomaticTransitions, finishWindowAutomaticTransition,
-  latestTemperatureTransition, recoverUncertainWindowTransitions, rejectWindowAutomaticGuard,
+  latestTemperatureTransition, liveTemperatureSchedule, recoverUncertainWindowTransitions, rejectWindowAutomaticGuard,
   reserveDeferredWindowTransition } from "../src/windowSchedule.ts";
 import { WindowAutomaticMonitor } from "../src/windowAutomatic.ts";
 import { TopicHub } from "../src/topics.ts";
@@ -3300,7 +3300,13 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     await pool.query(`INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start)
       VALUES ($1, 'temperature', 'manual', '06:00', '18:00'), ($1, 'humidity', 'manual', '06:00', '18:00'),
         ($1, 'light', 'manual', '06:00', '18:00')`, [zone]);
-    const cache = new BoardConfigurationCache(pool, null, () => {});
+    const today = localDay(new Date());
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
+      VALUES ($1::date, 41.654321, -72.654321, $2, '+00:00', 'normal',
+        ($1::date::timestamp + interval '6 hours 15 minutes') AT TIME ZONE $2,
+        ($1::date::timestamp + interval '18 hours 25 minutes') AT TIME ZONE $2, '{}')`, [today, timeZone]);
+    const cache = new BoardConfigurationCache(pool, { lat: 41.654321, lng: -72.654321 }, () => {});
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000,
       configs: [{ name: "zone-auto-board", boardId: board, boardType: "environment",
@@ -3309,14 +3315,17 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     });
     const parserSecret = "p".repeat(32);
     const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
-      { command: (name, line, boardId, zoneId) => collector.command(name, line, boardId, zoneId) });
+      { command: (name, line, boardId, zoneId) => collector.command(name, line, boardId, zoneId),
+        schedule: (name, boardId, zoneId, line, day) => collector.setZoneSchedule(name, boardId, zoneId, line, day) });
     parser.listen(0, "127.0.0.1");
     await once(parser, "listening");
     const address = parser.address();
     if(!address || typeof address === "string") throw new Error("Expected parser test server address");
     const secret = "x".repeat(32);
+    const notificationSecret = "n".repeat(32);
+    const parserUrl = new URL(`http://127.0.0.1:${address.port}`);
     const app = await createServer(pool, secret, pool,
-      { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret }, null, pool, cache);
+      { url: parserUrl, secret: parserSecret }, notificationSecret, pool, cache);
     try
     {
       const user: string = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
@@ -3331,6 +3340,20 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const settings = (id: string, payload: object) => app.inject({
         method: "PUT", url: `/internal/zones/${id}/settings`, headers, payload,
       });
+      const schedule = (id: string, payload: object) => app.inject({
+        method: "PUT", url: `/internal/zones/${id}/schedule`, headers, payload,
+      });
+      const scheduleStatuses = vi.fn();
+      const statusRecords: ReturnType<EventProcessor["dailyScheduleStatus"]>[] = [];
+      const processor = new EventProcessor(null, { send: async (event) => {
+        const response = await app.inject({ method: "POST", url: "/internal/parser/events",
+          headers: { "x-ezgreen-parser-secret": notificationSecret }, payload: event });
+        if(response.statusCode !== 200) throw new Error(`Parser status rejected: ${response.statusCode}`);
+      } });
+      collector.on("dailyScheduleStatus", (event) => {
+        scheduleStatuses(event);
+        statusRecords.push(processor.dailyScheduleStatus(event));
+      });
       await collector.start();
       await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
       for(const invalid of [{ target: "lighting", enabled: 1 }, { target: "fan", enabled: true },
@@ -3341,6 +3364,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         VALUES ('zone-auto-unassigned', 9) RETURNING id`)).rows[0].id;
       expect((await set(unassigned, { target: "lighting", enabled: true })).json())
         .toEqual({ status: "unconfigured", persisted: true, target: "lighting", enabled: true });
+      expect((await schedule(unassigned, { type: "light", mode: "manual" })).statusCode).toBe(400);
+      expect((await schedule(unassigned, { type: "light", mode: "manual", dayStart: "07:00", nightStart: "20:00" })).json())
+        .toEqual({ status: "unconfigured", persisted: true, type: "light", mode: "manual" });
       for(const [target, line, column] of [
         ["cooling", "ec;7;1", "automatic_cooling"], ["heating", "eh;7;1", "automatic_heating"],
         ["humidity", "eH;7;1", "automatic_humidity"], ["lighting", "eL;7;1", "automatic_lighting"],
@@ -3373,6 +3399,57 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         light_threshold, light_interval_ms::int, climate_interval_ms::int FROM zones WHERE id = $1`, [zone])).rows)
         .toEqual([{ day_cool_on: 86, night_heat_off: 63, stage2_delay_seconds: 90, day_humidity_target: 45,
           light_threshold: 250, light_interval_ms: 2000, climate_interval_ms: 3000 }]);
+      for(const invalidSchedule of [
+        { type: "humidity", mode: "manual", dayStart: "7:00", nightStart: "20:00" },
+        { type: "humidity", mode: "manual", dayStart: "07:00" },
+        { type: "other", mode: "manual", dayStart: "07:00", nightStart: "20:00" },
+        { type: "humidity", mode: "manual", dayStart: "24:00", nightStart: "20:00" },
+      ]) expect((await schedule(zone, invalidSchedule)).statusCode).toBe(400);
+      const generation = collector.snapshot()[0].scheduleGeneration;
+      expect((await schedule(zone, { type: "temperature", mode: "manual",
+        dayStart: "07:30", nightStart: "19:15" })).json())
+        .toEqual({ status: "confirmed", persisted: true, type: "temperature", mode: "manual" });
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("Tt;7;7;30;19;15");
+      const nextGeneration = collector.snapshot()[0].scheduleGeneration;
+      expect(nextGeneration).toEqual(expect.any(String));
+      expect(nextGeneration).not.toBe(generation);
+      expect(scheduleStatuses).toHaveBeenLastCalledWith(expect.objectContaining({ state: "updated",
+        scheduleObservation: expect.objectContaining({ generation: nextGeneration, temperatures: [
+          { zone: 7, zoneId: zone, dayStart: 450, nightStart: 1155 },
+        ] }) }));
+      const liveBoard = (await readParserDiagnostics(parserUrl, parserSecret)).boards[0];
+      expect(await liveTemperatureSchedule(pool, liveBoard)).toBeNull();
+      expect(await processor.status(statusRecords[statusRecords.length - 1])).toBe(true);
+      expect(await liveTemperatureSchedule(pool, liveBoard)).toMatchObject({ generation: nextGeneration,
+        temperatures: [{ zone: 7, zoneId: zone, dayStart: 450, nightStart: 1155 }] });
+      expect((await schedule(zone, { type: "light", mode: "manual",
+        dayStart: "06:45", nightStart: "21:15" })).statusCode).toBe(200);
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("sL;7;6;45;21;15");
+      expect((await schedule(zone, { type: "humidity", mode: "manual",
+        dayStart: "07:10", nightStart: "20:15" })).statusCode).toBe(200);
+      expect((await schedule(zone, { type: "humidity", mode: "automatic" })).statusCode).toBe(200);
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("Ht;7;6;15;18;25");
+      expect((await pool.query(`SELECT mode, manual_day_start::text AS day, manual_night_start::text AS night
+        FROM zone_schedules WHERE zone_id = $1 AND schedule_type = 'humidity'`, [zone])).rows)
+        .toEqual([{ mode: "automatic", day: "07:10:00", night: "20:15:00" }]);
+      expect((await schedule(zone, { type: "humidity", mode: "manual" })).statusCode).toBe(200);
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("Ht;7;7;10;20;15");
+      await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
+        VALUES ($1::date - 1, 41.654321, -72.654321, $2, '+00:00', 'normal',
+          (($1::date - 1)::timestamp + interval '6 hours') AT TIME ZONE $2,
+          (($1::date - 1)::timestamp + interval '18 hours') AT TIME ZONE $2, '{}')`, [today, timeZone]);
+      await pool.query(`UPDATE sun_times SET sun_status = 'polar_night', sunrise = NULL, sunset = NULL
+        WHERE day = $1::date AND lat = 41.654321 AND lng = -72.654321`, [today]);
+      const beforeNoSun = simulator.boards[0].commandHistory().commands.length;
+      const noSun = await schedule(zone, { type: "humidity", mode: "automatic" });
+      expect(noSun.statusCode).toBe(502);
+      expect(noSun.json()).toMatchObject({ status: "partial_failure", persisted: true, error: { code: "configuration" } });
+      expect(simulator.boards[0].commandHistory().commands).toHaveLength(beforeNoSun);
+      await pool.query(`UPDATE sun_times SET sun_status = 'normal',
+        sunrise = ($1::date::timestamp + interval '6 hours 15 minutes') AT TIME ZONE $2,
+        sunset = ($1::date::timestamp + interval '18 hours 25 minutes') AT TIME ZONE $2
+        WHERE day = $1::date AND lat = 41.654321 AND lng = -72.654321`, [today, timeZone]);
+      expect((await schedule(zone, { type: "humidity", mode: "manual" })).statusCode).toBe(200);
       const before = simulator.boards[0].commandHistory().commands.length;
       await pool.query("UPDATE zones SET deleted_at = now() WHERE id = $1", [zone]);
       const replacement: string = (await pool.query(`INSERT INTO zones
@@ -3392,6 +3469,11 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(mismatch.statusCode).toBe(502);
       expect(mismatch.json()).toMatchObject({ status: "partial_failure", persisted: true });
       expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
+      const scheduleMismatch = await schedule(replacement, { type: "temperature", mode: "manual",
+        dayStart: "08:00", nightStart: "20:00" });
+      expect(scheduleMismatch.statusCode).toBe(502);
+      expect(scheduleMismatch.json()).toMatchObject({ status: "partial_failure", persisted: true });
+      expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
       await pool.query("UPDATE zones SET deleted_at = now() WHERE id = $1", [replacement]);
       await pool.query("UPDATE zones SET deleted_at = NULL WHERE id = $1", [zone]);
       await pool.query("UPDATE zones SET day_cool_on = NULL WHERE id = $1", [zone]);
@@ -3409,6 +3491,11 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(failedSetting.statusCode).toBe(502);
       expect(failedSetting.json()).toMatchObject({ status: "partial_failure", persisted: true });
       expect((await cache.get(board)).commands).toContain("sM;7;46;56\n");
+      const failedSchedule = await schedule(zone, { type: "temperature", mode: "manual",
+        dayStart: "08:30", nightStart: "21:30" });
+      expect(failedSchedule.statusCode).toBe(502);
+      expect(failedSchedule.json()).toMatchObject({ status: "partial_failure", persisted: true });
+      expect((await cache.get(board)).commands).toContain("Tt;7;8;30;21;30\n");
     }
     finally
     {

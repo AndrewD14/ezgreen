@@ -360,6 +360,11 @@ reports partial failures (API-015, API-019).
 - [ ] **CT-044 Schedules.** Automatic or manual per temperature, humidity,
   and light schedule; manual times sent only in manual mode; switching to
   automatic sends today's sun times (WEB-046, PAR-031).
+  Progress: edits persist retained manual times and apply a board-acknowledged
+  schedule with board, zone, and day guards. Automatic edits require today's
+  sun times; uncertain outcomes report persisted partial failure. Temperature
+  observations gate window scheduling until persisted. Physical-board and
+  website integration validation remain.
 - [x] **CT-045 Alarms.** Create, edit, enable, disable, and soft delete
   alarms; check each new reading against enabled alarms; one open alert per
   alarm; re-check on create, edit, and enable; close on disable or delete

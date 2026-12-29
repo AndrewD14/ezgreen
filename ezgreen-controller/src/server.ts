@@ -8,7 +8,7 @@ import { authorize, hasTrustedSecret, validDatabaseId } from "./authorization.ts
 import { databaseConnectionFailure, databaseErrorCode, databaseFailure } from "./errors.ts";
 import { downloadHistory, parseRecentHistoryFilter } from "./history/download.ts";
 import { readParserDiagnostics, type ParserSnapshot } from "./parserDiagnostics.ts";
-import { ParserRequestError, requestParserTest, sendParserCommand, setParserMaintenance, setParserWindowMode, moveParserWindow,
+import { ParserRequestError, requestParserTest, sendParserCommand, sendParserSchedule, setParserMaintenance, setParserWindowMode, moveParserWindow,
   type ParserTestResult } from "./parserClient.ts";
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
@@ -26,6 +26,7 @@ import { ParserPersistenceAlerts } from "./parser/persistenceAlerts.ts";
 import { loadBoardRegistry } from "./parser/boardRegistry.ts";
 import { PlantAssignmentChanged, savePlantMoistureRange } from "./parser/plantRange.ts";
 import { parseZoneSettings, type ZoneSettingChange } from "./parser/zoneSettings.ts";
+import { saveZoneSchedule, ZoneScheduleAssignmentChanged, ZoneScheduleTimesRequired } from "./parser/zoneSchedule.ts";
 import type { BoardConfigurationCache, BoardConfigurationSnapshot } from "./parser/configurationCache.ts";
 import type { SunTimesSettings } from "./sun/sunTimes.ts";
 import { environmentReadingChange, environmentReadingTopics, isEnvironmentReadingKind, isStateKind,
@@ -1814,6 +1815,110 @@ export async function createServer(
     if(!validDatabaseId(request.params.id) || !setting || !isRecord(body) || typeof body.target !== "string")
       return reply.code(400).send({ error: { code: "validation", message: "Invalid zone settings" } });
     return changeZoneSetting(request, reply, request.params.id, setting, { target: body.target });
+  });
+  app.put<{ Params: { id: string } }>("/internal/zones/:id/schedule", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const body = request.body;
+    if(!validDatabaseId(request.params.id) || !isRecord(body) ||
+      Object.keys(body).some((key) => !["type", "mode", "dayStart", "nightStart"].includes(key)) ||
+      (body.type !== "temperature" && body.type !== "humidity" && body.type !== "light") ||
+      (body.mode !== "automatic" && body.mode !== "manual") ||
+      (body.dayStart === undefined) !== (body.nightStart === undefined) ||
+      (body.dayStart !== undefined && (typeof body.dayStart !== "string" ||
+        typeof body.nightStart !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(body.dayStart) ||
+        !/^([01]\d|2[0-3]):[0-5]\d$/.test(body.nightStart))))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid zone schedule" } });
+    const type = body.type;
+    const mode = body.mode;
+    const times = typeof body.dayStart === "string" && typeof body.nightStart === "string"
+      ? { day: body.dayStart, night: body.nightStart } : null;
+    const zoneId = request.params.id;
+    let boardId: string | null;
+    try
+    {
+      const zone = (await pool.query<{ boardId: string | null }>(
+        `SELECT board_id AS "boardId" FROM zones WHERE id = $1::bigint AND deleted_at IS NULL`, [zoneId],
+      )).rows[0];
+      if(!zone) return reply.code(404).send({ error: { code: "not_found", message: "Active zone not found" } });
+      boardId = zone.boardId;
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    if(boardId && !configurationCache)
+      return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
+    const change = async (
+      refresh?: () => Promise<BoardConfigurationSnapshot>, invalidate?: () => void,
+    ): Promise<FastifyReply> => {
+      let number: number;
+      try { number = await saveZoneSchedule(pool, zoneId, boardId, type, mode, times); }
+      catch(error)
+      {
+        if(error instanceof ZoneScheduleAssignmentChanged)
+          return reply.code(409).send({ error: { code: "assignment_changed", message: error.message } });
+        if(error instanceof ZoneScheduleTimesRequired)
+          return reply.code(400).send({ error: { code: "validation", message: error.message } });
+        invalidate?.();
+        request.log.error({ code: databaseErrorCode(error) }, "Zone schedule database outcome is unknown");
+        return reply.code(503).send({ status: "partial_failure", persisted: null,
+          error: { code: "database_unavailable", message: "Zone schedule could not be saved or confirmed" } });
+      }
+      void topicHub.publish(["environment", "dashboard"])
+        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish zone schedule refresh"));
+      if(!boardId) return reply.send({ status: "unconfigured", persisted: true, type, mode });
+      let command: string;
+      let day: string;
+      try
+      {
+        if(!refresh || !configurationCache) throw new Error("Missing board configuration lock");
+        const snapshot = await refresh();
+        if(snapshot.boardType !== "environment" ||
+          !snapshot.zoneIdentities.some((identity) => identity.zone === number && identity.zoneId === zoneId))
+          throw new Error("Zone is absent from the board configuration");
+        const name = type === "temperature" ? "environment.temperatureSchedule" :
+          type === "humidity" ? "environment.humiditySchedule" : "environment.lightSchedule";
+        const findCommand = (commands: string[]): string | undefined => commands.find((line) => {
+          const parsed = parseCommand("environment", line);
+          return parsed?.name === name && parsed.args[0] === number;
+        });
+        const selected = findCommand(snapshot.commands);
+        if(!selected || !selected.endsWith("\n")) throw new Error("Zone schedule is absent from the board configuration");
+        day = snapshot.plannedDay;
+        if(mode === "automatic")
+        {
+          const today = await configurationCache.dailySchedules(boardId);
+          if(today.plannedDay !== day || findCommand(today.commands) !== selected)
+            throw new Error("Today's sunrise and sunset are unavailable");
+        }
+        command = selected.slice(0, -1);
+      }
+      catch(error)
+      {
+        request.log.warn({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Saved zone schedule refresh failed");
+        return reply.code(502).send({ status: "partial_failure", persisted: true, type, mode,
+          error: { code: "configuration", message: "Zone schedule was saved, but its board plan is unavailable" } });
+      }
+      try
+      {
+        const board = (await pool.query<{ name: string }>(
+          "SELECT name FROM boards WHERE id = $1::bigint AND deleted_at IS NULL", [boardId],
+        )).rows[0];
+        if(!board || !parserDiagnostics) throw new Error("Parser or board is unavailable");
+        await sendParserSchedule(parserDiagnostics.url, parserDiagnostics.secret, board.name, boardId, zoneId, command, day);
+        return reply.send({ status: "confirmed", persisted: true, type, mode });
+      }
+      catch(error)
+      {
+        request.log.warn({ code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
+          "Saved zone schedule was not confirmed by parser");
+        return reply.code(502).send({ status: "partial_failure", persisted: true, type, mode,
+          error: { code: "parser", message: "Zone schedule was saved, but board acceptance is unavailable or uncertain" } });
+      }
+    };
+    return boardId && configurationCache ? configurationCache.withBoardLock(boardId, change) : change();
   });
   app.get("/internal/dashboard/zones", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
