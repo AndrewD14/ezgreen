@@ -294,7 +294,9 @@ export class Collector extends EventEmitter<CollectorEvents>
       const state = this.initialization.get(name);
       return expectedBoardId !== undefined && state?.device === device && state.status === "initialized" &&
         (parsed.name === "environment.cooling" || parsed.name === "environment.heating" ||
-          parsed.name === "environment.humidifiers") &&
+          parsed.name === "environment.humidifiers" || parsed.name === "environment.autoCooling" ||
+          parsed.name === "environment.autoHeating" || parsed.name === "environment.autoHumidity" ||
+          parsed.name === "environment.autoLighting") &&
         typeof zone === "number" && state.zoneIdentities.get(zone) === expectedZoneId;
     };
     if(!matchesZone()) return Promise.reject(new ParserApiRequestError("unavailable", "Zone identity does not match"));

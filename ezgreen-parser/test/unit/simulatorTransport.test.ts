@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SerialPort } from "serialport";
 import { Collector } from "../../src/collector.js";
+import type { ReadingRecord } from "../../src/sinks/sink.js";
 import { SerialDevice, type SerialDeviceConfig } from "../../src/serial/serialUsb.js";
 import { simulatorEnabledFromEnv } from "../../src/serial/simulatorTransport.js";
 import { Simulator } from "../../src/simulator/simulator.js";
@@ -471,6 +472,46 @@ describe("simulator transport", () =>
       await collector.syncDailySchedules();
       expect(collector.snapshot()[0].scheduleGeneration).toBeNull();
       expect(daily.mock.lastCall?.[0].scheduleObservation).not.toHaveProperty("generation");
+    }
+    finally
+    {
+      await collector.stop();
+      await simulator.stop();
+    }
+  });
+
+  it("rechecks zone identity before queued automatic control writes", async () =>
+  {
+    const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 100000);
+    await simulator.start();
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "environment", boardId: "1", boardType: "environment",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      loadConfiguration: async () => ({ boardId: "1", boardType: "environment", commands: ["az;1\n"],
+        notices: [], zoneIdentities: [{ zone: 1, zoneId: "10" }], moistureIdentities: [],
+        plannedDay: "2026-01-02", staleSchedule: false }),
+    });
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      await expect(collector.command("environment", "ec;1;1", "1", "11"))
+        .rejects.toMatchObject({ code: "unavailable" });
+      const acknowledged = new Promise<void>((resolve) => {
+        const observed = (record: ReadingRecord) => {
+          if(record.kind !== "acknowledged") return;
+          collector.off("reading", observed);
+          resolve();
+        };
+        collector.on("reading", observed);
+      });
+      const queued = collector.command("environment", "ec;1;1", "1", "10");
+      const removed = collector.command("environment", "rd;z;1", "1");
+      await expect(queued).rejects.toMatchObject({ code: "unavailable" });
+      await removed;
+      await acknowledged;
+      expect(simulator.boards[0].commandHistory().commands.map((item) => item.line)).not.toContain("ec;1;1");
     }
     finally
     {

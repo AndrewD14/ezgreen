@@ -275,6 +275,8 @@ test result. `POST /internal/command` also accepts an optional `zoneId` or
 after the serial write drains; this is not board confirmation.
 The plant guard permits only a range update for the same initialized plant,
 sensor location, and calibration, rechecked immediately before the serial write.
+The zone guard permits manual zone controls and automatic cooling, heating,
+humidity, and lighting flags only for the matching initialized zone.
 `POST /internal/maintenance` accepts `board`, `disabled`, and an optional `boardId` and waits
 for the parser to close or reopen the board connection. All three POST routes
 require JSON and the same API secret. Only the trusted controller should call

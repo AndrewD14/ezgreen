@@ -352,7 +352,10 @@ reports partial failures (API-015, API-019).
   humidifier control for an active zone. The Controller sends the expected
   board and zone IDs and the parser rejects a mismatch; a successful write is not board
   confirmation and manual actions are not staged during database outages.
-  Automatic settings, zone and equipment management, and confirmed results remain.
+  Automatic cooling, heating, humidity, and lighting flags are saved, cached,
+  and sent with a zone identity guard; unavailable or uncertain writes report
+  partial failure. Other settings, zone and equipment management, confirmed
+  results, and physical-board validation remain.
 - [ ] **CT-044 Schedules.** Automatic or manual per temperature, humidity,
   and light schedule; manual times sent only in manual mode; switching to
   automatic sends today's sun times (WEB-046, PAR-031).
@@ -501,8 +504,9 @@ reports partial failures (API-015, API-019).
   reaches the right board, results are reported correctly, and a board
   disconnect is reported as a partial failure.
   Progress: manual zone controls are tested through the Controller, parser,
-  and simulator, including unavailable and mismatched boards; persistent
-  configuration actions and their partial-failure results remain.
+  and simulator, including unavailable and mismatched boards. Persistent window,
+  plant-range, and zone-automatic actions cover writes and partial failures;
+  other actions and real-board verification remain.
 - [ ] **CT-091** Notifications: a stored reading signals its topics after
   the write; a failed write produces an alert; clients that reconnect can
   fetch everything they missed.

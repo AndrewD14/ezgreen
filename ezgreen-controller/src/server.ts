@@ -1701,6 +1701,100 @@ export async function createServer(
     }
     catch(error) { return parserRequestFailure(request, reply, error, "zone control"); }
   });
+  app.post<{ Params: { id: string } }>("/internal/zones/:id/automatic", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const body = request.body;
+    if(!validDatabaseId(request.params.id) || !isRecord(body) || Object.keys(body).length !== 2 ||
+      (body.target !== "cooling" && body.target !== "heating" && body.target !== "humidity" && body.target !== "lighting") ||
+      typeof body.enabled !== "boolean")
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid zone automatic setting" } });
+    const columns = {
+      cooling: "automatic_cooling", heating: "automatic_heating",
+      humidity: "automatic_humidity", lighting: "automatic_lighting",
+    } as const;
+    const target = body.target;
+    const enabled = body.enabled;
+    const zoneId = request.params.id;
+    let boardId: string | null;
+    try
+    {
+      const zone = (await pool.query<{ boardId: string | null }>(
+        `SELECT board_id AS "boardId" FROM zones WHERE id = $1::bigint AND deleted_at IS NULL`, [zoneId],
+      )).rows[0];
+      if(!zone) return reply.code(404).send({ error: { code: "not_found", message: "Active zone not found" } });
+      boardId = zone.boardId;
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    if(boardId && !configurationCache)
+      return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
+    const change = async (
+      refresh?: () => Promise<BoardConfigurationSnapshot>, invalidate?: () => void,
+    ): Promise<FastifyReply> => {
+      let number: number;
+      try
+      {
+        const zone = (await pool.query<{ number: number }>(`
+          UPDATE zones SET ${columns[target]} = $3, updated_at = now()
+          WHERE id = $1::bigint AND deleted_at IS NULL AND board_id IS NOT DISTINCT FROM $2::bigint
+          RETURNING zone_number AS number
+        `, [zoneId, boardId, enabled])).rows[0];
+        if(!zone)
+          return reply.code(409).send({ error: { code: "assignment_changed", message: "Zone or board assignment changed" } });
+        number = zone.number;
+      }
+      catch(error)
+      {
+        invalidate?.();
+        request.log.error({ code: databaseErrorCode(error) }, "Zone automatic setting database outcome is unknown");
+        return reply.code(503).send({ status: "partial_failure", persisted: null,
+          error: { code: "database_unavailable", message: "Zone automatic setting could not be saved or confirmed" } });
+      }
+      void topicHub.publish(["environment", "dashboard"])
+        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish zone automatic refresh"));
+      if(!boardId) return reply.send({ status: "unconfigured", persisted: true, target, enabled });
+      try
+      {
+        if(!refresh) throw new Error("Missing board configuration lock");
+        const snapshot = await refresh();
+        if(snapshot.boardType !== "environment" ||
+          !snapshot.zoneIdentities.some((identity) => identity.zone === number && identity.zoneId === zoneId))
+          throw new Error("Zone is absent from the board configuration");
+      }
+      catch(error)
+      {
+        request.log.error({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Saved zone configuration refresh failed");
+        return reply.code(502).send({ status: "partial_failure", persisted: true, target, enabled,
+          error: { code: "configuration", message: "Zone setting was saved, but board configuration could not be refreshed" } });
+      }
+      try
+      {
+        const board = (await pool.query<{ name: string }>(
+          "SELECT name FROM boards WHERE id = $1::bigint AND deleted_at IS NULL", [boardId],
+        )).rows[0];
+        if(!board || !parserDiagnostics) throw new Error("Parser or board is unavailable");
+        const command = target === "cooling" ? formatCommand("environment.autoCooling", number, enabled) :
+          target === "heating" ? formatCommand("environment.autoHeating", number, enabled) :
+          target === "humidity" ? formatCommand("environment.autoHumidity", number, enabled) :
+            formatCommand("environment.autoLighting", number, enabled);
+        await sendParserCommand(parserDiagnostics.url, parserDiagnostics.secret, board.name,
+          command.slice(0, -1), boardId, zoneId);
+        return reply.send({ status: "written", persisted: true, target, enabled });
+      }
+      catch(error)
+      {
+        request.log.warn({ code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
+          "Saved zone automatic setting was not confirmed by parser");
+        return reply.code(502).send({ status: "partial_failure", persisted: true, target, enabled,
+          error: { code: "parser", message: "Zone setting was saved, but its board write is unavailable or uncertain" } });
+      }
+    };
+    return boardId && configurationCache ? configurationCache.withBoardLock(boardId, change) : change();
+  });
   app.get("/internal/dashboard/zones", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;

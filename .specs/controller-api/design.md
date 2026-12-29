@@ -437,6 +437,13 @@ default-configuration reports invalidate affected captured identities.
 These transient physical actions are not staged during an outage and return
 `written`, not confirmation. Board reports provide subsequent state.
 The updated Controller and parser must be deployed together for this operation.
+`POST /internal/zones/{id}/automatic` accepts `target` (`cooling`, `heating`,
+`humidity`, or `lighting`) and a boolean `enabled`. It saves the selected flag,
+refreshes the full board snapshot under the board lock, and sends the matching
+command guarded by board and initialized zone IDs. An unassigned zone returns
+`unconfigured`; a failed snapshot refresh or board write reports persisted
+partial failure. A drained write is not board confirmation and an uncertain
+write is not automatically repeated. Environment and dashboard topics refresh.
 `POST /internal/admin/parser/maintenance` accepts `{ board, disabled }` and
 updates `boards.maintenance_disabled` before forwarding. It reports success
 only after the parser confirms disable/resume; if that confirmation fails, it

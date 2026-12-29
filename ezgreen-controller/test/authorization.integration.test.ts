@@ -3276,6 +3276,114 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
+  it("persists zone automatic settings before guarded simulator writes", async () =>
+  {
+    const simulator = new Simulator([{ name: "zone-auto-board", type: "environment", port: 0 }], 0, 100000);
+    await simulator.start();
+    const pool = createPool({ ...settings, database });
+    const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+      VALUES ('zone-auto-board', 'environment', 'zone-auto-port', 1000000) RETURNING id`)).rows[0].id;
+    const zone: string = (await pool.query(`INSERT INTO zones
+      (name, board_id, zone_number, day_cool_on, day_cool_off, night_cool_on, night_cool_off,
+       day_heat_on, day_heat_off, night_heat_on, night_heat_off, stage2_temperature_differential,
+       stage2_delay_seconds, day_humidity_target, night_humidity_target, light_threshold, light_interval_ms,
+       climate_interval_ms, automatic_cooling, automatic_heating, automatic_humidity, automatic_lighting)
+      VALUES ('zone-auto', $1, 7, 85, 80, 80, 75, 65, 70, 60, 65, 2, 60, 50, 60, 100, 1000, 1000,
+        false, false, false, false) RETURNING id`, [board])).rows[0].id;
+    await pool.query(`INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start)
+      VALUES ($1, 'temperature', 'manual', '06:00', '18:00'), ($1, 'humidity', 'manual', '06:00', '18:00'),
+        ($1, 'light', 'manual', '06:00', '18:00')`, [zone]);
+    const cache = new BoardConfigurationCache(pool, null, () => {});
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "zone-auto-board", boardId: board, boardType: "environment",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      loadConfiguration: async () => cache.get(board),
+    });
+    const parserSecret = "p".repeat(32);
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
+      { command: (name, line, boardId, zoneId) => collector.command(name, line, boardId, zoneId) });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret, pool,
+      { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret }, null, pool, cache);
+    try
+    {
+      const user: string = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('zone-auto-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const set = (id: string, payload: object) => app.inject({
+        method: "POST", url: `/internal/zones/${id}/automatic`, headers, payload,
+      });
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      for(const invalid of [{ target: "lighting", enabled: 1 }, { target: "fan", enabled: true },
+        { target: "heating", enabled: true, extra: true }])
+        expect((await set(zone, invalid)).statusCode).toBe(400);
+      expect((await set("9223372036854775807", { target: "heating", enabled: true })).statusCode).toBe(404);
+      const unassigned: string = (await pool.query(`INSERT INTO zones (name, zone_number)
+        VALUES ('zone-auto-unassigned', 9) RETURNING id`)).rows[0].id;
+      expect((await set(unassigned, { target: "lighting", enabled: true })).json())
+        .toEqual({ status: "unconfigured", persisted: true, target: "lighting", enabled: true });
+      for(const [target, line, column] of [
+        ["cooling", "ec;7;1", "automatic_cooling"], ["heating", "eh;7;1", "automatic_heating"],
+        ["humidity", "eH;7;1", "automatic_humidity"], ["lighting", "eL;7;1", "automatic_lighting"],
+      ] as const)
+      {
+        expect((await set(zone, { target, enabled: true })).json())
+          .toEqual({ status: "written", persisted: true, target, enabled: true });
+        await vi.waitFor(() => expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(line));
+        expect((await pool.query(`SELECT ${column} AS value FROM zones WHERE id = $1`, [zone])).rows[0].value).toBe(true);
+        expect((await cache.get(board)).commands).toContain(`${line}\n`);
+      }
+      const before = simulator.boards[0].commandHistory().commands.length;
+      await pool.query("UPDATE zones SET deleted_at = now() WHERE id = $1", [zone]);
+      const replacement: string = (await pool.query(`INSERT INTO zones
+        (name, board_id, zone_number, day_cool_on, day_cool_off, night_cool_on, night_cool_off,
+         day_heat_on, day_heat_off, night_heat_on, night_heat_off, stage2_temperature_differential,
+         stage2_delay_seconds, day_humidity_target, night_humidity_target, light_threshold, light_interval_ms,
+         climate_interval_ms, automatic_cooling, automatic_heating, automatic_humidity, automatic_lighting)
+        SELECT 'zone-auto-replacement', board_id, zone_number, day_cool_on, day_cool_off, night_cool_on, night_cool_off,
+         day_heat_on, day_heat_off, night_heat_on, night_heat_off, stage2_temperature_differential,
+         stage2_delay_seconds, day_humidity_target, night_humidity_target, light_threshold, light_interval_ms,
+         climate_interval_ms, automatic_cooling, automatic_heating, automatic_humidity, automatic_lighting
+        FROM zones WHERE id = $1 RETURNING id`, [zone])).rows[0].id;
+      await pool.query(`INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start)
+        SELECT $2, schedule_type, mode, manual_day_start, manual_night_start FROM zone_schedules WHERE zone_id = $1`,
+      [zone, replacement]);
+      const mismatch = await set(replacement, { target: "cooling", enabled: false });
+      expect(mismatch.statusCode).toBe(502);
+      expect(mismatch.json()).toMatchObject({ status: "partial_failure", persisted: true });
+      expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
+      await pool.query("UPDATE zones SET deleted_at = now() WHERE id = $1", [replacement]);
+      await pool.query("UPDATE zones SET deleted_at = NULL WHERE id = $1", [zone]);
+      await pool.query("UPDATE zones SET day_cool_on = NULL WHERE id = $1", [zone]);
+      const incomplete = await set(zone, { target: "heating", enabled: false });
+      expect(incomplete.statusCode).toBe(502);
+      expect(incomplete.json()).toMatchObject({ status: "partial_failure", persisted: true, error: { code: "configuration" } });
+      expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
+      await pool.query("UPDATE zones SET day_cool_on = 85 WHERE id = $1", [zone]);
+      await collector.stop();
+      const failed = await set(zone, { target: "cooling", enabled: false });
+      expect(failed.statusCode).toBe(502);
+      expect(failed.json()).toMatchObject({ status: "partial_failure", persisted: true });
+      expect((await cache.get(board)).commands).toContain("ec;7;0\n");
+    }
+    finally
+    {
+      await app.close();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      await collector.stop();
+      await simulator.stop();
+    }
+  }, 30000);
+
   it("removes a board atomically, retaining sensor assignments and confirming parser disconnection", async () =>
   {
     const simulator = new Simulator([{ name: "board-remove-test", type: "plant", port: 0 }], 0, 100000);
