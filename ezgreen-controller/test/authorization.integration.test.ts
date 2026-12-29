@@ -30,6 +30,7 @@ import { ParserEventRecovery } from "../src/parser/eventRecovery.ts";
 import { ParserPersistenceAlerts } from "../src/parser/persistenceAlerts.ts";
 import { loadBoardRegistry } from "../src/parser/boardRegistry.ts";
 import { loadPlantConfiguration } from "../src/parser/plantConfiguration.ts";
+import { BoardConfigurationCache } from "../src/parser/configurationCache.ts";
 import { publishParserEvent } from "../src/parser/eventNotifications.ts";
 import type { ReadingRecord } from "ezgreen-parser/events";
 import { messageKey, parseMessage } from "../../ezgreen-parser/src/serial/serialProtocol.ts";
@@ -2520,6 +2521,79 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await app.close();
       await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
       await collector.stop();
+      await simulator.stop();
+    }
+  }, 30000);
+
+  it("registers an authorized board and initializes it through normal parser discovery", async () =>
+  {
+    const simulator = new Simulator([{ name: "registration-test", type: "plant", port: 0 }], 0, 100000);
+    await simulator.start();
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const cache = new BoardConfigurationCache(pool, null, () => {});
+    await cache.warm();
+    const app = await createServer(pool, secret, pool, null, parserSecret, pool, cache);
+    let collector: Collector | undefined;
+    try
+    {
+      const users = await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('registration-admin', true, 'F', false), ('registration-user', true, 'F', false) RETURNING id, display_name`);
+      for(const row of users.rows)
+      {
+        const code = row.display_name === "registration-admin" ? "ADMIN" : "USER";
+        const found = await pool.query("SELECT id FROM roles WHERE code = $1 AND deleted_at IS NULL", [code]);
+        const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ($1) RETURNING id", [code])).rows[0].id;
+        await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [row.id, role]);
+      }
+      const admin = users.rows.find((row) => row.display_name === "registration-admin").id;
+      const user = users.rows.find((row) => row.display_name === "registration-user").id;
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": admin };
+      const address = await app.listen({ host: "127.0.0.1", port: 0 });
+      const controller = new ParserControllerClient(address, parserSecret);
+      collector = new Collector({
+        simulatorEnabled: true, discoveryIntervalMs: 50, clockSyncOnConnect: true,
+        loadConfiguration: (id, type) => controller.configuration(id, type),
+        loadConfigs: async () => (await controller.boards()).filter((board) => board.name === "registration-test")
+          .map((board) => ({ name: board.name, boardId: board.id, boardType: board.type, port: board.portPath,
+            baudRate: board.baudRate, enabled: board.enabled, maintenanceDisabled: board.maintenanceDisabled })),
+      });
+      const statuses = vi.fn();
+      collector.on("initializationStatus", statuses);
+      await collector.start();
+      expect(collector.snapshot()).toEqual([]);
+      const payload = { name: "registration-test", type: "plant",
+        portPath: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 };
+      const register = (data: unknown, requestHeaders = headers) =>
+        app.inject({ method: "POST", url: "/internal/admin/boards", headers: requestHeaders, payload: data });
+      expect((await app.inject({ method: "POST", url: "/internal/admin/boards", payload })).statusCode).toBe(401);
+      expect((await register(payload, { ...headers, "x-ezgreen-user-id": user })).statusCode).toBe(403);
+      for(const invalid of [
+        { ...payload, portPath: "/dev/ttyUSB0" }, { ...payload, portPath: "/dev/../etc/passwd" },
+        { ...payload, portPath: "sim://example.com:1234" }, { ...payload, baudRate: 0 },
+        { ...payload, type: "unknown" }, { ...payload, extra: true },
+      ]) expect((await register(invalid)).statusCode).toBe(400);
+      const result = await register(payload);
+      expect(result.statusCode).toBe(201);
+      const board = result.json();
+      expect(board).toMatchObject({ ...payload, status: "registered", connection: "pending" });
+      expect((await register(payload)).statusCode).toBe(409);
+      expect((await register({ ...payload, name: "registration-port-conflict" })).statusCode).toBe(409);
+      expect((await register({ ...payload, portPath: "/dev/registration-name-conflict" })).statusCode).toBe(409);
+      await vi.waitFor(() => {
+        expect(statuses).toHaveBeenCalledWith(expect.objectContaining({ state: "initialized" }));
+      }, { timeout: 10000 });
+      expect(collector.snapshot()).toEqual([expect.objectContaining({ device: payload.name, boardId: board.id })]);
+      const commands = simulator.boards[0].commandHistory().commands.map((command) => command.line);
+      expect(commands.some((command) => command.startsWith("ts;"))).toBe(true);
+      expect(commands).toContain("dn");
+    }
+    finally
+    {
+      await collector?.stop();
+      await pool.query("DELETE FROM boards WHERE name = 'registration-test'");
+      await app.close();
       await simulator.stop();
     }
   }, 30000);

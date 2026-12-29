@@ -770,6 +770,17 @@ reverse a newer alert state. Unidentified readings do not trigger resource
 alarms. New alerts use category `custom_alarms`; matching readings publish
 alert refreshes after commit. Mobile notification delivery remains.
 
+`POST /internal/admin/boards` lets an ADMIN register a board with `name`,
+`type` (`plant`, `environment`, or `window`), `portPath`, and `baudRate`.
+Names and active ports must be unique. Hardware ports must be stable udev
+symlinks under `/dev`; the Controller rejects kernel `ttyUSB` and `ttyACM`
+paths but cannot verify that an unplugged board's symlink exists. Loopback
+`sim://` ports are accepted for development, but the parser independently
+disables simulator transport in production. A 201 response reports a registered
+board and pending connection, not successful initialization. The parser picks
+it up through its normal registry polling; a window board still requires its
+saved window configuration before it can initialize.
+
 `DELETE /internal/admin/boards/{id}` soft-deletes an active board and
 atomically clears its devices' board assignments and its sensors' bus,
 expander, and port. Sensor calibration and plant/zone assignments, other device

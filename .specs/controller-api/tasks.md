@@ -162,6 +162,9 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   board ID and name. Unavailable diagnostics or legacy snapshots leave live
   state unknown. Configured recovery journals retain status events during
   outages; refresh delivery is best-effort and client refresh remains.
+  ADMIN board registration is available through the Controller; the parser
+  discovers new boards and initializes them through its normal registry flow.
+  Website configuration and real-board verification remain.
 - [ ] **CT-025 Database outage recovery.** Send one emergency outage notice
   to previously authorized website and mobile clients; durably stage parser
   events and eligible user changes in Controller-owned files. Acknowledge

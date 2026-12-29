@@ -243,6 +243,25 @@ function alarmTargetKey(target: AlarmReading): string
   return `${target.resource}:${target.id}:${target.measurement}`;
 }
 
+function validBoardPort(value: unknown): value is string
+{
+  if(typeof value !== "string" || value.length > 4096 || value !== value.trim() || /[\0\r\n]/.test(value)) return false;
+  if(value.startsWith("/dev/"))
+    return value.split("/").slice(2).every((part) => part !== "" && part !== "." && part !== "..") &&
+      !/^\/dev\/tty(?:USB|ACM)\d+$/.test(value);
+  if(!value.startsWith("sim://")) return false;
+  try
+  {
+    const url = new URL(value);
+    const port = Number(url.port);
+    return url.protocol === "sim:" && !url.username && !url.password && !url.search && !url.hash &&
+      (url.pathname === "" || url.pathname === "/") &&
+      ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname) &&
+      Number.isInteger(port) && port > 0 && port <= 65535;
+  }
+  catch { return false; }
+}
+
 function validParserNotificationEnvelope(value: unknown): boolean
 {
   if(!isRecord(value)) return false;
@@ -851,6 +870,37 @@ export async function createServer(
         maintenanceDisabled: body.disabled,
         error: { code: "parser", message: "Maintenance state was saved, but the parser did not confirm the operation" },
       });
+    }
+  });
+  app.post("/internal/admin/boards", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
+    if(userId === null) return reply;
+    const body = request.body;
+    if(!isRecord(body) || Object.keys(body).some((key) => !["name", "type", "portPath", "baudRate"].includes(key)) ||
+      typeof body.name !== "string" || !body.name.trim() || body.name.length > 128 || /[\0\r\n]/.test(body.name) ||
+      (body.type !== "plant" && body.type !== "environment" && body.type !== "window") ||
+      !validBoardPort(body.portPath) || typeof body.baudRate !== "number" ||
+      !Number.isInteger(body.baudRate) || body.baudRate < 1 || body.baudRate > 2147483647)
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid board configuration" } });
+    try
+    {
+      const { rows } = await pool.query<{ id: string; name: string; type: string; portPath: string; baudRate: number }>(`
+        INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ($1, $2, $3, $4)
+        RETURNING id, name, board_type AS type, port_path AS "portPath", baud_rate AS "baudRate"
+      `, [body.name.trim(), body.type, body.portPath, body.baudRate]);
+      if(!rows[0]) throw new Error("Missing registered board");
+      void topicHub.publish(["diagnostics", "dashboard", body.type === "plant" ? "plant" : "environment"])
+        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish board registration refresh"));
+      return reply.code(201).send({ ...rows[0], status: "registered", connection: "pending" });
+    }
+    catch(error)
+    {
+      if(error instanceof Error && "code" in error && error.code === "23505" && "constraint" in error &&
+        (error.constraint === "boards_active_name_idx" || error.constraint === "boards_active_port_path_idx"))
+        return reply.code(409).send({ error: { code: "conflict", message: "Board name or port is already registered" } });
+      await databaseFailure(request, reply, error);
+      return reply;
     }
   });
   app.delete<{ Params: { id: string } }>("/internal/admin/boards/:id", async (request, reply) => {
