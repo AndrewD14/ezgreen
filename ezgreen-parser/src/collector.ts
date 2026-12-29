@@ -232,8 +232,10 @@ export class Collector extends EventEmitter<CollectorEvents>
     return this.syncing;
   }
 
-  send(name: string, command: string): Promise<void>
+  send(name: string, command: string, expectedBoardId?: string, expectedZoneId?: string): Promise<void>
   {
+    if(expectedBoardId !== undefined && this.configs.find((config) => config.name === name)?.boardId !== expectedBoardId)
+      return Promise.reject(new ParserApiRequestError("unavailable", "Board identity does not match"));
     if(this.configs.find((config) => config.name === name)?.enabled === false)
       return Promise.reject(new Error(`Device disabled in board registry: ${name}`));
     if(this.maintenanceDisabled.has(name)) return Promise.reject(new Error(`Device disabled for maintenance: ${name}`));
@@ -251,6 +253,16 @@ export class Collector extends EventEmitter<CollectorEvents>
       return Promise.reject(new ParserApiRequestError("invalid-command", "Command does not match the board protocol"));
     if(parsed && deferredWateringCommand(parsed))
       return Promise.reject(new ParserApiRequestError("unavailable", "Watering and tank-level controls are not available"));
+    const zone = parsed.args[0];
+    const matchesZone = (): boolean => {
+      if(expectedZoneId === undefined) return true;
+      const state = this.initialization.get(name);
+      return expectedBoardId !== undefined && state?.device === device && state.status === "initialized" &&
+        (parsed.name === "environment.cooling" || parsed.name === "environment.heating" ||
+          parsed.name === "environment.humidifiers") &&
+        typeof zone === "number" && state.zoneIdentities.get(zone) === expectedZoneId;
+    };
+    if(!matchesZone()) return Promise.reject(new ParserApiRequestError("unavailable", "Zone identity does not match"));
     const initialization = this.initialization.get(name);
     if(initialization?.device === device)
     {
@@ -269,10 +281,14 @@ export class Collector extends EventEmitter<CollectorEvents>
           initialization.moistureCalibrations.delete(plant);
         }
       }
+      else if((parsed.name === "environment.addZone" || parsed.name === "environment.removeZone") && typeof zone === "number")
+        initialization.zoneIdentities.delete(zone);
     }
     const receipt = this.trackCommand(name, device, parsed);
     return device.writeLine(command, () => {
-      const allowed = this.running && !this.maintenanceDisabled.has(name);
+      const allowed = this.running && !this.maintenanceDisabled.has(name) &&
+        (expectedBoardId === undefined || (this.devices.get(name) === device &&
+          this.configs.find((item) => item.name === name)?.boardId === expectedBoardId)) && matchesZone();
       if(allowed && receipt?.entry && this.receipts.get(name) === receipt.state && !receipt.state.uncertain)
       {
         receipt.entry.timer = setTimeout(() => {
@@ -284,6 +300,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       return allowed;
     }).catch((error: unknown) => {
       if(receipt) this.invalidateReceipts(name, receipt.state);
+      if(!matchesZone()) throw new ParserApiRequestError("unavailable", "Zone identity does not match");
       throw error;
     });
   }
@@ -349,7 +366,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     return result;
   }
 
-  async command(name: string, commandLine: string): Promise<void>
+  async command(name: string, commandLine: string, expectedBoardId?: string, expectedZoneId?: string): Promise<void>
   {
     if(this.loadConfiguration && this.initialization.get(name)?.status !== "initialized")
       throw new ParserApiRequestError("unavailable", "Board is not initialized");
@@ -357,14 +374,18 @@ export class Collector extends EventEmitter<CollectorEvents>
     const device = this.devices.get(name);
     if(!config || config.enabled === false || !device || !device.isOpen || !this.running || this.maintenanceDisabled.has(name))
       throw new ParserApiRequestError("unavailable", "Unknown, disconnected, or maintenance-disabled device");
+    if(expectedBoardId !== undefined && config.boardId !== expectedBoardId)
+      throw new ParserApiRequestError("unavailable", "Board identity does not match");
     if(this.tests.has(name)) throw new ParserApiRequestError("busy", "A test request is in progress for this device");
     if(!config.boardType) throw new ParserApiRequestError("invalid-command", "Device board type is not configured");
     if(/[\r\n\0]/.test(commandLine) || !parseCommand(config.boardType, commandLine))
       throw new ParserApiRequestError("invalid-command", "Command does not match the board protocol");
-    try { await this.send(name, commandLine); }
+    try { await this.send(name, commandLine, expectedBoardId, expectedZoneId); }
     catch(error)
     {
-      if(!device.isOpen || this.maintenanceDisabled.has(name))
+      if(!device.isOpen || this.maintenanceDisabled.has(name) ||
+        (expectedBoardId !== undefined && (this.devices.get(name) !== device ||
+          this.configs.find((item) => item.name === name)?.boardId !== expectedBoardId)))
         throw new ParserApiRequestError("unavailable", "Device disconnected or disabled before command was sent");
       throw error;
     }
@@ -1054,6 +1075,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       {
         state.identities.clear();
         state.moistureCalibrations.clear();
+        state.zoneIdentities.clear();
       }
       if(message.kind === "error" && state.waiter)
         state.waiter.reject(new Error(`Board reported ${message.code}: ${message.description}`));

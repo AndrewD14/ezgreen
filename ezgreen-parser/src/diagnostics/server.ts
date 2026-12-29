@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { ParserApiRequestError, type BoardTestResult, type DeviceSnapshot } from "../collector.js";
+import { validPlantId as validId } from "../sinks/sink.js";
 
 export interface DiagnosticsSettings
 {
@@ -47,7 +48,7 @@ function authorized(request: IncomingMessage, secret: string): boolean
 export interface ParserApiHandlers
 {
   test?: TestHandler;
-  command?: (board: string, command: string) => Promise<void>;
+  command?: (board: string, command: string, boardId?: string, zoneId?: string) => Promise<void>;
   maintenance?: (board: string, disabled: boolean) => Promise<void>;
 }
 
@@ -154,7 +155,7 @@ export function createDiagnosticsServer(
       catch(error) { sendCommandError(response, error); }
       return;
     }
-    if(!isBoardCommand(value))
+    if(!isBoardCommand(value, request.url === "/internal/command"))
     {
       response.writeHead(400);
       response.end(JSON.stringify({ error: "Invalid parser command request" }));
@@ -170,7 +171,9 @@ export function createDiagnosticsServer(
       }
       try
       {
-        await handlers.command(value.board, value.command);
+        if(value.boardId === undefined) await handlers.command(value.board, value.command);
+        else if(value.zoneId === undefined) await handlers.command(value.board, value.command, value.boardId);
+        else await handlers.command(value.board, value.command, value.boardId, value.zoneId);
         response.writeHead(200);
         response.end(JSON.stringify({ status: "written" }));
       }
@@ -205,11 +208,16 @@ export type TestHandler = (board: string, command: string) => Promise<BoardTestR
 
 class RequestTooLargeError extends Error {}
 
-function isBoardCommand(value: unknown): value is { board: string; command: string }
+function isBoardCommand(value: unknown, allowBoardId: boolean): value is {
+  board: string; command: string; boardId?: string; zoneId?: string;
+}
 {
   if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const request = value as { [key: string]: unknown };
-  return Object.keys(request).length === 2 &&
+  return Object.keys(request).every((key) => key === "board" || key === "command" ||
+      (allowBoardId && (key === "boardId" || key === "zoneId"))) &&
+    (request.boardId === undefined || (allowBoardId && validId(request.boardId))) &&
+    (request.zoneId === undefined || (validId(request.boardId) && validId(request.zoneId))) &&
     typeof request.board === "string" && request.board.length > 0 && request.board.length <= 128 &&
     !/[\0\r\n]/.test(request.board) &&
     typeof request.command === "string" && request.command.length > 0 && request.command.length <= 128 &&

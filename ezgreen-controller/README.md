@@ -24,6 +24,13 @@ sunset and both fall on the recorded local day. Initialization can use the
 most recent valid earlier day with a notice; daily updates leave the board's
 existing times unchanged when today's times are unavailable or invalid.
 
+`POST /internal/zones/{id}/control` sends manual cooling, heating-stage, or
+humidifier commands for an active zone. It requires the updated parser and
+checks the board and zone identities against its initialization snapshot before
+writing. A `written` result means the
+serial write completed, not that the board confirmed or applied the action.
+Manual actions are not queued during a database outage.
+
 Requires Node.js 24 or 25 and PostgreSQL. Copy `.env.example` to `.env`,
 set the local database settings, and configure a random
 `WEBSITE_SHARED_SECRET` of 32-256 printable ASCII characters without spaces.

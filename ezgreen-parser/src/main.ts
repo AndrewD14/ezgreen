@@ -124,7 +124,7 @@ async function main(): Promise<void>
       boards: collector.snapshot(), controllerState: processor.controllerLinkState,
     }), {
       test: (board, command) => collector.test(board, command),
-      command: (board, command) => collector.command(board, command),
+      command: (board, command, boardId, zoneId) => collector.command(board, command, boardId, zoneId),
       maintenance: (board, disabled) => collector.maintenance(board, disabled),
     })
     : null;

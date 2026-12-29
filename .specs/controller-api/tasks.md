@@ -61,8 +61,9 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   planner reads hardware, zone settings, and schedules in one repeatable-read
   transaction. A new day reloads the environmental plan; during a database
   connection outage, its cached plan is returned with an explicit stale-schedule
-  flag. Maintenance changes invalidate the affected entry. Parser consumption,
-  configuration-mutation refresh and board synchronization remain.
+  flag. Maintenance changes invalidate the affected entry. The parser consumes
+  snapshots during board initialization. Configuration-mutation refresh and
+  board synchronization remain.
 
 ## 2. Identity, permissions, and errors
 
@@ -210,15 +211,15 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
 
 - [ ] **CT-030 Dashboard.** Current temperature and humidity, 30 days of
   day and night averages split by sun times (06:00–18:00 fallback, marked),
-  today's sun times, and the attention summary (WEB-020–023). The dashboard
-  read is not implemented; CT-039 specifies separate zones. Per-zone climate
+  today's sun times, and the attention summary (WEB-020–023). Per-zone climate
   history now provides separate daily stored-reading averages and sun-time
   boundaries for 30 local calendar days. Latest stored readings and conservative
   live status are returned separately per active zone. Today's stored sun
   times and server-local date/time are available with explicit missing, invalid,
   and polar statuses. An attention snapshot counts open alerts, board errors,
   last-stored plant range status, and conservatively classified board
-  connections. Combined dashboard and client presentation remain.
+  connections. These are separate Controller reads; website composition and
+  presentation remain.
 - [ ] **CT-031 Plants.** Active plant list, plant history list with
   filters, plant detail with 30-day moisture and daily summary, and the
   plant flags in WEB-031 (WEB-030–036).
@@ -327,6 +328,11 @@ reports partial failures (API-015, API-019).
   `sa`, and open and close temperatures (WEB-042).
 - [ ] **CT-043 Zones.** Manual control, automatic flags, settings, and
   adding and removing zones and their equipment (WEB-043–045).
+  Progress: ADMIN and USER can request manual cooling, heating stages, and
+  humidifier control for an active zone. The Controller sends the expected
+  board and zone IDs and the parser rejects a mismatch; a successful write is not board
+  confirmation and manual actions are not staged during database outages.
+  Automatic settings, zone and equipment management, and confirmed results remain.
 - [ ] **CT-044 Schedules.** Automatic or manual per temperature, humidity,
   and light schedule; manual times sent only in manual mode; switching to
   automatic sends today's sun times (WEB-046, PAR-031).
@@ -363,11 +369,12 @@ reports partial failures (API-015, API-019).
   device-specific tests and management actions remain.
 - [ ] **CT-049 Users.** Create, disable, and remove users and set their
   roles (WEB-091).
-- [ ] **CT-050 Notification preferences.** Read and change only your own
+- [x] **CT-050 Notification preferences.** Read and change only your own
   per-category and closed-app preferences and the all-off switch (API-030).
-  Progress: ADMIN and USER can read and change their own master switch and
+  Done: ADMIN and USER can read and change their own master switch and
   category/closed-app choices. Unset choices are returned as null, not
-  permission to notify. Alert categorization and delivery remain.
+  permission to notify. Alert categorization and delivery remain under CT-060
+  and CT-061.
 - [ ] **CT-051 Alarm alert rules.** Apply the existing immediate range checks;
   distinguish warnings from alerts, show alarms and alerts as in-app banners,
   and apply user-selected notification categories and closed-app preferences.
@@ -436,20 +443,26 @@ reports partial failures (API-015, API-019).
 - [ ] **CT-085** Topic mapping: a plant change signals the plant list and
   that plant only.
 - [ ] **CT-086** Day/night split and the 06:00–18:00 fallback.
+  Progress: PostgreSQL integration tests exercise separate day/night averages
+  and the fallback. Dedicated unit coverage remains.
 
 ## 9. Integration tests (`ezgreen_e2e` + parser + simulator)
 
 - [ ] **CT-090** With the real parser and simulated boards: an action
   reaches the right board, results are reported correctly, and a board
   disconnect is reported as a partial failure.
+  Progress: manual zone controls are tested through the Controller, parser,
+  and simulator, including unavailable and mismatched boards; persistent
+  configuration actions and their partial-failure results remain.
 - [ ] **CT-091** Notifications: a stored reading signals its topics after
   the write; a failed write produces an alert; clients that reconnect can
   fetch everything they missed.
   Progress: committed plant-moisture, environmental measurement, equipment
   state, and window state notifications trigger broad refreshes; uncommitted
-  or malformed notifications do not. Moisture with an unambiguous stored plant
-  ID also triggers that plant's topic; live capture is not wired. Other reading kinds,
-  failure alerts, and reconnect fetch remain.
+  or malformed notifications do not. Live moisture capture includes plant ID,
+  and an unambiguous stored plant ID also triggers that plant's topic.
+  Persistence failures produce alerts or a transient error. Other reading
+  kinds, comprehensive failure coverage, and reconnect fetch remain.
 - [ ] **CT-092** Soft delete: deleting and restoring keep all rows and
   history; no request removes rows.
 - [ ] **CT-093** Board removal flags its devices, detaches sensors from

@@ -115,9 +115,13 @@ function throwParserRejection(body: Record<string, unknown>, fallback: string): 
   throw new ParserRequestError("unavailable", fallback);
 }
 
-export async function sendParserCommand(baseUrl: URL, secret: string, board: string, command: string): Promise<void>
+export async function sendParserCommand(
+  baseUrl: URL, secret: string, board: string, command: string, boardId?: string, zoneId?: string,
+): Promise<void>
 {
-  const { response, body } = await postParserOperation(baseUrl, secret, "command", { board, command });
+  const { response, body } = await postParserOperation(baseUrl, secret, "command", {
+    board, command, ...(boardId === undefined ? {} : { boardId }), ...(zoneId === undefined ? {} : { zoneId }),
+  });
   if(response.status === 200 && body.status === "written") return;
   throwParserRejection(body, "Parser command was rejected");
 }

@@ -393,6 +393,16 @@ route is a snapshot, not a subscription.
 an exact `{ board, command }` sensor-test request to the authenticated parser
 loopback API. `POST /internal/admin/parser/command` forwards a canonical board
 command and returns `written` only after serial write/drain.
+`POST /internal/zones/{id}/control` accepts `{target: "cooling" | "humidity",
+enabled: boolean}` or `{target: "heating", stage: 0 | 1 | 2}` for ADMIN and
+USER. It checks the active zone and environmental board in PostgreSQL and
+sends the corresponding manual command with the expected board and zone IDs.
+The parser checks them against the initialized snapshot before accepting and
+again before writing the queued command. Zone add/remove commands and
+default-configuration reports invalidate affected captured identities.
+These transient physical actions are not staged during an outage and return
+`written`, not confirmation. Board reports provide subsequent state.
+The updated Controller and parser must be deployed together for this operation.
 `POST /internal/admin/parser/maintenance` accepts `{ board, disabled }` and
 updates `boards.maintenance_disabled` before forwarding. It reports success
 only after the parser confirms disable/resume; if that confirmation fails, it

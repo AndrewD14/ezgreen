@@ -2196,6 +2196,118 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
+  it("sends manual zone controls only to the matching active board", async () =>
+  {
+    const simulator = new Simulator([{ name: "zone-control-board", type: "environment", port: 0 }], 0, 100000);
+    await simulator.start();
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+      VALUES ('zone-control-board', 'environment', 'zone-control-port', 1000000) RETURNING id`)).rows[0].id;
+    let configuredZone = "";
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "zone-control-board", boardId: board, boardType: "environment",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      loadConfiguration: async () => ({ boardId: board, boardType: "environment", notices: [],
+        zoneIdentities: [{ zone: 7, zoneId: configuredZone }], moistureIdentities: [],
+        commands: ["az;7\n"], plannedDay: "2026-01-02", staleSchedule: false }),
+    });
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
+      { command: (name, command, boardId, zoneId) => collector.command(name, command, boardId, zoneId) });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const app = await createServer(pool, secret, pool, { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret });
+    try
+    {
+      const user = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('zone-control-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const zone: string = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('zone-control-zone', $1, 7) RETURNING id`, [board])).rows[0].id;
+      configuredZone = zone;
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const send = (payload: object, id = zone) => app.inject({
+        method: "POST", url: `/internal/zones/${id}/control`, headers, payload,
+      });
+      expect((await app.inject({ method: "POST", url: `/internal/zones/${zone}/control`,
+        payload: { target: "cooling", enabled: true } })).statusCode).toBe(401);
+      const initialCount = simulator.boards[0].commandHistory().commands.length;
+      for(const invalid of [{ target: "cooling", enabled: 1 }, { target: "heating", stage: 3 },
+        { target: "humidity", enabled: false, extra: true }, { target: "lighting", enabled: true }])
+        expect((await send(invalid)).statusCode).toBe(400);
+      expect((await send({ target: "heating", stage: 1 }, "0")).statusCode).toBe(400);
+      expect((await send({ target: "heating", stage: 1 }, "9223372036854775807")).statusCode).toBe(404);
+      await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
+      expect((await send({ target: "heating", stage: 1 })).statusCode).toBe(403);
+      await pool.query("UPDATE app_users SET enabled = true WHERE id = $1", [user]);
+      const unavailable = vi.spyOn(pool, "query").mockRejectedValue(Object.assign(new Error("offline"), { code: "ECONNREFUSED" }));
+      expect((await send({ target: "heating", stage: 1 })).statusCode).toBe(503);
+      unavailable.mockRestore();
+      expect(simulator.boards[0].commandHistory().commands).toHaveLength(initialCount);
+      for(const [payload, line] of [
+        [{ target: "cooling", enabled: true }, "cC;7;1"],
+        [{ target: "cooling", enabled: false }, "cC;7;0"],
+        [{ target: "heating", stage: 2 }, "cH;7;2"],
+        [{ target: "heating", stage: 1 }, "cH;7;1"],
+        [{ target: "heating", stage: 0 }, "cH;7;0"],
+        [{ target: "humidity", enabled: true }, "cM;7;1"],
+      ] as const)
+      {
+        expect((await send(payload)).json()).toEqual({ status: "written" });
+        await vi.waitFor(() => expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(line));
+      }
+      const count = simulator.boards[0].commandHistory().commands.length;
+      await pool.query("UPDATE zones SET deleted_at = now() WHERE id = $1", [zone]);
+      const replacementZone: string = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('zone-control-replacement', $1, 7) RETURNING id`, [board])).rows[0].id;
+      expect((await send({ target: "cooling", enabled: true }, replacementZone)).statusCode).toBe(409);
+      expect(simulator.boards[0].commandHistory().commands).toHaveLength(count);
+      await pool.query("UPDATE zones SET deleted_at = now() WHERE id = $1", [replacementZone]);
+      await pool.query("UPDATE zones SET deleted_at = NULL WHERE id = $1", [zone]);
+      await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [board]);
+      expect((await send({ target: "cooling", enabled: true })).statusCode).toBe(409);
+      await pool.query("UPDATE boards SET maintenance_disabled = false, deleted_at = now() WHERE id = $1", [board]);
+      const replacement: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('zone-control-board', 'environment', 'zone-control-new-port', 1000000) RETURNING id`)).rows[0].id;
+      await pool.query("UPDATE zones SET board_id = $1 WHERE id = $2", [replacement, zone]);
+      expect((await send({ target: "cooling", enabled: true })).statusCode).toBe(409);
+      expect(simulator.boards[0].commandHistory().commands).toHaveLength(count);
+      await pool.query("UPDATE boards SET deleted_at = now() WHERE id = $1", [replacement]);
+      await pool.query("UPDATE boards SET deleted_at = NULL WHERE id = $1", [board]);
+      await pool.query("UPDATE zones SET board_id = $1 WHERE id = $2", [board, zone]);
+      const defaultConfiguration = new Promise<void>((resolve) => {
+        const observed = (record: ReadingRecord) => {
+          if(record.kind !== "defaultConfiguration") return;
+          collector.off("reading", observed);
+          resolve();
+        };
+        collector.on("reading", observed);
+      });
+      simulator.boards[0].send("dfcfg");
+      await defaultConfiguration;
+      expect((await send({ target: "cooling", enabled: true })).statusCode).toBe(409);
+      expect(simulator.boards[0].commandHistory().commands).toHaveLength(count);
+      await collector.stop();
+      expect((await send({ target: "cooling", enabled: true })).statusCode).toBe(409);
+      expect(simulator.boards[0].commandHistory().commands).toHaveLength(count);
+    }
+    finally
+    {
+      await app.close();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      await collector.stop();
+      await simulator.stop();
+    }
+  }, 30000);
+
   it("rechecks calibrated moisture alarms and flags unavailable or unverified readings", async () =>
   {
     const pool = createPool({ ...settings, database });

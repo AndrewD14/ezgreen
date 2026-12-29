@@ -134,6 +134,29 @@ describe("parser diagnostics API", () =>
         method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1\n" }),
       })).status).toBe(400);
       expect(command).toHaveBeenCalledOnce();
+      expect((await fetch(`${base}/internal/command`, {
+        method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1", boardId: "42" }),
+      })).status).toBe(200);
+      expect(command).toHaveBeenLastCalledWith("plant", "sp;1", "42");
+      expect((await fetch(`${base}/internal/command`, {
+        method: "POST", headers, body: JSON.stringify({ board: "environment", command: "cC;7;1", boardId: "42", zoneId: "5" }),
+      })).status).toBe(200);
+      expect(command).toHaveBeenLastCalledWith("environment", "cC;7;1", "42", "5");
+      for(const boardId of ["0", "01", "9223372036854775808", 42, null])
+        expect((await fetch(`${base}/internal/command`, {
+          method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1", boardId }),
+        })).status).toBe(400);
+      for(const payload of [
+        { board: "environment", command: "cC;7;1", zoneId: "5" },
+        { board: "environment", command: "cC;7;1", boardId: "42", zoneId: "0" },
+      ])
+        expect((await fetch(`${base}/internal/command`, {
+          method: "POST", headers, body: JSON.stringify(payload),
+        })).status).toBe(400);
+      expect((await fetch(`${base}/internal/test`, {
+        method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1", boardId: "42" }),
+      })).status).toBe(400);
+      expect(command).toHaveBeenCalledTimes(3);
 
       const disabled = await fetch(`${base}/internal/maintenance`, {
         method: "POST", headers, body: JSON.stringify({ board: "plant", disabled: true }),

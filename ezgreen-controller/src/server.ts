@@ -1017,6 +1017,60 @@ export async function createServer(
       return reply;
     }
   });
+  app.post<{ Params: { id: string } }>("/internal/zones/:id/control", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid zone ID" } });
+    const body = request.body;
+    if(!isRecord(body) || Object.keys(body).length !== 2)
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid zone control" } });
+    let commandFor: (zone: number) => string;
+    if(body.target === "cooling" && typeof body.enabled === "boolean")
+    {
+      const enabled = body.enabled;
+      commandFor = (zone) => formatCommand("environment.cooling", zone, enabled);
+    }
+    else if(body.target === "humidity" && typeof body.enabled === "boolean")
+    {
+      const enabled = body.enabled;
+      commandFor = (zone) => formatCommand("environment.humidifiers", zone, enabled);
+    }
+    else if(body.target === "heating" && (body.stage === 0 || body.stage === 1 || body.stage === 2))
+    {
+      const stage = body.stage;
+      commandFor = (zone) => formatCommand("environment.heating", zone, stage);
+    }
+    else return reply.code(400).send({ error: { code: "validation", message: "Invalid zone control" } });
+    if(!parserDiagnostics)
+      return reply.code(503).send({ error: { code: "parser", message: "Parser command API is not configured" } });
+    let target: { number: number; boardId: string | null; boardName: string | null; available: boolean } | undefined;
+    try
+    {
+      const result = await pool.query<{ number: number; boardId: string | null; boardName: string | null; available: boolean }>(`
+        SELECT z.zone_number AS number, b.id::text AS "boardId", b.name AS "boardName",
+          COALESCE(b.board_type = 'environment' AND b.enabled AND NOT b.maintenance_disabled AND b.deleted_at IS NULL, false) AS available
+        FROM zones z LEFT JOIN boards b ON b.id = z.board_id
+        WHERE z.id = $1::bigint AND z.deleted_at IS NULL
+      `, [request.params.id]);
+      target = result.rows[0];
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    if(!target) return reply.code(404).send({ error: { code: "not_found", message: "Active zone not found" } });
+    if(!target.available || !target.boardId || !target.boardName)
+      return reply.code(409).send({ error: { code: "board-unavailable", message: "Zone board is unavailable" } });
+    try
+    {
+      await sendParserCommand(parserDiagnostics.url, parserDiagnostics.secret, target.boardName,
+        commandFor(target.number).slice(0, -1), target.boardId, request.params.id);
+      return { status: "written" };
+    }
+    catch(error) { return parserRequestFailure(request, reply, error, "zone control"); }
+  });
   app.get("/internal/dashboard/zones", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;
