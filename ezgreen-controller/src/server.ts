@@ -939,6 +939,140 @@ export async function createServer(
         error: { code: "parser", message: "Board was removed, but parser disconnection was not confirmed" } });
     }
   });
+  app.get<{ Querystring: Record<string, unknown> }>("/internal/admin/users", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
+    if(userId === null) return reply;
+    const query = request.query;
+    if(!isRecord(query) || Object.keys(query).some((key) => key !== "before") ||
+      (query.before !== undefined && !validDatabaseId(query.before)))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid user cursor" } });
+    try
+    {
+      const { rows } = await pool.query<{ id: string; name: string; enabled: boolean; role: "ADMIN" | "USER" | null }>(`
+        SELECT u.id, u.display_name AS name, u.enabled,
+          CASE WHEN bool_or(r.code = 'ADMIN') THEN 'ADMIN' WHEN bool_or(r.code = 'USER') THEN 'USER' END AS role
+        FROM app_users u LEFT JOIN user_roles ur ON ur.user_id = u.id AND ur.deleted_at IS NULL
+          LEFT JOIN roles r ON r.id = ur.role_id AND r.deleted_at IS NULL
+        WHERE u.deleted_at IS NULL AND ($1::bigint IS NULL OR u.id < $1::bigint)
+        GROUP BY u.id ORDER BY u.id DESC LIMIT 51
+      `, [query.before ?? null]);
+      const users = rows.slice(0, 50);
+      const last = users.at(-1);
+      if(rows.length > 50 && !last) throw new Error("Missing user pagination cursor");
+      return { users, nextBefore: rows.length > 50 && last ? last.id : null };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
+  async function changeUser(
+    request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply,
+    action: "role" | "disable" | "enable" | "delete",
+  )
+  {
+    const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid user ID" } });
+    const body = request.body;
+    if(action === "role" && (!isRecord(body) || Object.keys(body).length !== 1 ||
+      (body.role !== "ADMIN" && body.role !== "USER")))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid user role" } });
+    const role = action === "role" && isRecord(body) && (body.role === "ADMIN" || body.role === "USER")
+      ? body.role : undefined;
+    let client: pg.PoolClient | undefined;
+    let transaction = false;
+    let discard = false;
+    try
+    {
+      client = await pool.connect();
+      await client.query("BEGIN");
+      transaction = true;
+      await client.query("SELECT pg_advisory_xact_lock(20261227, 2)");
+      const authorized = await client.query<{ allowed: boolean }>(`
+        SELECT EXISTS (SELECT 1 FROM app_users u JOIN user_roles ur ON ur.user_id = u.id
+          JOIN roles r ON r.id = ur.role_id
+          WHERE u.id = $1::bigint AND u.enabled AND u.deleted_at IS NULL
+            AND ur.deleted_at IS NULL AND r.deleted_at IS NULL AND r.code = 'ADMIN') AS allowed
+      `, [userId]);
+      if(authorized.rows[0]?.allowed !== true)
+      {
+        await client.query("ROLLBACK");
+        transaction = false;
+        return reply.code(403).send({ error: { code: "forbidden", message: "Permission denied" } });
+      }
+      const current = await client.query<{ id: string; enabled: boolean; admin: boolean }>(`
+        SELECT u.id, u.enabled, EXISTS (
+          SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+          WHERE ur.user_id = u.id AND ur.deleted_at IS NULL AND r.deleted_at IS NULL AND r.code = 'ADMIN'
+        ) AS admin FROM app_users u WHERE u.id = $1::bigint AND u.deleted_at IS NULL FOR UPDATE
+      `, [request.params.id]);
+      const target = current.rows[0];
+      if(!target)
+      {
+        await client.query("ROLLBACK");
+        transaction = false;
+        return reply.code(404).send({ error: { code: "not_found", message: "Active user not found" } });
+      }
+      if(target.enabled && target.admin && (action === "disable" || action === "delete" || role === "USER"))
+      {
+        const admins = await client.query<{ count: number }>(`
+          SELECT count(DISTINCT u.id)::integer AS count FROM app_users u
+          JOIN user_roles ur ON ur.user_id = u.id AND ur.deleted_at IS NULL
+          JOIN roles r ON r.id = ur.role_id AND r.deleted_at IS NULL AND r.code = 'ADMIN'
+          WHERE u.enabled AND u.deleted_at IS NULL
+        `);
+        if((admins.rows[0]?.count ?? 0) <= 1)
+        {
+          await client.query("ROLLBACK");
+          transaction = false;
+          return reply.code(409).send({ error: { code: "last_admin", message: "At least one enabled ADMIN is required" } });
+        }
+      }
+      if(action === "role")
+      {
+        const roles = await client.query<{ id: string }>(`
+          INSERT INTO roles (code) VALUES ($1) ON CONFLICT (code) WHERE deleted_at IS NULL
+          DO UPDATE SET code = EXCLUDED.code RETURNING id
+        `, [role]);
+        const roleId = roles.rows[0]?.id;
+        if(!roleId) throw new Error("Missing assigned role");
+        await client.query(`UPDATE user_roles SET deleted_at = now()
+          WHERE user_id = $1::bigint AND role_id IN (SELECT id FROM roles WHERE code IN ('ADMIN', 'USER'))
+            AND deleted_at IS NULL`, [target.id]);
+        await client.query(`INSERT INTO user_roles (user_id, role_id, deleted_at) VALUES ($1::bigint, $2::bigint, NULL)
+          ON CONFLICT (user_id, role_id) DO UPDATE SET deleted_at = NULL`, [target.id, roleId]);
+        await client.query("UPDATE app_users SET updated_at = now() WHERE id = $1::bigint", [target.id]);
+      }
+      else if(action === "delete")
+        await client.query("UPDATE app_users SET deleted_at = now(), updated_at = now() WHERE id = $1::bigint", [target.id]);
+      else
+        await client.query("UPDATE app_users SET enabled = $2, updated_at = now() WHERE id = $1::bigint",
+          [target.id, action === "enable"]);
+      await client.query("COMMIT");
+      transaction = false;
+      return action === "role" ? { id: target.id, role } : action === "delete"
+        ? { id: target.id, deleted: true } : { id: target.id, enabled: action === "enable" };
+    }
+    catch(error)
+    {
+      discard = true;
+      if(transaction && client)
+      {
+        try { await client.query("ROLLBACK"); }
+        catch(rollbackError) { request.log.error({ err: rollbackError }, "User update rollback failed"); }
+      }
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    finally { client?.release(discard); }
+  }
+  app.put<{ Params: { id: string } }>("/internal/admin/users/:id/role", (request, reply) => changeUser(request, reply, "role"));
+  app.post<{ Params: { id: string } }>("/internal/admin/users/:id/disable", (request, reply) => changeUser(request, reply, "disable"));
+  app.post<{ Params: { id: string } }>("/internal/admin/users/:id/enable", (request, reply) => changeUser(request, reply, "enable"));
+  app.delete<{ Params: { id: string } }>("/internal/admin/users/:id", (request, reply) => changeUser(request, reply, "delete"));
   const diagnostics = [
     { path: "connections", table: "connection_events", time: "at",
       columns: "id, device AS board, path, event, at" },

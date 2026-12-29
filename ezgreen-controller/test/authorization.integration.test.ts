@@ -85,6 +85,93 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
+  const manageUsers = async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret);
+    const previous = await pool.query<{ id: string }>("SELECT id FROM app_users WHERE enabled");
+    try
+    {
+      await pool.query("UPDATE app_users SET enabled = false WHERE id = ANY($1::bigint[])", [previous.rows.map((row) => row.id)]);
+      const users = await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('manage-admin', true, 'F', false), ('manage-user', true, 'F', false) RETURNING id, display_name`);
+      const admin: string = users.rows.find((row) => row.display_name === "manage-admin").id;
+      const user: string = users.rows.find((row) => row.display_name === "manage-user").id;
+      for(const [id, code] of [[admin, "ADMIN"], [user, "USER"]])
+      {
+        const found = await pool.query("SELECT id FROM roles WHERE code = $1 AND deleted_at IS NULL", [code]);
+        const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ($1) RETURNING id", [code])).rows[0].id;
+        await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [id, role]);
+      }
+      const headers = (id: string) => ({ "x-ezgreen-secret": secret, "x-ezgreen-user-id": id });
+      const role = (actor: string, target: string, value: string) => app.inject({
+        method: "PUT", url: `/internal/admin/users/${target}/role`, headers: headers(actor), payload: { role: value },
+      });
+      const action = (actor: string, target: string, method: "DELETE" | "POST", operation = "") =>
+        app.inject({ method, url: `/internal/admin/users/${target}${operation}`, headers: headers(actor) });
+      expect((await app.inject({ method: "GET", url: "/internal/admin/users" })).statusCode).toBe(401);
+      expect((await app.inject({ method: "GET", url: "/internal/admin/users", headers: headers(user) })).statusCode).toBe(403);
+      expect((await role(user, admin, "USER")).statusCode).toBe(403);
+      expect((await role(admin, user, "RECOVERY")).statusCode).toBe(400);
+      expect((await role(admin, "0", "USER")).statusCode).toBe(400);
+      expect((await role(admin, "9223372036854775807", "USER")).statusCode).toBe(404);
+      const listed = await app.inject({ method: "GET", url: "/internal/admin/users", headers: headers(admin) });
+      expect(listed.json().users.filter((item: { id: string }) => item.id === admin || item.id === user))
+        .toEqual(expect.arrayContaining([
+          { id: admin, name: "manage-admin", enabled: true, role: "ADMIN" },
+          { id: user, name: "manage-user", enabled: true, role: "USER" },
+        ]));
+      expect((await role(admin, admin, "USER")).statusCode).toBe(409);
+      expect((await action(admin, admin, "POST", "/disable")).statusCode).toBe(409);
+      expect((await action(admin, admin, "DELETE")).statusCode).toBe(409);
+      await pool.query(`ALTER TABLE user_roles ADD CONSTRAINT user_role_test_reject
+        CHECK (user_id <> ${user}::bigint OR deleted_at IS NULL) NOT VALID`);
+      try
+      {
+        expect((await role(admin, user, "ADMIN")).statusCode).toBe(503);
+        expect((await app.inject({ method: "GET", url: "/internal/me", headers: headers(user) })).statusCode).toBe(200);
+        expect((await role(user, admin, "USER")).statusCode).toBe(403);
+      }
+      finally { await pool.query("ALTER TABLE user_roles DROP CONSTRAINT user_role_test_reject"); }
+      expect((await role(admin, user, "ADMIN")).json()).toEqual({ id: user, role: "ADMIN" });
+      expect((await role(user, admin, "USER")).json()).toEqual({ id: admin, role: "USER" });
+      expect((await role(admin, user, "USER")).statusCode).toBe(403);
+      const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+      const socket = new WebSocket(`${address}/internal/subscriptions`, { headers: headers(admin) });
+      await once(socket, "open");
+      const subscribed = once(socket, "message");
+      socket.send(JSON.stringify({ type: "subscribe", topics: ["plant"] }));
+      await subscribed;
+      expect((await action(user, admin, "POST", "/disable")).json()).toEqual({ id: admin, enabled: false });
+      expect((await app.inject({ method: "GET", url: "/internal/me", headers: headers(admin) })).statusCode).toBe(403);
+      const closed = once(socket, "close");
+      await app.topicHub.publish(["plant"]);
+      expect((await closed)[0]).toBe(1008);
+      expect((await action(user, admin, "POST", "/enable")).json()).toEqual({ id: admin, enabled: true });
+      expect((await role(user, admin, "ADMIN")).statusCode).toBe(200);
+      const results = await Promise.all([role(admin, user, "USER"), role(user, admin, "USER")]);
+      expect(results.filter((result) => result.statusCode === 200)).toHaveLength(1);
+      expect(results.filter((result) => result.statusCode === 403 || result.statusCode === 409)).toHaveLength(1);
+      const activeAdmins = await pool.query<{ id: string }>(`
+        SELECT u.id FROM app_users u JOIN user_roles ur ON ur.user_id = u.id AND ur.deleted_at IS NULL
+        JOIN roles r ON r.id = ur.role_id AND r.deleted_at IS NULL AND r.code = 'ADMIN'
+        WHERE u.id = ANY($1::bigint[]) AND u.enabled AND u.deleted_at IS NULL`, [[admin, user]]);
+      expect(activeAdmins.rows).toHaveLength(1);
+      const remaining = activeAdmins.rows[0].id;
+      const other = remaining === admin ? user : admin;
+      expect((await action(remaining, other, "DELETE")).json()).toEqual({ id: other, deleted: true });
+      expect((await pool.query(`SELECT deleted_at, (SELECT count(*)::int FROM user_roles WHERE user_id = u.id) AS role_count
+        FROM app_users u WHERE id = $1`, [other])).rows).toEqual([{ deleted_at: expect.any(Date), role_count: 2 }]);
+      expect((await action(remaining, other, "DELETE")).statusCode).toBe(404);
+    }
+    finally
+    {
+      await pool.query("UPDATE app_users SET enabled = true WHERE id = ANY($1::bigint[])", [previous.rows.map((row) => row.id)]);
+      await app.close();
+    }
+  };
+
   it("uses active current roles and rejects revoked or disabled accounts", async () =>
   {
     const pool = createPool({ ...settings, database });
@@ -423,6 +510,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await app.close();
     }
   }, 30000);
+
+  it("manages existing users and prevents concurrent removal of the last enabled ADMIN", manageUsers, 30000);
 
   it("opens and clears default-configuration alerts and reconciles missed notifications", async () =>
   {

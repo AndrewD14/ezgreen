@@ -66,6 +66,15 @@ setting other users' roles; it is not a general ADMIN or USER and cannot
 disable or remove users. Provisioning, authentication, and trustworthy LAN
 enforcement require website integration and are not implemented. A request
 arriving from the loopback website server does not prove its client is local.
+ADMIN can list existing non-deleted accounts using `GET /internal/admin/users`,
+change a role with `PUT /internal/admin/users/{id}/role` and
+`{"role":"ADMIN"}` or `{"role":"USER"}`, enable or disable using the
+corresponding POST action, and soft-delete with DELETE. User and role changes
+take effect on subsequent authorization checks. Mutations serialize and
+recheck the acting ADMIN inside the transaction. Until recovery sign-in is
+implemented, changes that would leave no enabled ADMIN are rejected. These
+operations do not create or approve Google identities, and do not provide
+recovery-account access.
 The controller rejects missing, duplicate, or invalid headers and ignores
 user IDs and roles supplied in query parameters or request bodies.
 `GET /internal/me` returns the trusted ID only when the enabled, non-deleted

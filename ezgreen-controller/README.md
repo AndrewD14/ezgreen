@@ -176,6 +176,13 @@ read and change their own temperature preference. The shared role check
 supports restricting future operations to ADMIN. Google sign-in and
 approved-account onboarding are not implemented yet.
 
+ADMIN can list existing users with `GET /internal/admin/users`, change a role
+with `PUT /internal/admin/users/{id}/role` and `{"role":"ADMIN"}` or
+`{"role":"USER"}`, enable or disable with the corresponding POST action, and
+soft-delete with DELETE. Until the separate LAN recovery account is
+implemented, the last enabled ADMIN cannot be disabled, deleted, or demoted.
+These operations do not create or approve Google identities.
+
 `GET /internal/me/temperature-unit` returns the authenticated user's display
 preference as `{ "unit": "F" }` or `{ "unit": "C" }`.
 `PUT /internal/me/temperature-unit` changes that user's preference using the

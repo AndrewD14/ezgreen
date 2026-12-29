@@ -379,6 +379,11 @@ reports partial failures (API-015, API-019).
   perform general ADMIN/USER operations (WEB-093). Its secure provisioning,
   LAN boundary, sign-in, and session integration must be coordinated with
   WT-017; do not grant recovery access based solely on a client-supplied role.
+  Progress: ADMIN can list existing users, change their ADMIN/USER role, enable,
+  disable, or soft-delete them. Changes recheck the acting ADMIN under a
+  transaction lock and preserve at least one enabled ADMIN until the recovery
+  account exists. User creation, Google identity onboarding, and the separate
+  recovery account remain.
 - [x] **CT-050 Notification preferences.** Read and change only your own
   per-category and closed-app preferences and the all-off switch (API-030).
   Done: ADMIN and USER can read and change their own master switch and
