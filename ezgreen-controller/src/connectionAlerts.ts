@@ -21,6 +21,7 @@ export async function reconcileConnectionAlerts(pool: pg.Pool, snapshot: ParserS
         SELECT event, at FROM connection_events WHERE device = b.name AND at >= b.created_at ORDER BY id DESC LIMIT 1
       ) event ON event.event = 'disconnected'
       WHERE b.deleted_at IS NULL AND b.enabled AND NOT b.maintenance_disabled
+      ORDER BY b.id FOR UPDATE OF b
     ), opened AS (
       INSERT INTO alerts (kind, category, message, board_id, opened_at, parser_disconnection_board)
       SELECT 'disconnection', 'reading_errors', name || ': board disconnected', id, at, name FROM current_offline
@@ -49,12 +50,16 @@ export async function reconcileOutputAlerts(pool: pg.Pool, snapshot: ParserSnaps
     (board.status !== "connected" || board.maintenanceDisabled || board.outputStatus !== "alert") && validDatabaseId(board.boardId))
     .map((board) => ({ id: board.boardId, name: board.device }));
   const { rows } = await pool.query<{ id: string }>(`
-    WITH opened AS (
-      INSERT INTO alerts (kind, category, message, board_id, opened_at, parser_inactive_board)
-      SELECT 'inactivity', 'reading_errors', b.name || ': board stopped producing output', b.id, now(), b.name
-      FROM boards b JOIN jsonb_to_recordset($1::jsonb) AS live(id text, name text)
+    WITH current_inactive AS (
+      SELECT b.id, b.name FROM boards b
+      JOIN jsonb_to_recordset($1::jsonb) AS live(id text, name text)
         ON live.id = b.id::text AND live.name = b.name
       WHERE b.deleted_at IS NULL AND b.enabled AND NOT b.maintenance_disabled
+      ORDER BY b.id FOR UPDATE OF b
+    ), opened AS (
+      INSERT INTO alerts (kind, category, message, board_id, opened_at, parser_inactive_board)
+      SELECT 'inactivity', 'reading_errors', b.name || ': board stopped producing output', b.id, now(), b.name
+      FROM current_inactive b
       ON CONFLICT (parser_inactive_board)
         WHERE parser_inactive_board IS NOT NULL AND closed_at IS NULL DO NOTHING
       RETURNING id

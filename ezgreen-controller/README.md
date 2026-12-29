@@ -385,6 +385,13 @@ the latest stored reading, not live sensor availability. Older moisture alerts
 are flagged unverified; the next calibrated recheck closes any such open alert
 as `superseded_unverified` and evaluates the current value.
 
+ADMIN can remove a board with `DELETE /internal/admin/boards/{id}`. This
+soft-deletes the board, clears all device board assignments and sensor bus,
+expander, and port, and retains sensor calibration, plant/zone assignments, and
+history. The parser is asked to close the matching board by stable ID. A 502
+`partial_failure` means the deletion was saved but parser disconnection was not
+confirmed. Deploy the updated parser and Controller together.
+
 Calibrated plant readings also open a separate `plants` alert when outside the
 plant's configured desired moisture range and close it on return. Unidentified
 or uncalibrated readings do not change this alert. A committed identified

@@ -164,6 +164,15 @@ describe("parser diagnostics API", () =>
       expect(disabled.status).toBe(200);
       expect(await disabled.json()).toEqual({ status: "disabled" });
       expect(maintenance).toHaveBeenCalledWith("plant", true);
+      expect((await fetch(`${base}/internal/maintenance`, {
+        method: "POST", headers, body: JSON.stringify({ board: "plant", disabled: true, boardId: "42" }),
+      })).status).toBe(200);
+      expect(maintenance).toHaveBeenLastCalledWith("plant", true, "42");
+      for(const boardId of ["0", "01", "9223372036854775808", 42, null])
+        expect((await fetch(`${base}/internal/maintenance`, {
+          method: "POST", headers, body: JSON.stringify({ board: "plant", disabled: true, boardId }),
+        })).status).toBe(400);
+      expect(maintenance).toHaveBeenCalledTimes(2);
     }
     finally
     {

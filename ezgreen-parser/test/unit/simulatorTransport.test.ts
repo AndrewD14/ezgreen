@@ -1292,6 +1292,54 @@ describe("simulator transport", () =>
     }
   });
 
+  it("does not apply queued maintenance to a replacement board with the same name", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const config: SerialDeviceConfig = { name: "board", boardId: "7", boardType: "plant",
+      port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 };
+    let registry = [config];
+    let release: (() => void) | undefined;
+    let waiting: (() => void) | undefined;
+    const entered = new Promise<void>((resolve) => { waiting = resolve; });
+    let pause = false;
+    const collector = new Collector({ simulatorEnabled: true, discoveryIntervalMs: 60000,
+      loadConfigs: async () => {
+        if(pause)
+        {
+          waiting?.();
+          await new Promise<void>((resolve) => { release = resolve; });
+        }
+        return registry;
+      } });
+    const peers: Socket[] = [];
+    server.on("connection", (peer) => peers.push(peer));
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.status).toBe("connected"));
+      pause = true;
+      const syncing = collector.sync();
+      await entered;
+      const maintenance = collector.maintenance("board", true, "7");
+      const rejected = expect(maintenance).rejects.toThrow("identity");
+      registry = [{ ...config, boardId: "8" }];
+      release?.();
+      await syncing;
+      await rejected;
+      expect(collector.snapshot()[0]).toMatchObject({ boardId: "8", status: "connected", maintenanceDisabled: false });
+    }
+    finally
+    {
+      await collector.stop();
+      for(const peer of peers) peer.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("starts from persisted maintenance state and resumes when the registry clears it", async () =>
   {
     const server = createServer();
@@ -1406,7 +1454,7 @@ describe("simulator transport", () =>
     if(!address || typeof address === "string") throw new Error("Expected TCP address");
     const collector = new Collector({
       simulatorEnabled: true,
-      configs: [{ name: "board", boardType: "plant", port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+      configs: [{ name: "board", boardId: "7", boardType: "plant", port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
     });
     const peers: Socket[] = [];
     const connected = once(server, "connection");
@@ -1420,6 +1468,8 @@ describe("simulator transport", () =>
         expect(collector.snapshot()[0].readings).toHaveLength(1);
         expect(collector.snapshot()[0].errors).toHaveLength(1);
       });
+      await expect(collector.maintenance("board", true, "8")).rejects.toThrow("identity");
+      expect(collector.snapshot()[0].status).toBe("connected");
       const closed = once(first, "close");
       const disabling = collector.setMaintenance("board", true);
       await expect(collector.send("board", "sp;1")).rejects.toThrow("maintenance");

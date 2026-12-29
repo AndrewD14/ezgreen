@@ -755,6 +755,18 @@ reverse a newer alert state. Unidentified readings do not trigger resource
 alarms. New alerts use category `custom_alarms`; matching readings publish
 alert refreshes after commit. Mobile notification delivery remains.
 
+`DELETE /internal/admin/boards/{id}` soft-deletes an active board and
+atomically clears its devices' board assignments and its sensors' bus,
+expander, and port. Sensor calibration and plant/zone assignments, other device
+settings, and history remain. Open board disconnection and inactivity alerts
+close as `board_removed`. The Controller invalidates its configuration cache
+and publishes affected topics after commit, then requests parser disconnection
+with the expected board ID. The parser refuses an identity mismatch, including
+a same-name replacement encountered while the operation is queued. A failed
+or unavailable parser returns a persisted partial failure; disconnection is
+not claimed until confirmed. The parser's normal registry reconciliation also
+removes deleted boards.
+
 Moisture readings are volts, whereas moisture-alarm ranges are percentages.
 The parser captures the initialized dry/wet calibration with identified
 readings; the Controller stores both and the clamped 0–100 percent. Older or

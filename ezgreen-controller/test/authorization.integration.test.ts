@@ -31,7 +31,7 @@ import { ParserPersistenceAlerts } from "../src/parser/persistenceAlerts.ts";
 import { publishParserEvent } from "../src/parser/eventNotifications.ts";
 import type { ReadingRecord } from "ezgreen-parser/events";
 import { messageKey, parseMessage } from "../../ezgreen-parser/src/serial/serialProtocol.ts";
-import { ConnectionAlertMonitor, reconcileConnectionAlerts } from "../src/connectionAlerts.ts";
+import { ConnectionAlertMonitor, reconcileConnectionAlerts, reconcileOutputAlerts } from "../src/connectionAlerts.ts";
 import { BoardErrorMonitor, InvalidBoardErrorReport, reconcileBoardErrors } from "../src/boardErrorReconciliation.ts";
 import { ConfigurationAlertMonitor, reconcileConfigurationAlerts } from "../src/configurationAlerts.ts";
 import type { ParserSnapshot } from "../src/parserDiagnostics.ts";
@@ -2306,6 +2306,161 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await collector.stop();
       await simulator.stop();
     }
+  }, 30000);
+
+  it("removes a board atomically, retaining sensor assignments and confirming parser disconnection", async () =>
+  {
+    const simulator = new Simulator([{ name: "board-remove-test", type: "plant", port: 0 }], 0, 100000);
+    await simulator.start();
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+      VALUES ('board-remove-test', 'plant', 'board-remove-port', 1000000) RETURNING id`)).rows[0].id;
+    const collector = new Collector({ simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "board-remove-test", boardId: board, boardType: "plant",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }] });
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
+      { maintenance: (name, disabled, boardId) => collector.maintenance(name, disabled, boardId) });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const app = await createServer(pool, secret, pool, { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret });
+    try
+    {
+      const users = await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('board-remove-admin', true, 'F', false), ('board-remove-user', true, 'F', false) RETURNING id, display_name`);
+      for(const row of users.rows)
+      {
+        const code = row.display_name === "board-remove-admin" ? "ADMIN" : "USER";
+        const roles = await pool.query("SELECT id FROM roles WHERE code = $1 AND deleted_at IS NULL", [code]);
+        const role = roles.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ($1) RETURNING id", [code])).rows[0].id;
+        await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [row.id, role]);
+      }
+      const admin = users.rows.find((row) => row.display_name === "board-remove-admin").id;
+      const user = users.rows.find((row) => row.display_name === "board-remove-user").id;
+      const plant: string = (await pool.query(`INSERT INTO plants (name, device, plant, board_id)
+        VALUES ('board-remove-plant', 'board-remove-test', 1, $1) RETURNING id`, [board])).rows[0].id;
+      const sensor: string = (await pool.query(`INSERT INTO devices
+        (name, device_type, board_id, serial_bus, expander_board, port, calibration_low, calibration_high, assigned_plant_id)
+        VALUES ('board-remove-sensor', 'moisture_sensor', $1, 1, 2, 3, 1, 3, $2) RETURNING id`, [board, plant])).rows[0].id;
+      const fan: string = (await pool.query(`INSERT INTO devices (name, device_type, board_id, serial_bus, expander_board, relay)
+        VALUES ('board-remove-fan', 'fan', $1, 1, 2, 4) RETURNING id`, [board])).rows[0].id;
+      await pool.query(`INSERT INTO plant_moisture (device, plant, plant_id, value, watering_attempt, device_time)
+        VALUES ('board-remove-test', 1, $1, 2, 0, 1)`, [plant]);
+      await pool.query(`INSERT INTO alerts (kind, message, board_id, parser_disconnection_board)
+        VALUES ('disconnection', 'old disconnect', $1, 'board-remove-test')`, [board]);
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.status).toBe("connected"));
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": admin };
+      const remove = (id: string, requestHeaders = headers) =>
+        app.inject({ method: "DELETE", url: `/internal/admin/boards/${id}`, headers: requestHeaders });
+      expect((await app.inject({ method: "DELETE", url: `/internal/admin/boards/${board}` })).statusCode).toBe(401);
+      expect((await remove(board, { ...headers, "x-ezgreen-user-id": user })).statusCode).toBe(403);
+      expect((await remove("0")).statusCode).toBe(400);
+      await pool.query(`ALTER TABLE devices ADD CONSTRAINT board_remove_test_reject
+        CHECK (id <> ${sensor}::bigint OR board_id IS NOT NULL) NOT VALID`);
+      try
+      {
+        expect((await remove(board)).statusCode).toBe(503);
+        expect((await pool.query("SELECT deleted_at FROM boards WHERE id = $1", [board])).rows[0].deleted_at).toBeNull();
+        expect(collector.snapshot()[0].status).toBe("connected");
+      }
+      finally { await pool.query("ALTER TABLE devices DROP CONSTRAINT board_remove_test_reject"); }
+      const result = await remove(board);
+      expect(result.statusCode).toBe(200);
+      expect(result.json()).toEqual({ id: board, deleted: true, parser: "disabled" });
+      expect(collector.snapshot()[0]).toMatchObject({ status: "disconnected", maintenanceDisabled: true });
+      expect((await pool.query(`SELECT board_id, serial_bus, expander_board, port, calibration_low, calibration_high,
+        assigned_plant_id, enabled FROM devices WHERE id = $1`, [sensor])).rows).toEqual([{
+        board_id: null, serial_bus: null, expander_board: null, port: null,
+        calibration_low: 1, calibration_high: 3, assigned_plant_id: plant, enabled: true,
+      }]);
+      expect((await pool.query("SELECT board_id, serial_bus, expander_board, relay FROM devices WHERE id = $1", [fan])).rows)
+        .toEqual([{ board_id: null, serial_bus: 1, expander_board: 2, relay: 4 }]);
+      expect((await pool.query("SELECT closing_reason FROM alerts WHERE board_id = $1", [board])).rows)
+        .toEqual([{ closing_reason: "board_removed" }]);
+      expect((await pool.query("SELECT count(*)::int AS count FROM plant_moisture WHERE plant_id = $1", [plant])).rows[0].count).toBe(1);
+      const inventory = await app.inject({ method: "GET", url: "/internal/admin/inventory", headers });
+      expect(inventory.json().devices.find((item: { id: string }) => item.id === sensor))
+        .toMatchObject({ noBoard: true, hardwareUnassigned: true, plantId: plant });
+      const plants = await app.inject({ method: "GET", url: "/internal/plants/config", headers });
+      expect(plants.json().items.find((item: { id: string }) => item.id === plant))
+        .toMatchObject({ boardDisabled: true, sensor: { hardwareUnassigned: true } });
+      expect((await remove(board)).statusCode).toBe(404);
+      await collector.setMaintenance("board-remove-test", false);
+      const replacement: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('board-remove-test', 'plant', 'board-remove-replacement', 1000000) RETURNING id`)).rows[0].id;
+      const mismatch = await remove(replacement);
+      expect(mismatch.statusCode).toBe(502);
+      expect(mismatch.json()).toMatchObject({ status: "partial_failure", persisted: true });
+      expect(collector.snapshot()[0]).toMatchObject({ status: "connected", maintenanceDisabled: false });
+      const environment: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('board-remove-environment', 'environment', 'board-remove-environment-port', 1000000) RETURNING id`)).rows[0].id;
+      const zone: string = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('board-remove-zone', $1, 1) RETURNING id`, [environment])).rows[0].id;
+      const temperature: string = (await pool.query(`INSERT INTO devices
+        (name, device_type, board_id, serial_bus, expander_board, port, assigned_zone_id)
+        VALUES ('board-remove-temperature', 'humidity_temperature_sensor', $1, 1, 2, 3, $2) RETURNING id`,
+      [environment, zone])).rows[0].id;
+      expect((await remove(environment)).statusCode).toBe(502);
+      expect((await pool.query(`SELECT board_id, serial_bus, expander_board, port, assigned_zone_id FROM devices WHERE id = $1`,
+        [temperature])).rows).toEqual([{ board_id: null, serial_bus: null, expander_board: null, port: null, assigned_zone_id: zone }]);
+      const config = await app.inject({ method: "GET", url: "/internal/environment/config", headers });
+      expect(config.json().zones.find((item: { id: string }) => item.id === zone))
+        .toMatchObject({ disabled: true, sensors: [expect.objectContaining({ id: temperature, hardwareUnassigned: true })] });
+    }
+    finally
+    {
+      await app.close();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      await collector.stop();
+      await simulator.stop();
+    }
+  }, 30000);
+
+  it("does not reopen board connection alerts after concurrent board removal", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const app = await createServer(pool, "x".repeat(32));
+    try
+    {
+      const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('board-remove-monitor-race', 'plant', 'board-remove-monitor-port', 1000000) RETURNING id`)).rows[0].id;
+      await pool.query(`INSERT INTO connection_events (device, path, event)
+        VALUES ('board-remove-monitor-race', 'port', 'disconnected')`);
+      const common = { device: "board-remove-monitor-race", boardId: board, path: "port", wasConnected: true,
+        maintenanceDisabled: false, readings: [], errors: [] };
+      const offline: ParserSnapshot = { controllerState: "connected", boards: [{ ...common, status: "disconnected" }] };
+      const inactive: ParserSnapshot = { controllerState: "connected",
+        boards: [{ ...common, status: "connected", outputStatus: "alert" }] };
+      const writer = await pool.connect();
+      let transaction = false;
+      try
+      {
+        await writer.query("BEGIN");
+        transaction = true;
+        await writer.query("UPDATE boards SET deleted_at = now() WHERE id = $1", [board]);
+        const checks = Promise.all([reconcileConnectionAlerts(pool, offline), reconcileOutputAlerts(pool, inactive)]);
+        await vi.waitFor(async () => {
+          const waiting = await pool.query(`SELECT count(*)::int AS count FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'
+              AND query LIKE '%FOR UPDATE OF b%'`);
+          expect(waiting.rows[0].count).toBeGreaterThanOrEqual(2);
+        });
+        await writer.query("COMMIT");
+        transaction = false;
+        expect(await checks).toEqual([false, false]);
+        expect((await pool.query("SELECT id FROM alerts WHERE board_id = $1", [board])).rows).toEqual([]);
+      }
+      finally
+      {
+        if(transaction) await writer.query("ROLLBACK");
+        writer.release();
+      }
+    }
+    finally { await app.close(); }
   }, 30000);
 
   it("rechecks calibrated moisture alarms and flags unavailable or unverified readings", async () =>

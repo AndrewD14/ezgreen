@@ -853,6 +853,92 @@ export async function createServer(
       });
     }
   });
+  app.delete<{ Params: { id: string } }>("/internal/admin/boards/:id", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid board ID" } });
+    let client: pg.PoolClient | undefined;
+    let transaction = false;
+    let discard = false;
+    let board: { id: string; name: string } | undefined;
+    let plantIds: string[] = [];
+    let alertChanged = false;
+    try
+    {
+      client = await pool.connect();
+      await client.query("BEGIN");
+      transaction = true;
+      const updated = await client.query<{ id: string; name: string }>(`
+        UPDATE boards SET deleted_at = now(), updated_at = now()
+        WHERE id = $1::bigint AND deleted_at IS NULL RETURNING id, name
+      `, [request.params.id]);
+      board = updated.rows[0];
+      if(!board)
+      {
+        await client.query("ROLLBACK");
+        transaction = false;
+        return reply.code(404).send({ error: { code: "not_found", message: "Active board not found" } });
+      }
+      const plants = await client.query<{ id: string }>(`
+        SELECT p.id FROM plants p WHERE p.deleted_at IS NULL AND (p.board_id = $1::bigint OR EXISTS (
+          SELECT 1 FROM devices d WHERE d.board_id = $1::bigint AND d.assigned_plant_id = p.id AND d.deleted_at IS NULL
+        ))
+      `, [board.id]);
+      plantIds = plants.rows.map((row) => row.id);
+      await client.query(`
+        UPDATE devices SET board_id = NULL,
+          serial_bus = CASE WHEN device_type IN ('moisture_sensor', 'water_level_sensor', 'humidity_temperature_sensor', 'luminosity_sensor')
+            THEN NULL ELSE serial_bus END,
+          expander_board = CASE WHEN device_type IN ('moisture_sensor', 'water_level_sensor', 'humidity_temperature_sensor', 'luminosity_sensor')
+            THEN NULL ELSE expander_board END,
+          port = CASE WHEN device_type IN ('moisture_sensor', 'water_level_sensor', 'humidity_temperature_sensor', 'luminosity_sensor')
+            THEN NULL ELSE port END,
+          updated_at = now()
+        WHERE board_id = $1::bigint
+      `, [board.id]);
+      const closed = await client.query(`
+        UPDATE alerts SET closed_at = GREATEST(opened_at, now()), closing_reason = 'board_removed'
+        WHERE board_id = $1::bigint AND closed_at IS NULL
+          AND (parser_disconnection_board IS NOT NULL OR parser_inactive_board IS NOT NULL)
+      `, [board.id]);
+      alertChanged = Boolean(closed.rowCount);
+      await client.query("COMMIT");
+      transaction = false;
+    }
+    catch(error)
+    {
+      discard = true;
+      if(transaction && client)
+      {
+        try { await client.query("ROLLBACK"); }
+        catch(rollbackError) { request.log.error({ err: rollbackError }, "Board removal rollback failed"); }
+      }
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    finally { client?.release(discard); }
+    if(!board) throw new Error("Missing removed board");
+    configurationCache?.maintenance(board.id, true);
+    const topics = ["diagnostics", "plant", "environment", "dashboard", ...(alertChanged ? ["alert"] : [])];
+    void topicHub.publish(topics).catch((error: unknown) => request.log.error({ err: error }, "Failed to publish board removal refresh"));
+    for(const plantId of plantIds)
+      void topicHub.publish([`plant/${plantId}`], plantId)
+        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish plant removal refresh"));
+    try
+    {
+      if(!parserDiagnostics) throw new Error("Parser command API is not configured");
+      await setParserMaintenance(parserDiagnostics.url, parserDiagnostics.secret, board.name, true, board.id);
+      return { id: board.id, deleted: true, parser: "disabled" };
+    }
+    catch(error)
+    {
+      request.log.warn({ boardId: board.id, code: error instanceof Error ? error.name : "UNKNOWN" },
+        "Board was removed but parser disconnection was not confirmed");
+      return reply.code(502).send({ status: "partial_failure", persisted: true, id: board.id,
+        error: { code: "parser", message: "Board was removed, but parser disconnection was not confirmed" } });
+    }
+  });
   const diagnostics = [
     { path: "connections", table: "connection_events", time: "at",
       columns: "id, device AS board, path, event, at" },

@@ -368,7 +368,10 @@ reports partial failures (API-015, API-019).
   Progress: ADMIN can test an eligible moisture sensor through its assigned
   plant, or a humidity/temperature or luminosity sensor through its active zone,
   with reply, board-error, timeout, and disconnect outcomes. Tests reject
-  incomplete sensor hardware locations before contacting the parser. Other
+  incomplete sensor hardware locations before contacting the parser. ADMIN can
+  soft-delete a board, atomically detach its devices and sensors, and request
+  parser disconnection using its stable board ID. A failed or unconfirmed
+  disconnection is reported as a partial failure. Other
   device-specific tests and management actions remain.
 - [ ] **CT-049 Users.** Create, disable, and remove users and set their
   roles (WEB-091).
@@ -395,7 +398,8 @@ reports partial failures (API-015, API-019).
   CT-048 without deleting sensor records or history.
   Progress: inventory and plant/environment configuration expose missing or
   mismatched sensor hardware without treating maintenance as detachment.
-  Board-removal mutation and client indicators remain.
+  Board removal now detaches devices and sensor locations while preserving
+  assignments and calibration. Client indicators remain.
 
 ## 6. Mobile background notifications
 

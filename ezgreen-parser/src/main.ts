@@ -125,7 +125,7 @@ async function main(): Promise<void>
     }), {
       test: (board, command) => collector.test(board, command),
       command: (board, command, boardId, zoneId) => collector.command(board, command, boardId, zoneId),
-      maintenance: (board, disabled) => collector.maintenance(board, disabled),
+      maintenance: (board, disabled, boardId) => collector.maintenance(board, disabled, boardId),
     })
     : null;
   let stopping = false;

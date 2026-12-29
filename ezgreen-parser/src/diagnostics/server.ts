@@ -49,7 +49,7 @@ export interface ParserApiHandlers
 {
   test?: TestHandler;
   command?: (board: string, command: string, boardId?: string, zoneId?: string) => Promise<void>;
-  maintenance?: (board: string, disabled: boolean) => Promise<void>;
+  maintenance?: (board: string, disabled: boolean, boardId?: string) => Promise<void>;
 }
 
 export function createDiagnosticsServer(
@@ -148,7 +148,8 @@ export function createDiagnosticsServer(
       }
       try
       {
-        await handlers.maintenance(value.board, value.disabled);
+        if(value.boardId === undefined) await handlers.maintenance(value.board, value.disabled);
+        else await handlers.maintenance(value.board, value.disabled, value.boardId);
         response.writeHead(200);
         response.end(JSON.stringify({ status: value.disabled ? "disabled" : "resumed" }));
       }
@@ -224,11 +225,12 @@ function isBoardCommand(value: unknown, allowBoardId: boolean): value is {
     !/[\0\r\n]/.test(request.command);
 }
 
-function isMaintenanceRequest(value: unknown): value is { board: string; disabled: boolean }
+function isMaintenanceRequest(value: unknown): value is { board: string; disabled: boolean; boardId?: string }
 {
   if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const request = value as { [key: string]: unknown };
-  return Object.keys(request).length === 2 &&
+  return Object.keys(request).every((key) => key === "board" || key === "disabled" || key === "boardId") &&
+    (request.boardId === undefined || validId(request.boardId)) &&
     typeof request.board === "string" && request.board.length > 0 && request.board.length <= 128 &&
     !/[\0\r\n]/.test(request.board) && typeof request.disabled === "boolean";
 }

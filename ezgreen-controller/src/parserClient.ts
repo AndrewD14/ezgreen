@@ -127,10 +127,12 @@ export async function sendParserCommand(
 }
 
 export async function setParserMaintenance(
-  baseUrl: URL, secret: string, board: string, disabled: boolean,
+  baseUrl: URL, secret: string, board: string, disabled: boolean, boardId?: string,
 ): Promise<{ status: "disabled" | "resumed" }>
 {
-  const { response, body } = await postParserOperation(baseUrl, secret, "maintenance", { board, disabled });
+  const { response, body } = await postParserOperation(baseUrl, secret, "maintenance", {
+    board, disabled, ...(boardId === undefined ? {} : { boardId }),
+  });
   const status = disabled ? "disabled" : "resumed";
   if(response.status === 200 && body.status === status) return { status };
   throwParserRejection(body, "Parser maintenance request was rejected");

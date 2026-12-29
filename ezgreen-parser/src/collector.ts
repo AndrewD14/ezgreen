@@ -391,11 +391,11 @@ export class Collector extends EventEmitter<CollectorEvents>
     }
   }
 
-  async maintenance(name: string, disabled: boolean): Promise<void>
+  async maintenance(name: string, disabled: boolean, expectedBoardId?: string): Promise<void>
   {
     if(!this.configs.some((config) => config.name === name) || !this.running)
       throw new ParserApiRequestError("unavailable", "Unknown device or collector is stopped");
-    try { await this.setMaintenance(name, disabled); }
+    try { await this.setMaintenance(name, disabled, expectedBoardId); }
     catch(error)
     {
       if(error instanceof Error && error.message.includes("superseded"))
@@ -480,11 +480,13 @@ export class Collector extends EventEmitter<CollectorEvents>
     }));
   }
 
-  setMaintenance(name: string, disabled: boolean): Promise<void>
+  setMaintenance(name: string, disabled: boolean, expectedBoardId?: string): Promise<void>
   {
     if(!this.configs.some((config) => config.name === name))
       return Promise.reject(new Error(`Unknown device: ${name}`));
     if(!this.running) return Promise.reject(new Error("Collector is not running"));
+    if(expectedBoardId !== undefined && this.configs.find((config) => config.name === name)?.boardId !== expectedBoardId)
+      return Promise.reject(new ParserApiRequestError("unavailable", "Board identity does not match"));
     const request = Symbol(name);
     this.maintenanceRequests.set(name, request);
     if(disabled)
@@ -503,11 +505,14 @@ export class Collector extends EventEmitter<CollectorEvents>
         if(!this.running) throw new Error("Collector is not running");
         if(this.maintenanceRequests.get(name) !== request)
           throw new Error(`Maintenance request superseded: ${name}`);
+        if(expectedBoardId !== undefined && this.configs.find((config) => config.name === name)?.boardId !== expectedBoardId)
+          throw new ParserApiRequestError("unavailable", "Board identity does not match");
       };
       ensureCurrent();
       if(disabled)
       {
         await this.syncing;
+        ensureCurrent();
         const device = this.devices.get(name);
         if(device)
         {
