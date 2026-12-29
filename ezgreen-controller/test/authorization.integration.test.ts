@@ -2370,6 +2370,22 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await read("9223372036854775807")).statusCode).toBe(404);
       await collector.start();
       await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      const readConfig = async () => (await app.inject({ method: "GET", url: "/internal/environment/config", headers })).json();
+      const liveConfig = await readConfig();
+      expect(liveConfig.diagnosticsState).toBe("available");
+      expect(liveConfig.windows.find((item: { boardId: string }) => item.boardId === board)).toMatchObject({
+        connectionState: "connected", initializationState: "initialized", parserMaintenanceDisabled: false,
+        lastReported: { live: null },
+      });
+      const offlineFetch = vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new Error("Parser unavailable"));
+      try
+      {
+        const unavailable = await readConfig();
+        expect(unavailable.diagnosticsState).toBe("unavailable");
+        expect(unavailable.windows.find((item: { boardId: string }) => item.boardId === board))
+          .toMatchObject({ connectionState: null, initializationState: null });
+      }
+      finally { offlineFetch.mockRestore(); }
       await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [board]);
       expect((await read(board)).statusCode).toBe(409);
       await pool.query("UPDATE boards SET maintenance_disabled = false WHERE id = $1", [board]);
@@ -2389,6 +2405,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await vi.waitFor(() => expect(collector.snapshot()[0]).toMatchObject({
         boardId: parserBoardId, initialization: "initialized",
       }));
+      expect((await readConfig()).windows.find((item: { boardId: string }) => item.boardId === board))
+        .toMatchObject({ connectionState: null, initializationState: null, parserMaintenanceDisabled: null });
       const before = simulator.boards[0].commandHistory().commands.length;
       expect((await read(board)).statusCode).toBe(409);
       expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
@@ -3968,6 +3986,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(response.statusCode).toBe(200);
       expect(response.body).not.toContain("private-environment-port");
       const data = response.json();
+      expect(data.diagnosticsState).toBe("not_configured");
       const configuredZone = data.zones.find((item) => item.id === zone);
       expect(configuredZone).toEqual(expect.objectContaining({
         name: "environment-config-zone", disabled: true, connectionState: null,

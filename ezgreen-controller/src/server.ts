@@ -1265,7 +1265,7 @@ export async function createServer(
     if(userId === null) return reply;
     try
     {
-      const { rows } = await pool.query<{ kind: "zone" | "window" | "alarm"; item: object }>(`
+      const { rows } = await pool.query<{ kind: "zone" | "window" | "alarm"; item: Record<string, unknown> }>(`
         SELECT 'zone' AS kind, z.id AS sort_id, json_build_object(
           'id', z.id::text, 'name', z.name, 'number', z.zone_number,
           'boardId', z.board_id::text, 'boardName', b.name,
@@ -1336,9 +1336,32 @@ export async function createServer(
         ) AS item FROM alarms a WHERE a.deleted_at IS NULL
         ORDER BY kind, sort_id
       `);
+      let diagnosticsState: "available" | "unavailable" | "not_configured" = "not_configured";
+      let boards: ParserSnapshot["boards"] = [];
+      if(parserDiagnostics)
+      {
+        try
+        {
+          boards = (await readParserDiagnostics(parserDiagnostics.url, parserDiagnostics.secret)).boards;
+          diagnosticsState = "available";
+        }
+        catch(error)
+        {
+          diagnosticsState = "unavailable";
+          request.log.warn({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Environment parser diagnostics unavailable");
+        }
+      }
+      const liveById = new Map(boards.filter((board) => board.boardId).map((board) => [board.boardId, board]));
+      const attachBoardState = (item: Record<string, unknown>): Record<string, unknown> => {
+        const candidate = typeof item.boardId === "string" ? liveById.get(item.boardId) : undefined;
+        const live = typeof item.boardName === "string" && candidate?.device === item.boardName ? candidate : undefined;
+        return { ...item, connectionState: live?.status ?? null, initializationState: live?.initialization ?? null,
+          parserMaintenanceDisabled: live?.maintenanceDisabled ?? null };
+      };
       return {
-        zones: rows.filter((row) => row.kind === "zone").map((row) => row.item),
-        windows: rows.filter((row) => row.kind === "window").map((row) => row.item),
+        diagnosticsState,
+        zones: rows.filter((row) => row.kind === "zone").map((row) => attachBoardState(row.item)),
+        windows: rows.filter((row) => row.kind === "window").map((row) => attachBoardState(row.item)),
         alarms: rows.filter((row) => row.kind === "alarm").map((row) => row.item),
       };
     }

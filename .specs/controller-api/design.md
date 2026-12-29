@@ -526,8 +526,12 @@ schedules, window-board settings, and alarms in one database read to ADMIN
 and USER. Zones include active assigned sensors and their `hardwareUnassigned`
 flags; plant configuration exposes the same flag for its registry moisture
 sensor. This flag concerns assignment, not enabled state or live operation;
-maintenance alone does not clear an assignment. Connection state is null until
-available from the parser. Schedule
+maintenance alone does not clear an assignment. Board connection,
+initialization, and maintenance states come from request-time parser
+diagnostics only when board ID and name both match; they are null when
+diagnostics are unavailable or the identity cannot be verified. The response
+includes `diagnosticsState` to distinguish unavailable and unconfigured
+diagnostics. These states do not establish that a stored reading is live. Schedule
 mode and retained manual times describe configuration, not the times confirmed
 in effect. Window settings describe desired configuration. `lastReported`
 separately contains the latest stored automatic flags and position per window,
