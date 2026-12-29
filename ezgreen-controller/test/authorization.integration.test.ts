@@ -28,6 +28,8 @@ import { ParserEventStore } from "../src/parser/eventStore.ts";
 import { ParserEventProcessor } from "../src/parser/eventProcessor.ts";
 import { ParserEventRecovery } from "../src/parser/eventRecovery.ts";
 import { ParserPersistenceAlerts } from "../src/parser/persistenceAlerts.ts";
+import { loadBoardRegistry } from "../src/parser/boardRegistry.ts";
+import { loadPlantConfiguration } from "../src/parser/plantConfiguration.ts";
 import { publishParserEvent } from "../src/parser/eventNotifications.ts";
 import type { ReadingRecord } from "ezgreen-parser/events";
 import { messageKey, parseMessage } from "../../ezgreen-parser/src/serial/serialProtocol.ts";
@@ -2359,6 +2361,16 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await app.inject({ method: "DELETE", url: `/internal/admin/boards/${board}` })).statusCode).toBe(401);
       expect((await remove(board, { ...headers, "x-ezgreen-user-id": user })).statusCode).toBe(403);
       expect((await remove("0")).statusCode).toBe(400);
+      const maintenance = (disabled: boolean) => app.inject({ method: "POST", url: "/internal/admin/parser/maintenance",
+        headers, payload: { board: "board-remove-test", disabled } });
+      expect((await maintenance(true)).statusCode).toBe(200);
+      expect((await pool.query(`SELECT board_id, serial_bus, expander_board, port, calibration_low, calibration_high,
+        assigned_plant_id FROM devices WHERE id = $1`, [sensor])).rows).toEqual([{
+        board_id: board, serial_bus: 1, expander_board: 2, port: 3,
+        calibration_low: 1, calibration_high: 3, assigned_plant_id: plant,
+      }]);
+      await expect(loadPlantConfiguration(pool, board)).rejects.toThrow("unavailable");
+      expect((await maintenance(false)).statusCode).toBe(200);
       await pool.query(`ALTER TABLE devices ADD CONSTRAINT board_remove_test_reject
         CHECK (id <> ${sensor}::bigint OR board_id IS NOT NULL) NOT VALID`);
       try
@@ -2381,6 +2393,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         .toEqual([{ board_id: null, serial_bus: 1, expander_board: 2, relay: 4 }]);
       expect((await pool.query("SELECT closing_reason FROM alerts WHERE board_id = $1", [board])).rows)
         .toEqual([{ closing_reason: "board_removed" }]);
+      expect((await loadBoardRegistry(pool)).some((item) => item.id === board)).toBe(false);
+      await expect(loadPlantConfiguration(pool, board)).rejects.toThrow("unavailable");
       expect((await pool.query("SELECT count(*)::int AS count FROM plant_moisture WHERE plant_id = $1", [plant])).rows[0].count).toBe(1);
       const inventory = await app.inject({ method: "GET", url: "/internal/admin/inventory", headers });
       expect(inventory.json().devices.find((item: { id: string }) => item.id === sensor))
@@ -2392,6 +2406,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await collector.setMaintenance("board-remove-test", false);
       const replacement: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
         VALUES ('board-remove-test', 'plant', 'board-remove-replacement', 1000000) RETURNING id`)).rows[0].id;
+      expect((await loadPlantConfiguration(pool, replacement)).moistureIdentities).toEqual([]);
       const mismatch = await remove(replacement);
       expect(mismatch.statusCode).toBe(502);
       expect(mismatch.json()).toMatchObject({ status: "partial_failure", persisted: true });

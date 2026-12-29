@@ -472,9 +472,12 @@ reports partial failures (API-015, API-019).
   kinds, comprehensive failure coverage, and reconnect fetch remain.
 - [ ] **CT-092** Soft delete: deleting and restoring keep all rows and
   history; no request removes rows.
-- [ ] **CT-093** Board removal flags its devices, detaches sensors from
+- [x] **CT-093** Board removal flags its devices, detaches sensors from
   board and port while retaining plant or zone assignments, and prevents
   their initialization; maintenance retains sensor settings and assignments.
+  Done: PostgreSQL and simulator tests exercise maintenance, removal,
+  disconnection confirmation, retained assignments and calibration, registry
+  exclusion, and rejection of the deleted board's initialization plan.
 - [ ] **CT-094** Return to automatic fires at the day/night change and
   catches up when the window board reconnects.
 - [ ] **CT-095** Database outage: previously authorized clients receive one
