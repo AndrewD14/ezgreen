@@ -19,6 +19,11 @@ device's observed path, not proof of isolation everywhere. Test every relevant
 IPv4/IPv6 address and external network, and verify that the control port belongs
 to the intended server. No credentials are sent.
 
+Automatic board schedules use normal sun records only when sunrise precedes
+sunset and both fall on the recorded local day. Initialization can use the
+most recent valid earlier day with a notice; daily updates leave the board's
+existing times unchanged when today's times are unavailable or invalid.
+
 Requires Node.js 24 or 25 and PostgreSQL. Copy `.env.example` to `.env`,
 set the local database settings, and configure a random
 `WEBSITE_SHARED_SECRET` of 32-256 printable ASCII characters without spaces.

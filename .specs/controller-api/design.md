@@ -140,8 +140,11 @@ Authenticated `GET /internal/parser/boards/{id}/daily-schedules` returns the
 board ID, planned local day, automatic schedule commands using today's sun times, and notices
 identifying any unavailable sun times. Manual schedules and prior-day fallback
 are excluded. The plan is read from a consistent database snapshot; an
-unavailable database or board returns an error. The parser requests and sends
-the plan daily, then reports its result. The Controller records outcomes,
+unavailable database or board returns an error. Only normal sun records with
+sunrise before sunset and both times on their stored server-local day are
+usable; initialization may fall back to the most recent earlier usable day.
+Daily updates never send a fallback. The parser requests and sends the plan
+daily, then reports its result. The Controller records outcomes,
 maintains one open alert per board for failures or missing-sun notices, and
 signals alert topics after commit. Configured recovery journals retain outcomes
 during outages; refresh delivery remains best-effort. Future schedule mutations need coordination with daily delivery

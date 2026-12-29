@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import { planSchedules, type ScheduleSunDay, type ZoneSchedule } from "../src/sun/schedules.ts";
 
 const now = new Date(2026, 4, 10, 2, 0);
-const sunDay = (day: string, sunriseHour: number, sunsetHour: number): ScheduleSunDay => ({
-  day, sunrise: new Date(2026, 4, 10, sunriseHour, 17), sunset: new Date(2026, 4, 10, sunsetHour, 42),
-});
+const sunDay = (day: string, sunriseHour: number, sunsetHour: number): ScheduleSunDay => {
+  const [year, month, date] = day.split("-").map(Number);
+  return { day, sunrise: new Date(year, month - 1, date, sunriseHour, 17),
+    sunset: new Date(year, month - 1, date, sunsetHour, 42) };
+};
 const schedules: ZoneSchedule[] = [
   { zone: 1, type: "temperature", mode: "automatic", manualDayStart: "09:00:00", manualNightStart: "19:00:00" },
   { zone: 1, type: "humidity", mode: "manual", manualDayStart: "07:15:00", manualNightStart: "20:45:00" },
@@ -42,6 +44,20 @@ describe("schedule planning", () =>
     expect(plan.commands).toEqual([]);
     expect(plan.notices).toHaveLength(2);
     expect(plan.notices.every((notice) => notice.message.includes("No usable"))).toBe(true);
+  });
+
+  it("rejects inverted and wrong-day sun times and falls back only during initialization", () =>
+  {
+    const invalid = sunDay("2026-05-10", 20, 6);
+    const wrongDay = { ...sunDay("2026-05-08", 6, 20), day: "2026-05-10" };
+    for(const bad of [invalid, wrongDay])
+    {
+      const days = [sunDay("2026-05-09", 5, 19), bad];
+      const initial = planSchedules(schedules, days, now, "initialization");
+      expect(initial.commands).toEqual(["Tt;1;5;17;19;42\n", "Ht;1;7;15;20;45\n", "sL;2;5;17;19;42\n"]);
+      expect(initial.notices.every((notice) => notice.message.includes("2026-05-09"))).toBe(true);
+      expect(planSchedules(schedules, days, now, "daily").commands).toEqual([]);
+    }
   });
 
   it("still plans manual schedules when no usable sun times exist at initialization", () =>

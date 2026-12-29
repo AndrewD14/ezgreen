@@ -39,7 +39,8 @@ function manualTime(time: string | null): [number, number]
 function usableSunDay(day: ScheduleSunDay): day is ScheduleSunDay & { sunrise: Date; sunset: Date }
 {
   return day.sunrise instanceof Date && Number.isFinite(day.sunrise.getTime()) &&
-    day.sunset instanceof Date && Number.isFinite(day.sunset.getTime());
+    day.sunset instanceof Date && Number.isFinite(day.sunset.getTime()) &&
+    day.sunrise < day.sunset && localDay(day.sunrise) === day.day && localDay(day.sunset) === day.day;
 }
 
 /** Plans commands only; the connection supervisor is responsible for sending and reporting notices. */
@@ -126,9 +127,11 @@ export async function planBoardSchedules(
   const sunDays = location ? await client.query<ScheduleSunDay>(`
     SELECT to_char(day, 'YYYY-MM-DD') AS day, sunrise, sunset
     FROM sun_times
-    WHERE lat = $1 AND lng = $2 AND day <= $3::date AND sunrise IS NOT NULL AND sunset IS NOT NULL
+    WHERE lat = $1 AND lng = $2 AND day <= $3::date AND sun_status = 'normal'
+      AND sunrise IS NOT NULL AND sunset IS NOT NULL AND sunrise < sunset
+      AND (sunrise AT TIME ZONE $4)::date = day AND (sunset AT TIME ZONE $4)::date = day
     ORDER BY day DESC LIMIT 1
-  `, [location.lat, location.lng, localDay(now)]) : { rows: [] };
+  `, [location.lat, location.lng, localDay(now), Intl.DateTimeFormat().resolvedOptions().timeZone]) : { rows: [] };
   return planSchedules(schedules.rows, sunDays.rows, now, purpose);
 }
 

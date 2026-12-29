@@ -350,6 +350,21 @@ describe.skipIf(!enabled)("database migrations", () =>
       expect(await cache.dailySchedules(boardId, now)).toEqual({
         commands: ["Tt;1;6;20;20;40\n"], notices: [], plannedDay: "2026-05-10",
       });
+      for(const [status, sunrise, sunset] of [
+        ["normal", new Date(2026, 4, 10, 20), new Date(2026, 4, 10, 6)],
+        ["normal", new Date(2026, 4, 9, 6), new Date(2026, 4, 9, 20)],
+        ["polar_night", new Date(2026, 4, 10, 6), new Date(2026, 4, 10, 20)],
+      ] as const)
+      {
+        await pool.query(`UPDATE sun_times SET sun_status = $1, sunrise = $2, sunset = $3
+          WHERE day = '2026-05-10' AND lat = 1 AND lng = 2`, [status, sunrise, sunset]);
+        const previous = await loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "initialization");
+        expect(previous.commands).toEqual(["Ht;1;7;15;20;45\n", "Tt;1;5;15;19;45\n"]);
+        expect(previous.notices[0].message).toContain("2026-05-09");
+        const dailyInvalid = await loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "daily");
+        expect(dailyInvalid.commands).toEqual([]);
+        expect(dailyInvalid.notices).toHaveLength(1);
+      }
       await pool.query("UPDATE sun_times SET sunrise = NULL WHERE day = '2026-05-10' AND lat = 1 AND lng = 2");
       const fallback = await loadSchedulePlan(pool, boardId, { lat: 1, lng: 2 }, now, "initialization");
       expect(fallback.commands).toEqual(["Ht;1;7;15;20;45\n", "Tt;1;5;15;19;45\n"]);

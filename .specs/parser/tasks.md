@@ -340,10 +340,10 @@ before the parser is considered done:
   result and description, including scaled values and malformed lines.
 - [x] **PT-091** Every documented command formats exactly as the command
   reference shows, including case and field order.
-- [ ] **PT-093** Daily schedule logic: automatic schedules get today's sun
+- [x] **PT-093** Daily schedule logic: automatic schedules get today's sun
   times, manual schedules keep their times, and the missing-sun-times
   fallback works.
-  Progress: selection, fallback, and location-specific data retrieval are
+  Done: selection, fallback, and location-specific data retrieval are
   tested in the Controller-owned database test suite. Daily outcomes reach the
   Controller; configured recovery journals retain daily status during outages.
 - [x] **PT-094** Controller client delivery: authenticate loopback requests,
