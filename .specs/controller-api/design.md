@@ -468,8 +468,13 @@ includes the board's confirmed flags. If reloading or confirmation fails, the
 response reports a persisted partial failure; uncertain serial writes are not
 retried. A database write with an unknown outcome invalidates the cache and
 reports `persisted: null` without sending a command. Maintenance-disabled
-boards reject mode changes. This endpoint does not move windows; movement,
-bulk mode changes, and temperature editing remain unimplemented.
+boards reject mode changes. `POST /internal/windows/{boardId}/move` accepts a
+position and `action` (`open`, `close`, or `stop`). It saves manual mode and
+refreshes the plan, then asks the parser to confirm manual mode and send the
+movement under one board reservation. `accepted` means the board acknowledged
+the command, not that physical movement completed. If the movement outcome is
+unknown, callers must not automatically retry it. Bulk mode changes and
+temperature editing remain unimplemented.
 
 `GET /internal/admin/inventory` returns active boards and devices from one
 database read, with hardware details, direct plant or zone assignments, and

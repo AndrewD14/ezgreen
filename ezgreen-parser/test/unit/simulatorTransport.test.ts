@@ -97,6 +97,60 @@ describe("simulator transport", () =>
     }
   });
 
+  it("holds the board reservation through manual confirmation and movement acknowledgement", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    let peer: Socket | undefined;
+    let mismatch = false;
+    const lines: string[] = [];
+    server.on("connection", (socket) => {
+      peer = socket;
+      createInterface({ input: socket }).on("line", (line) => {
+        lines.push(line);
+        if(line.startsWith("am;")) socket.write("ok\n");
+        if(line === "sa") socket.write(mismatch ? "ok\nwc;1;1;0;0;0;0;123\n" : "ok\nwc;0;0;0;0;0;0;123\n");
+      });
+    });
+    const collector = new Collector({ simulatorEnabled: true, discoveryIntervalMs: 60000, initializationTimeoutMs: 500,
+      configs: [{ name: "window", boardId: "7", boardType: "window",
+        port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }] });
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.status).toBe("connected"));
+      await expect(collector.windowMove("window", "8", "f", "o")).rejects.toMatchObject({ code: "unavailable" });
+      const operation = collector.windowMove("window", "7", "f", "o");
+      await vi.waitFor(() => expect(lines).toEqual(["am;f;o;0", "am;f;c;0", "sa", "cw;f;o"]));
+      await expect(collector.command("window", "am;f;o;1", "7")).rejects.toMatchObject({ code: "busy" });
+      peer?.write("ok\n");
+      await expect(operation).resolves.toMatchObject({ status: "accepted", message: { frontOpen: false, frontClose: false } });
+      mismatch = true;
+      const before = lines.length;
+      await expect(collector.windowMove("window", "7", "f", "c")).resolves.toEqual({
+        status: "unconfirmed", phase: "mode",
+        mode: { status: "unconfirmed", written: 2, writeUncertain: false, reason: "mismatch" },
+      });
+      expect(lines.slice(before)).toEqual(["am;f;o;0", "am;f;c;0", "sa"]);
+      mismatch = false;
+      const beforeTimeout = lines.length;
+      await expect(collector.windowMove("window", "7", "f", "s")).resolves.toEqual({
+        status: "unconfirmed", phase: "movement", writeUncertain: false,
+      });
+      expect(lines.slice(beforeTimeout)).toEqual(["am;f;o;0", "am;f;c;0", "sa", "cw;f;s"]);
+      await expect(collector.windowMove("window", "7", "f", "s")).rejects.toMatchObject({ code: "unavailable" });
+    }
+    finally
+    {
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("automatically reconnects a failing board without stopping a healthy board", async () =>
   {
     const simulator = new Simulator([

@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { ParserApiRequestError, type BoardTestResult, type DeviceSnapshot, type WindowModeResult } from "../collector.js";
+import { ParserApiRequestError, type BoardTestResult, type DeviceSnapshot, type WindowModeResult, type WindowMoveResult } from "../collector.js";
 import { validPlantId as validId } from "../sinks/sink.js";
 
 export interface DiagnosticsSettings
@@ -51,6 +51,7 @@ export interface ParserApiHandlers
   command?: (board: string, command: string, boardId?: string, zoneId?: string) => Promise<void>;
   maintenance?: (board: string, disabled: boolean, boardId?: string) => Promise<void>;
   windowMode?: (board: string, boardId: string, position: "f" | "s" | "t", automatic: boolean) => Promise<WindowModeResult>;
+  windowMove?: (board: string, boardId: string, position: "f" | "s" | "t", action: "o" | "c" | "s") => Promise<WindowMoveResult>;
 }
 
 export function createDiagnosticsServer(
@@ -99,7 +100,7 @@ export function createDiagnosticsServer(
       return;
     }
     if(request.method !== "POST" ||
-      !["/internal/test", "/internal/command", "/internal/maintenance", "/internal/window-mode"].includes(request.url ?? ""))
+      !["/internal/test", "/internal/command", "/internal/maintenance", "/internal/window-mode", "/internal/window-move"].includes(request.url ?? ""))
     {
       request.resume();
       response.writeHead(404);
@@ -131,6 +132,29 @@ export function createDiagnosticsServer(
     {
       response.writeHead(400);
       response.end(JSON.stringify({ error: "Invalid JSON" }));
+      return;
+    }
+    if(request.url === "/internal/window-move")
+    {
+      if(!isWindowMoveRequest(value))
+      {
+        response.writeHead(400);
+        response.end(JSON.stringify({ error: "Invalid window movement request" }));
+        return;
+      }
+      if(!handlers.windowMove)
+      {
+        response.writeHead(503);
+        response.end(JSON.stringify({ error: "Command API unavailable" }));
+        return;
+      }
+      try
+      {
+        const result = await handlers.windowMove(value.board, value.boardId, value.position, value.action);
+        response.writeHead(result.status === "accepted" ? 200 : 502);
+        response.end(JSON.stringify(result));
+      }
+      catch(error) { sendCommandError(response, error); }
       return;
     }
     if(request.url === "/internal/window-mode")
@@ -275,6 +299,17 @@ function isWindowModeRequest(value: unknown): value is {
     !/[\0\r\n]/.test(request.board) && validId(request.boardId) &&
     (request.position === "f" || request.position === "s" || request.position === "t") &&
     typeof request.automatic === "boolean";
+}
+
+function isWindowMoveRequest(value: unknown): value is {
+  board: string; boardId: string; position: "f" | "s" | "t"; action: "o" | "c" | "s";
+}
+{
+  if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const request = value as { [key: string]: unknown };
+  return Object.keys(request).every((key) => ["board", "boardId", "position", "action"].includes(key)) &&
+    isWindowModeRequest({ board: request.board, boardId: request.boardId, position: request.position, automatic: false }) &&
+    (request.action === "o" || request.action === "c" || request.action === "s");
 }
 
 function sendCommandError(response: import("node:http").ServerResponse, error: unknown): void

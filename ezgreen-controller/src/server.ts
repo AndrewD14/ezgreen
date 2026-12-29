@@ -8,7 +8,7 @@ import { authorize, hasTrustedSecret, validDatabaseId } from "./authorization.ts
 import { databaseConnectionFailure, databaseFailure } from "./errors.ts";
 import { downloadHistory, parseRecentHistoryFilter } from "./history/download.ts";
 import { readParserDiagnostics, type ParserSnapshot } from "./parserDiagnostics.ts";
-import { ParserRequestError, requestParserTest, sendParserCommand, setParserMaintenance, setParserWindowMode,
+import { ParserRequestError, requestParserTest, sendParserCommand, setParserMaintenance, setParserWindowMode, moveParserWindow,
   type ParserTestResult } from "./parserClient.ts";
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
@@ -1434,17 +1434,12 @@ export async function createServer(
     }
     catch(error) { return parserRequestFailure(request, reply, error, "window automatic state"); }
   });
-  app.post<{ Params: { id: string } }>("/internal/windows/:id/mode", async (request, reply) => {
-    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
-    if(userId === null) return reply;
-    const body = request.body;
-    if(!validDatabaseId(request.params.id) || !isRecord(body) || Object.keys(body).length !== 2 ||
-      (body.position !== "front" && body.position !== "side" && body.position !== "top") ||
-      typeof body.automatic !== "boolean")
-      return reply.code(400).send({ error: { code: "validation", message: "Invalid window mode" } });
+  const changeWindow = async (
+    request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply,
+    position: "front" | "side" | "top", automatic: boolean, action?: "open" | "close" | "stop",
+  ) => {
     if(!configurationCache)
       return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
-    const { position, automatic } = body;
     const boardId = request.params.id;
     return configurationCache.withBoardLock(boardId, async (refresh, invalidate) => {
       let target: { name: string; enabled: boolean; maintenanceDisabled: boolean } | undefined;
@@ -1498,6 +1493,17 @@ export async function createServer(
       try
       {
         const shortPosition = position === "front" ? "f" : position === "side" ? "s" : "t";
+        if(action)
+        {
+          const shortAction = action === "open" ? "o" : action === "close" ? "c" : "s";
+          const result = await moveParserWindow(parserDiagnostics.url, parserDiagnostics.secret,
+            target.name, boardId, shortPosition, shortAction);
+          if(result.status === "accepted") return { status: "accepted", persisted: true, message: result.message };
+          return reply.code(502).send({ status: "partial_failure", persisted: true, confirmation: result,
+            error: { code: "parser", message: result.phase === "mode"
+              ? "Manual mode was saved, but not confirmed; no movement was sent"
+              : "Manual mode was saved, but movement outcome is unknown; do not retry automatically" } });
+        }
         const result = await setParserWindowMode(parserDiagnostics.url, parserDiagnostics.secret,
           target.name, boardId, shortPosition, automatic);
         if(result.status === "confirmed") return { status: "confirmed", persisted: true, message: result.message };
@@ -1509,9 +1515,31 @@ export async function createServer(
         request.log.warn({ code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
           "Window mode was saved but parser confirmation failed");
         return reply.code(502).send({ status: "partial_failure", persisted: true,
-          error: { code: "parser", message: "Window mode was saved, but parser confirmation is unavailable" } });
+          error: { code: "parser", message: action
+            ? "Manual mode was saved, but movement outcome is unknown; do not retry automatically"
+            : "Window mode was saved, but parser confirmation is unavailable" } });
       }
     });
+  };
+  app.post<{ Params: { id: string } }>("/internal/windows/:id/mode", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const body = request.body;
+    if(!validDatabaseId(request.params.id) || !isRecord(body) || Object.keys(body).length !== 2 ||
+      (body.position !== "front" && body.position !== "side" && body.position !== "top") ||
+      typeof body.automatic !== "boolean")
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid window mode" } });
+    return changeWindow(request, reply, body.position, body.automatic);
+  });
+  app.post<{ Params: { id: string } }>("/internal/windows/:id/move", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const body = request.body;
+    if(!validDatabaseId(request.params.id) || !isRecord(body) || Object.keys(body).length !== 2 ||
+      (body.position !== "front" && body.position !== "side" && body.position !== "top") ||
+      (body.action !== "open" && body.action !== "close" && body.action !== "stop"))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid window movement" } });
+    return changeWindow(request, reply, body.position, false, body.action);
   });
   app.post<{ Params: { id: string } }>("/internal/zones/:id/control", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");

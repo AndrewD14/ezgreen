@@ -43,6 +43,11 @@ export type WindowModeResult =
       reason: "operation_failed" | "ack_timeout" | "timeout" | "boardError" | "disconnected" | "unexpected_reply" | "mismatch";
       boardError?: ErrorMessage };
 
+export type WindowMoveResult =
+  | { status: "accepted"; message: Extract<ParsedMessage, { kind: "windowAutomatic" }> }
+  | { status: "unconfirmed"; phase: "mode"; mode: Extract<WindowModeResult, { status: "unconfirmed" }> }
+  | { status: "unconfirmed"; phase: "movement"; writeUncertain: boolean };
+
 class BoardReceiptTimeout extends Error {}
 
 export class ParserApiRequestError extends Error
@@ -397,7 +402,25 @@ export class Collector extends EventEmitter<CollectorEvents>
     return completed;
   }
 
-  async windowMode(name: string, expectedBoardId: string, position: "f" | "s" | "t", automatic: boolean): Promise<WindowModeResult>
+  windowMode(name: string, expectedBoardId: string, position: "f" | "s" | "t", automatic: boolean): Promise<WindowModeResult>
+  {
+    return this.windowOperation(name, expectedBoardId, position, automatic, undefined);
+  }
+
+  windowMove(name: string, expectedBoardId: string, position: "f" | "s" | "t", action: "o" | "c" | "s"): Promise<WindowMoveResult>
+  {
+    return this.windowOperation(name, expectedBoardId, position, false, action);
+  }
+
+  private windowOperation(
+    name: string, expectedBoardId: string, position: "f" | "s" | "t", automatic: boolean, action: undefined,
+  ): Promise<WindowModeResult>;
+  private windowOperation(
+    name: string, expectedBoardId: string, position: "f" | "s" | "t", automatic: boolean, action: "o" | "c" | "s",
+  ): Promise<WindowMoveResult>;
+  private async windowOperation(
+    name: string, expectedBoardId: string, position: "f" | "s" | "t", automatic: boolean, action: "o" | "c" | "s" | undefined,
+  ): Promise<WindowModeResult | WindowMoveResult>
   {
     const config = this.configs.find((item) => item.name === name);
     const device = this.devices.get(name);
@@ -417,6 +440,10 @@ export class Collector extends EventEmitter<CollectorEvents>
     this.windowOperations.set(name, { token, done });
     let written = 0;
     let writing = false;
+    let phase: "mode" | "movement" = "mode";
+    const unconfirmed = (mode: Extract<WindowModeResult, { status: "unconfirmed" }>):
+      Extract<WindowModeResult, { status: "unconfirmed" }> | Extract<WindowMoveResult, { phase: "mode" }> =>
+      action === undefined ? mode : { status: "unconfirmed", phase: "mode", mode };
     try
     {
       await this.waitForReceipts(name, receipt);
@@ -433,20 +460,28 @@ export class Collector extends EventEmitter<CollectorEvents>
       if(result.status !== "reply")
       {
         this.invalidateReceipts(name, receipt);
-        return { status: "unconfirmed", written, writeUncertain: false, reason: result.status,
-          ...(result.status === "boardError" ? { boardError: result.message } : {}) };
+        return unconfirmed({ status: "unconfirmed", written, writeUncertain: false, reason: result.status,
+          ...(result.status === "boardError" ? { boardError: result.message } : {}) });
       }
       if(result.message.kind !== "windowAutomatic")
       {
         this.invalidateReceipts(name, receipt);
-        return { status: "unconfirmed", written, writeUncertain: false, reason: "unexpected_reply" };
+        return unconfirmed({ status: "unconfirmed", written, writeUncertain: false, reason: "unexpected_reply" });
       }
       const message = result.message;
       const [open, close] = position === "f" ? [message.frontOpen, message.frontClose] :
         position === "s" ? [message.sideOpen, message.sideClose] : [message.topOpen, message.topClose];
-      return open === automatic && close === automatic
-        ? { status: "confirmed", message }
-        : { status: "unconfirmed", written, writeUncertain: false, reason: "mismatch" };
+      if(open !== automatic || close !== automatic)
+        return unconfirmed({ status: "unconfirmed", written, writeUncertain: false, reason: "mismatch" });
+      if(action === undefined) return { status: "confirmed", message };
+      await this.waitForReceipts(name, receipt);
+      phase = "movement";
+      writing = true;
+      await this.send(name, formatCommand("window.control", position, action).trimEnd(),
+        expectedBoardId, undefined, token);
+      writing = false;
+      await this.waitForReceipts(name, receipt);
+      return { status: "accepted", message };
     }
     catch(error)
     {
@@ -454,8 +489,9 @@ export class Collector extends EventEmitter<CollectorEvents>
       this.emit("deviceError", {
         device: name, path: device.path, error: error instanceof Error ? error : new Error(String(error)),
       });
-      return { status: "unconfirmed", written, writeUncertain: writing,
-        reason: error instanceof BoardReceiptTimeout ? "ack_timeout" : "operation_failed" };
+      if(phase === "movement") return { status: "unconfirmed", phase, writeUncertain: writing };
+      return unconfirmed({ status: "unconfirmed", written, writeUncertain: writing,
+        reason: error instanceof BoardReceiptTimeout ? "ack_timeout" : "operation_failed" });
     }
     finally
     {

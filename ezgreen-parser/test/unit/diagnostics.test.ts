@@ -159,6 +159,35 @@ describe("parser diagnostics API", () =>
     finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
   });
 
+  it("validates window movements and reports unconfirmed operations", async () =>
+  {
+    const windowMove = vi.fn()
+      .mockResolvedValueOnce({ status: "accepted", message: { kind: "windowAutomatic" } })
+      .mockResolvedValueOnce({ status: "unconfirmed", phase: "movement", writeUncertain: true });
+    const server = createDiagnosticsServer(secret, () => ({ boards: [], controllerState: null }), { windowMove });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const url = `http://127.0.0.1:${address.port}/internal/window-move`;
+    const headers = { "x-ezgreen-parser-api-secret": secret, "content-type": "application/json" };
+    const payload = { board: "window", boardId: "7", position: "f", action: "o" };
+    try
+    {
+      expect((await fetch(url, { method: "POST", headers, body: JSON.stringify(payload) })).status).toBe(200);
+      expect(windowMove).toHaveBeenLastCalledWith("window", "7", "f", "o");
+      const failed = await fetch(url, { method: "POST", headers, body: JSON.stringify(payload) });
+      expect(failed.status).toBe(502);
+      expect(await failed.json()).toMatchObject({ status: "unconfirmed", phase: "movement", writeUncertain: true });
+      for(const invalid of [
+        { ...payload, boardId: "0" }, { ...payload, position: "a" }, { ...payload, action: "x" },
+        { ...payload, extra: true },
+      ]) expect((await fetch(url, { method: "POST", headers, body: JSON.stringify(invalid) })).status).toBe(400);
+      expect(windowMove).toHaveBeenCalledTimes(2);
+    }
+    finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
+  });
+
   it("accepts authenticated command and maintenance operations with strict request bodies", async () =>
   {
     const command = vi.fn(async () => {});

@@ -10,6 +10,11 @@ export type ParserWindowModeResult =
       reason: "operation_failed" | "ack_timeout" | "timeout" | "boardError" | "disconnected" | "unexpected_reply" | "mismatch";
       boardError?: Record<string, unknown> };
 
+export type ParserWindowMoveResult =
+  | { status: "accepted"; message: Record<string, unknown> }
+  | { status: "unconfirmed"; phase: "mode"; mode: Extract<ParserWindowModeResult, { status: "unconfirmed" }> }
+  | { status: "unconfirmed"; phase: "movement"; writeUncertain: boolean };
+
 export class ParserRequestError extends Error
 {
   readonly code: "busy" | "board-unavailable" | "invalid-command" | "unavailable";
@@ -96,7 +101,7 @@ export async function requestParserTest(
 }
 
 async function postParserOperation(
-  baseUrl: URL, secret: string, route: "command" | "maintenance" | "window-mode", body: object,
+  baseUrl: URL, secret: string, route: "command" | "maintenance" | "window-mode" | "window-move", body: object,
   timeout = 5000,
 ): Promise<{ response: Response; body: Record<string, unknown> }>
 {
@@ -114,35 +119,69 @@ async function postParserOperation(
   return { response, body: result };
 }
 
+function validWindowConfirmation(message: unknown, position: "f" | "s" | "t", automatic: boolean): message is Record<string, unknown>
+{
+  if(!isRecord(message)) return false;
+  const keys = ["frontOpen", "frontClose", "sideOpen", "sideClose", "topOpen", "topClose"] as const;
+  const prefix = position === "f" ? "front" : position === "s" ? "side" : "top";
+  return message.kind === "windowAutomatic" && keys.every((key) => typeof message[key] === "boolean") &&
+    typeof message.timestamp === "number" && Number.isSafeInteger(message.timestamp) &&
+    message[`${prefix}Open`] === automatic && message[`${prefix}Close`] === automatic;
+}
+
+function unconfirmedWindowMode(body: unknown): Extract<ParserWindowModeResult, { status: "unconfirmed" }> | null
+{
+  if(!isRecord(body) || body.status !== "unconfirmed" ||
+    typeof body.written !== "number" || !Number.isInteger(body.written) || body.written < 0 || body.written > 2 ||
+    typeof body.writeUncertain !== "boolean" ||
+    (body.reason !== "operation_failed" && body.reason !== "ack_timeout" && body.reason !== "timeout" &&
+      body.reason !== "boardError" && body.reason !== "disconnected" &&
+      body.reason !== "unexpected_reply" && body.reason !== "mismatch") ||
+    (body.reason === "boardError" ? !isRecord(body.boardError) : body.boardError !== undefined)) return null;
+  return { status: "unconfirmed", written: body.written, writeUncertain: body.writeUncertain,
+    reason: body.reason, ...(isRecord(body.boardError) ? { boardError: body.boardError } : {}) };
+}
+
 export async function setParserWindowMode(
   baseUrl: URL, secret: string, board: string, boardId: string, position: "f" | "s" | "t", automatic: boolean,
 ): Promise<ParserWindowModeResult>
 {
   const { response, body } = await postParserOperation(baseUrl, secret, "window-mode",
     { board, boardId, position, automatic }, 125000);
-  if(response.status === 200 && body.status === "confirmed" && isRecord(body.message))
+  if(response.status === 200 && body.status === "confirmed")
   {
-    const message = body.message;
-    const keys = ["frontOpen", "frontClose", "sideOpen", "sideClose", "topOpen", "topClose"] as const;
-    const prefix = position === "f" ? "front" : position === "s" ? "side" : "top";
-    if(message.kind !== "windowAutomatic" || !keys.every((key) => typeof message[key] === "boolean") ||
-      typeof message.timestamp !== "number" || !Number.isSafeInteger(message.timestamp) ||
-      message[`${prefix}Open`] !== automatic || message[`${prefix}Close`] !== automatic)
+    if(!validWindowConfirmation(body.message, position, automatic))
       throw new ParserRequestError("unavailable", "Invalid window mode confirmation");
-    return { status: "confirmed", message };
+    return { status: "confirmed", message: body.message };
   }
-  if(response.status === 502 && body.status === "unconfirmed" &&
-    typeof body.written === "number" && Number.isInteger(body.written) && body.written >= 0 && body.written <= 2 &&
-    typeof body.writeUncertain === "boolean" &&
-    (body.reason === "operation_failed" || body.reason === "ack_timeout" || body.reason === "timeout" ||
-      body.reason === "boardError" || body.reason === "disconnected" ||
-      body.reason === "unexpected_reply" || body.reason === "mismatch") &&
-    (body.reason === "boardError" ? isRecord(body.boardError) : body.boardError === undefined))
-  {
-    return { status: "unconfirmed", written: body.written, writeUncertain: body.writeUncertain,
-      reason: body.reason, ...(isRecord(body.boardError) ? { boardError: body.boardError } : {}) };
-  }
+  const unconfirmed = response.status === 502 ? unconfirmedWindowMode(body) : null;
+  if(unconfirmed) return unconfirmed;
   throwParserRejection(body, "Parser window mode request was rejected");
+}
+
+export async function moveParserWindow(
+  baseUrl: URL, secret: string, board: string, boardId: string, position: "f" | "s" | "t", action: "o" | "c" | "s",
+): Promise<ParserWindowMoveResult>
+{
+  const { response, body } = await postParserOperation(baseUrl, secret, "window-move",
+    { board, boardId, position, action }, 155000);
+  if(response.status === 200 && body.status === "accepted")
+  {
+    if(!validWindowConfirmation(body.message, position, false))
+      throw new ParserRequestError("unavailable", "Invalid window movement confirmation");
+    return { status: "accepted", message: body.message };
+  }
+  if(response.status === 502 && body.status === "unconfirmed")
+  {
+    if(body.phase === "mode")
+    {
+      const mode = unconfirmedWindowMode(body.mode);
+      if(mode) return { status: "unconfirmed", phase: "mode", mode };
+    }
+    if(body.phase === "movement" && typeof body.writeUncertain === "boolean")
+      return { status: "unconfirmed", phase: "movement", writeUncertain: body.writeUncertain };
+  }
+  throwParserRejection(body, "Parser window movement request was rejected");
 }
 
 function throwParserRejection(body: Record<string, unknown>, fallback: string): never

@@ -2513,8 +2513,10 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         .toEqual({ automatic_open: automatic, automatic_close: automatic });
       return collector.windowMode(name, boardId, position, automatic);
     });
+    const windowMove = vi.fn((name: string, boardId: string, position: "f" | "s" | "t", action: "o" | "c" | "s") =>
+      collector.windowMove(name, boardId, position, action));
     const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
-      { windowMode });
+      { windowMode, windowMove });
     parser.listen(0, "127.0.0.1");
     await once(parser, "listening");
     const address = parser.address();
@@ -2532,10 +2534,13 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
       const setMode = (payload: object) => app.inject({ method: "POST",
         url: `/internal/windows/${board}/mode`, headers, payload });
+      const move = (payload: object) => app.inject({ method: "POST",
+        url: `/internal/windows/${board}/move`, headers, payload });
       expect((await app.inject({ method: "POST", url: `/internal/windows/${board}/mode`,
         payload: { position: "front", automatic: false } })).statusCode).toBe(401);
       expect((await setMode({ position: "front", automatic: "false" })).statusCode).toBe(400);
       expect((await setMode({ position: "unknown", automatic: false })).statusCode).toBe(400);
+      expect((await move({ position: "front", action: "invalid" })).statusCode).toBe(400);
       await collector.start();
       await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
       const before = simulator.boards[0].commandHistory().commands.length;
@@ -2546,6 +2551,28 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(simulator.boards[0].commandHistory().commands.slice(before).map((entry) => entry.line))
         .toEqual(["am;f;o;0", "am;f;c;0", "sa"]);
       expect((await cache.get(board)).commands).toEqual(expect.arrayContaining(["am;f;o;0\n", "am;f;c;0\n"]));
+      for(const [action, command] of [["open", "o"], ["close", "c"], ["stop", "s"]] as const)
+      {
+        const beforeMove = simulator.boards[0].commandHistory().commands.length;
+        const moved = await move({ position: "front", action });
+        expect(moved.statusCode).toBe(200);
+        expect(moved.json()).toMatchObject({ status: "accepted", persisted: true,
+          message: { frontOpen: false, frontClose: false } });
+        expect(simulator.boards[0].commandHistory().commands.slice(beforeMove).map((entry) => entry.line))
+          .toEqual(["am;f;o;0", "am;f;c;0", "sa", `cw;f;${command}`]);
+      }
+      windowMove.mockResolvedValueOnce({ status: "unconfirmed", phase: "mode",
+        mode: { status: "unconfirmed", written: 2, writeUncertain: false, reason: "mismatch" } });
+      const failedMove = await move({ position: "front", action: "open" });
+      expect(failedMove.statusCode).toBe(502);
+      expect(failedMove.json()).toMatchObject({ status: "partial_failure", persisted: true,
+        confirmation: { status: "unconfirmed", phase: "mode", mode: { reason: "mismatch" } } });
+      windowMove.mockResolvedValueOnce({ status: "unconfirmed", phase: "movement", writeUncertain: false });
+      const uncertainMove = await move({ position: "front", action: "close" });
+      expect(uncertainMove.statusCode).toBe(502);
+      expect(uncertainMove.json()).toMatchObject({ status: "partial_failure", persisted: true,
+        confirmation: { status: "unconfirmed", phase: "movement", writeUncertain: false },
+        error: { message: expect.stringContaining("do not retry automatically") } });
       windowMode.mockResolvedValueOnce({ status: "unconfirmed", written: 1, writeUncertain: true, reason: "operation_failed" });
       const unconfirmed = await setMode({ position: "front", automatic: true });
       expect(unconfirmed.statusCode).toBe(502);

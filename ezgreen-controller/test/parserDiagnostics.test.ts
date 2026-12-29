@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDiagnosticsServer } from "../../ezgreen-parser/src/diagnostics/server.ts";
 import { createPool } from "../src/db.ts";
 import { readParserDiagnostics } from "../src/parserDiagnostics.ts";
-import { setParserWindowMode } from "../src/parserClient.ts";
+import { moveParserWindow, setParserWindowMode } from "../src/parserClient.ts";
 import { createServer } from "../src/server.ts";
 
 const parserSecret = "parser-secret-".padEnd(32, "p");
@@ -107,6 +107,36 @@ describe("controller parser diagnostics", () =>
         .toEqual({ status: "unconfirmed", written: 1, writeUncertain: true, reason: "operation_failed" });
       await expect(setParserWindowMode(new URL("http://192.0.2.1:8782"), parserSecret, "window", "7", "s", true))
         .rejects.toThrow("Invalid parser API URL");
+    }
+    finally { await close(parser); }
+  });
+
+  it("validates manual confirmation and forwards uncertain movement outcomes", async () =>
+  {
+    let response: "accepted" | "mode" | "movement" = "accepted";
+    const message = { kind: "windowAutomatic" as const, frontOpen: false, frontClose: false,
+      sideOpen: true, sideClose: true, topOpen: false, topClose: false, timestamp: 123 };
+    const windowMove = vi.fn(async () => response === "accepted"
+      ? { status: "accepted" as const, message }
+      : response === "mode"
+        ? { status: "unconfirmed" as const, phase: "mode" as const,
+          mode: { status: "unconfirmed" as const, written: 2, writeUncertain: false, reason: "mismatch" as const } }
+        : { status: "unconfirmed" as const, phase: "movement" as const, writeUncertain: true });
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: [], controllerState: "connected" }), { windowMove });
+    const url = await listen(parser);
+    try
+    {
+      expect(await moveParserWindow(url, parserSecret, "window", "7", "f", "o"))
+        .toEqual({ status: "accepted", message });
+      expect(windowMove).toHaveBeenCalledWith("window", "7", "f", "o");
+      await expect(moveParserWindow(url, parserSecret, "window", "7", "s", "c"))
+        .rejects.toThrow("Invalid window movement confirmation");
+      response = "mode";
+      expect(await moveParserWindow(url, parserSecret, "window", "7", "f", "c"))
+        .toMatchObject({ status: "unconfirmed", phase: "mode", mode: { reason: "mismatch" } });
+      response = "movement";
+      expect(await moveParserWindow(url, parserSecret, "window", "7", "f", "s"))
+        .toEqual({ status: "unconfirmed", phase: "movement", writeUncertain: true });
     }
     finally { await close(parser); }
   });

@@ -275,6 +275,13 @@ explicitly unconfirmed. While reserved, other commands and tests are
 rejected and daily clock synchronization waits. This operation does not
 persist settings and must only be invoked after the Controller has committed
 and refreshed the board configuration.
+`POST /internal/window-move` holds the same reservation while switching the
+requested window to manual, confirming both flags with `sa`, then sending
+and awaiting the acknowledgement of `cw`. If manual mode is unconfirmed,
+`cw` is never sent. An acknowledgement means the command was accepted, not
+that physical movement completed. A missing acknowledgement or interrupted
+write leaves the movement outcome uncertain and must not be retried
+automatically.
 
 The Controller/API requests a command by stable board name. The parser rejects
 unknown, disconnected, maintenance-disabled, or otherwise unavailable boards

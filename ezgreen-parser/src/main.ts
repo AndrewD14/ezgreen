@@ -127,6 +127,7 @@ async function main(): Promise<void>
       command: (board, command, boardId, zoneId) => collector.command(board, command, boardId, zoneId),
       maintenance: (board, disabled, boardId) => collector.maintenance(board, disabled, boardId),
       windowMode: (board, boardId, position, automatic) => collector.windowMode(board, boardId, position, automatic),
+      windowMove: (board, boardId, position, action) => collector.windowMove(board, boardId, position, action),
     })
     : null;
   let stopping = false;
