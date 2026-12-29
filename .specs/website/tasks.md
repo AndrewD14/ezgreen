@@ -59,6 +59,13 @@ for end-to-end tests.
   HTTPS. Configure the Google OAuth client and authentication secrets without
   committing credentials. Verify Better Auth's storage integration while
   keeping account data behind the Controller/API.
+- [ ] **WT-017 Local recovery account.** Provide a special username/password
+  account usable only on the trusted LAN, independently of Google and internet
+  availability. It may add users and set other users' roles, but has no general
+  ADMIN or USER access and cannot disable or remove users (WEB-093). Coordinate
+  secure provisioning, network-boundary checks, sessions, and Controller
+  authorization; do not treat loopback access by the website as proof that its
+  client is local.
 - [ ] **WT-016 Emergency sign-in.** Continue valid sessions without internet
   and support separately pre-enrolled per-user emergency passkeys from the
   trusted local network when internet is unavailable (WEB-090). Use a

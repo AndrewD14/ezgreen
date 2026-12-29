@@ -60,6 +60,12 @@ The planned Better Auth Google sign-in must map an approved Google identity to
 that internal ID through the Controller/API, not by connecting to PostgreSQL.
 This identity-mapping operation and initial ADMIN bootstrap are not yet
 implemented.
+The user also requires at least one separate, username/password recovery
+account restricted to the trusted LAN. Its only mutations are adding users and
+setting other users' roles; it is not a general ADMIN or USER and cannot
+disable or remove users. Provisioning, authentication, and trustworthy LAN
+enforcement require website integration and are not implemented. A request
+arriving from the loopback website server does not prove its client is local.
 The controller rejects missing, duplicate, or invalid headers and ignores
 user IDs and roles supplied in query parameters or request bodies.
 `GET /internal/me` returns the trusted ID only when the enabled, non-deleted

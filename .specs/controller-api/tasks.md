@@ -374,7 +374,11 @@ reports partial failures (API-015, API-019).
   disconnection is reported as a partial failure. Other
   device-specific tests and management actions remain.
 - [ ] **CT-049 Users.** Create, disable, and remove users and set their
-  roles (WEB-091).
+  roles (WEB-091). A separate LAN-only username/password recovery account may
+  add users and set other users' roles, but cannot disable or remove users or
+  perform general ADMIN/USER operations (WEB-093). Its secure provisioning,
+  LAN boundary, sign-in, and session integration must be coordinated with
+  WT-017; do not grant recovery access based solely on a client-supplied role.
 - [x] **CT-050 Notification preferences.** Read and change only your own
   per-category and closed-app preferences and the all-off switch (API-030).
   Done: ADMIN and USER can read and change their own master switch and
