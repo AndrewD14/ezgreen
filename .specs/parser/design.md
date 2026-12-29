@@ -266,6 +266,15 @@ When a test includes a board ID, the parser rejects a mismatch before writing,
 rechecks it at the queued write, and does not report a reply for a replacement board.
 An expected plant ID additionally requires a plant moisture test whose number
 matches that plant in the parser's initialized configuration.
+`POST /internal/window-mode` accepts a board name and ID, one position
+(`f`, `s`, or `t`), and an `automatic` boolean. It reserves that board,
+waits for earlier replies, writes and acknowledges both `am` settings in
+order, then requests `sa`. It reports confirmation only when both returned
+flags match; a mismatch, timeout, board error, or interrupted write is
+explicitly unconfirmed. While reserved, other commands and tests are
+rejected and daily clock synchronization waits. This operation does not
+persist settings and must only be invoked after the Controller has committed
+and refreshed the board configuration.
 
 The Controller/API requests a command by stable board name. The parser rejects
 unknown, disconnected, maintenance-disabled, or otherwise unavailable boards

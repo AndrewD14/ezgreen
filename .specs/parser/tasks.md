@@ -288,6 +288,11 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   prior command replies are pending and waits to send daily clock updates
   until an active test finishes. Unattributable or timed-out earlier replies
   prevent further tests until reconnect.
+- [ ] **PT-072A Window mode sequencing.** The authenticated parser API can
+  reserve an initialized window board, acknowledge both mode writes in order,
+  and verify the resulting flags with `sa`. Failures remain unconfirmed;
+  concurrent commands and tests are rejected while clock synchronization waits.
+  Controller persistence, cache refresh, and user actions remain.
 - [ ] **PT-073 Controller event client.** Submit readings, diagnostics,
   connection-state changes, board errors, and command outcomes to the
   Controller/API for validation and persistence. The Controller/API sends

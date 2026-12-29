@@ -130,6 +130,35 @@ describe("parser diagnostics API", () =>
     }
   });
 
+  it("validates window mode operations and reports unconfirmed outcomes", async () =>
+  {
+    const windowMode = vi.fn()
+      .mockResolvedValueOnce({ status: "confirmed", message: { kind: "windowAutomatic", frontOpen: true } })
+      .mockResolvedValueOnce({ status: "unconfirmed", written: 1, writeUncertain: false, reason: "operation_failed" });
+    const server = createDiagnosticsServer(secret, () => ({ boards: [], controllerState: null }), { windowMode });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const url = `http://127.0.0.1:${address.port}/internal/window-mode`;
+    const headers = { "x-ezgreen-parser-api-secret": secret, "content-type": "application/json" };
+    const payload = { board: "window", boardId: "7", position: "f", automatic: true };
+    try
+    {
+      expect((await fetch(url, { method: "POST", headers, body: JSON.stringify(payload) })).status).toBe(200);
+      expect(windowMode).toHaveBeenLastCalledWith("window", "7", "f", true);
+      const failed = await fetch(url, { method: "POST", headers, body: JSON.stringify(payload) });
+      expect(failed.status).toBe(502);
+      expect(await failed.json()).toMatchObject({ status: "unconfirmed", written: 1, reason: "operation_failed" });
+      for(const invalid of [
+        { ...payload, boardId: "0" }, { ...payload, position: "a" }, { ...payload, automatic: 1 },
+        { ...payload, extra: true },
+      ]) expect((await fetch(url, { method: "POST", headers, body: JSON.stringify(invalid) })).status).toBe(400);
+      expect(windowMode).toHaveBeenCalledTimes(2);
+    }
+    finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
+  });
+
   it("accepts authenticated command and maintenance operations with strict request bodies", async () =>
   {
     const command = vi.fn(async () => {});

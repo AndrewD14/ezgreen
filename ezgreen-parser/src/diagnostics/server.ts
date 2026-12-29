@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { ParserApiRequestError, type BoardTestResult, type DeviceSnapshot } from "../collector.js";
+import { ParserApiRequestError, type BoardTestResult, type DeviceSnapshot, type WindowModeResult } from "../collector.js";
 import { validPlantId as validId } from "../sinks/sink.js";
 
 export interface DiagnosticsSettings
@@ -50,6 +50,7 @@ export interface ParserApiHandlers
   test?: TestHandler;
   command?: (board: string, command: string, boardId?: string, zoneId?: string) => Promise<void>;
   maintenance?: (board: string, disabled: boolean, boardId?: string) => Promise<void>;
+  windowMode?: (board: string, boardId: string, position: "f" | "s" | "t", automatic: boolean) => Promise<WindowModeResult>;
 }
 
 export function createDiagnosticsServer(
@@ -98,7 +99,7 @@ export function createDiagnosticsServer(
       return;
     }
     if(request.method !== "POST" ||
-      !["/internal/test", "/internal/command", "/internal/maintenance"].includes(request.url ?? ""))
+      !["/internal/test", "/internal/command", "/internal/maintenance", "/internal/window-mode"].includes(request.url ?? ""))
     {
       request.resume();
       response.writeHead(404);
@@ -130,6 +131,29 @@ export function createDiagnosticsServer(
     {
       response.writeHead(400);
       response.end(JSON.stringify({ error: "Invalid JSON" }));
+      return;
+    }
+    if(request.url === "/internal/window-mode")
+    {
+      if(!isWindowModeRequest(value))
+      {
+        response.writeHead(400);
+        response.end(JSON.stringify({ error: "Invalid window mode request" }));
+        return;
+      }
+      if(!handlers.windowMode)
+      {
+        response.writeHead(503);
+        response.end(JSON.stringify({ error: "Command API unavailable" }));
+        return;
+      }
+      try
+      {
+        const result = await handlers.windowMode(value.board, value.boardId, value.position, value.automatic);
+        response.writeHead(result.status === "confirmed" ? 200 : 502);
+        response.end(JSON.stringify(result));
+      }
+      catch(error) { sendCommandError(response, error); }
       return;
     }
     if(request.url === "/internal/maintenance")
@@ -238,6 +262,19 @@ function isMaintenanceRequest(value: unknown): value is { board: string; disable
     (request.boardId === undefined || validId(request.boardId)) &&
     typeof request.board === "string" && request.board.length > 0 && request.board.length <= 128 &&
     !/[\0\r\n]/.test(request.board) && typeof request.disabled === "boolean";
+}
+
+function isWindowModeRequest(value: unknown): value is {
+  board: string; boardId: string; position: "f" | "s" | "t"; automatic: boolean;
+}
+{
+  if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const request = value as { [key: string]: unknown };
+  return Object.keys(request).every((key) => ["board", "boardId", "position", "automatic"].includes(key)) &&
+    typeof request.board === "string" && request.board.length > 0 && request.board.length <= 128 &&
+    !/[\0\r\n]/.test(request.board) && validId(request.boardId) &&
+    (request.position === "f" || request.position === "s" || request.position === "t") &&
+    typeof request.automatic === "boolean";
 }
 
 function sendCommandError(response: import("node:http").ServerResponse, error: unknown): void

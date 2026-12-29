@@ -12,6 +12,91 @@ afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe("simulator transport", () =>
 {
+  it("serializes and confirms a window mode change before allowing other operations", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    let peer: Socket | undefined;
+    const lines: string[] = [];
+    server.on("connection", (socket) => {
+      peer = socket;
+      createInterface({ input: socket }).on("line", (line) => {
+        lines.push(line);
+        if(line === "am;f;c;1" || line === "am;s;o;1" || line === "am;s;c;1") socket.write("ok\n");
+        if(line === "sa") socket.write("ok\nwc;1;1;0;0;0;0;123\n");
+      });
+    });
+    const collector = new Collector({ simulatorEnabled: true, discoveryIntervalMs: 60000,
+      configs: [{ name: "window", boardId: "7", boardType: "window",
+        port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }] });
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.status).toBe("connected"));
+      await expect(collector.windowMode("window", "8", "f", true)).rejects.toMatchObject({ code: "unavailable" });
+      await collector.command("window", "ts;2026;1;2;3;4;5", "7");
+      await vi.waitFor(() => expect(lines).toEqual(["ts;2026;1;2;3;4;5"]));
+      const operation = collector.windowMode("window", "7", "f", true);
+      await expect(collector.command("window", "cw;f;o", "7")).rejects.toMatchObject({ code: "busy" });
+      await expect(collector.test("window", "sa", "7")).rejects.toMatchObject({ code: "busy" });
+      await expect(collector.windowMode("window", "7", "s", false)).rejects.toMatchObject({ code: "busy" });
+      expect(lines).toEqual(["ts;2026;1;2;3;4;5"]);
+      peer?.write("ok\n");
+      await vi.waitFor(() => expect(lines).toEqual(["ts;2026;1;2;3;4;5", "am;f;o;1"]));
+      peer?.write("ok\n");
+      await expect(operation).resolves.toMatchObject({
+        status: "confirmed", message: { kind: "windowAutomatic", frontOpen: true, frontClose: true },
+      });
+      expect(lines).toEqual(["ts;2026;1;2;3;4;5", "am;f;o;1", "am;f;c;1", "sa"]);
+      await expect(collector.windowMode("window", "7", "s", true)).resolves.toEqual({
+        status: "unconfirmed", written: 2, writeUncertain: false, reason: "mismatch",
+      });
+    }
+    finally
+    {
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("stops a window mode change after an unacknowledged command", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    let peer: Socket | undefined;
+    const lines: string[] = [];
+    server.on("connection", (socket) => {
+      peer = socket;
+      createInterface({ input: socket }).on("line", (line) => lines.push(line));
+    });
+    const collector = new Collector({ simulatorEnabled: true, discoveryIntervalMs: 60000, initializationTimeoutMs: 100,
+      configs: [{ name: "window", boardId: "7", boardType: "window",
+        port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }] });
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.status).toBe("connected"));
+      await expect(collector.windowMode("window", "7", "f", false)).resolves.toEqual({
+        status: "unconfirmed", written: 1, writeUncertain: false, reason: "ack_timeout",
+      });
+      expect(lines).toEqual(["am;f;o;0"]);
+      await expect(collector.windowMode("window", "7", "f", false)).rejects.toMatchObject({ code: "unavailable" });
+    }
+    finally
+    {
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("automatically reconnects a failing board without stopping a healthy board", async () =>
   {
     const simulator = new Simulator([

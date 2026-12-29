@@ -37,6 +37,14 @@ export type BoardTestResult =
   | { status: "timeout" }
   | { status: "disconnected" };
 
+export type WindowModeResult =
+  | { status: "confirmed"; message: Extract<ParsedMessage, { kind: "windowAutomatic" }> }
+  | { status: "unconfirmed"; written: number; writeUncertain: boolean;
+      reason: "operation_failed" | "ack_timeout" | "timeout" | "boardError" | "disconnected" | "unexpected_reply" | "mismatch";
+      boardError?: ErrorMessage };
+
+class BoardReceiptTimeout extends Error {}
+
 export class ParserApiRequestError extends Error
 {
   constructor(readonly code: "unavailable" | "busy" | "invalid-command", message: string)
@@ -140,6 +148,7 @@ export class Collector extends EventEmitter<CollectorEvents>
   private readonly initialization = new Map<string, InitializationState>();
   private readonly receipts = new Map<string, ReceiptState>();
   private readonly dailyUpdates = new Map<string, SerialDevice>();
+  private readonly windowOperations = new Map<string, { token: symbol; done: Promise<void> }>();
   private readonly outputWatchdogs = new Map<string, OutputWatchdog>();
   private readonly devices = new Map<string, SerialDevice>();
   private readonly latestByDevice = new Map<string, Map<string, ReadingRecord>>();
@@ -232,7 +241,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     return this.syncing;
   }
 
-  send(name: string, command: string, expectedBoardId?: string, expectedZoneId?: string): Promise<void>
+  send(name: string, command: string, expectedBoardId?: string, expectedZoneId?: string, operation?: symbol): Promise<void>
   {
     if(expectedBoardId !== undefined && this.configs.find((config) => config.name === name)?.boardId !== expectedBoardId)
       return Promise.reject(new ParserApiRequestError("unavailable", "Board identity does not match"));
@@ -243,6 +252,8 @@ export class Collector extends EventEmitter<CollectorEvents>
       return Promise.reject(new ParserApiRequestError("unavailable", "Board is not initialized"));
     if(this.tests.has(name)) return Promise.reject(new ParserApiRequestError("busy", "A test request is in progress for this device"));
     if(this.dailyUpdates.has(name)) return Promise.reject(new ParserApiRequestError("busy", "A daily schedule update is in progress"));
+    if(this.windowOperations.has(name) && this.windowOperations.get(name)?.token !== operation)
+      return Promise.reject(new ParserApiRequestError("busy", "A window operation is in progress"));
     const device = this.devices.get(name);
 
     if(!device) return Promise.reject(new Error(`Unknown or disconnected device: ${name}`));
@@ -305,7 +316,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     });
   }
 
-  async test(name: string, commandLine: string, expectedBoardId?: string, expectedPlantId?: string): Promise<BoardTestResult>
+  async test(name: string, commandLine: string, expectedBoardId?: string, expectedPlantId?: string, operation?: symbol): Promise<BoardTestResult>
   {
     if(this.loadConfiguration && this.initialization.get(name)?.status !== "initialized")
       throw new ParserApiRequestError("unavailable", "Board is not initialized");
@@ -319,6 +330,8 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(!matchesBoard()) throw new ParserApiRequestError("unavailable", "Board identity does not match");
     if(this.tests.has(name)) throw new ParserApiRequestError("busy", "A test request is already in progress for this device");
     if(this.dailyUpdates.has(name)) throw new ParserApiRequestError("busy", "A daily schedule update is in progress");
+    if(this.windowOperations.has(name) && this.windowOperations.get(name)?.token !== operation)
+      throw new ParserApiRequestError("busy", "A window operation is in progress");
     const receipt = this.receipts.get(name);
     if(receipt?.device === device && receipt.uncertain)
       throw new ParserApiRequestError("unavailable", "Earlier board responses are uncertain; reconnect the board before testing");
@@ -382,6 +395,73 @@ export class Collector extends EventEmitter<CollectorEvents>
     const completed = await result;
     if(!matchesBoard() || !matchesPlant()) throw new ParserApiRequestError("unavailable", "Board or plant identity does not match");
     return completed;
+  }
+
+  async windowMode(name: string, expectedBoardId: string, position: "f" | "s" | "t", automatic: boolean): Promise<WindowModeResult>
+  {
+    const config = this.configs.find((item) => item.name === name);
+    const device = this.devices.get(name);
+    const initialization = this.initialization.get(name);
+    if(!this.running || !config || config.boardId !== expectedBoardId || config.boardType !== "window" ||
+      config.enabled === false || !device?.isOpen || this.maintenanceDisabled.has(name) ||
+      (this.loadConfiguration && (initialization?.device !== device || initialization.status !== "initialized")))
+      throw new ParserApiRequestError("unavailable", "Window board is unavailable");
+    if(this.windowOperations.has(name) || this.tests.has(name) || this.dailyUpdates.has(name))
+      throw new ParserApiRequestError("busy", "A board operation is in progress");
+    const receipt = this.receipts.get(name);
+    if(!receipt || receipt.device !== device || receipt.uncertain)
+      throw new ParserApiRequestError("unavailable", "Earlier board responses are unavailable");
+    const token = Symbol(name);
+    let finish!: () => void;
+    const done = new Promise<void>((resolve) => { finish = resolve; });
+    this.windowOperations.set(name, { token, done });
+    let written = 0;
+    let writing = false;
+    try
+    {
+      await this.waitForReceipts(name, receipt);
+      for(const action of ["o", "c"] as const)
+      {
+        writing = true;
+        await this.send(name, formatCommand("window.automatic", position, action, automatic).trimEnd(),
+          expectedBoardId, undefined, token);
+        written++;
+        writing = false;
+        await this.waitForReceipts(name, receipt);
+      }
+      const result = await this.test(name, "sa", expectedBoardId, undefined, token);
+      if(result.status !== "reply")
+      {
+        this.invalidateReceipts(name, receipt);
+        return { status: "unconfirmed", written, writeUncertain: false, reason: result.status,
+          ...(result.status === "boardError" ? { boardError: result.message } : {}) };
+      }
+      if(result.message.kind !== "windowAutomatic")
+      {
+        this.invalidateReceipts(name, receipt);
+        return { status: "unconfirmed", written, writeUncertain: false, reason: "unexpected_reply" };
+      }
+      const message = result.message;
+      const [open, close] = position === "f" ? [message.frontOpen, message.frontClose] :
+        position === "s" ? [message.sideOpen, message.sideClose] : [message.topOpen, message.topClose];
+      return open === automatic && close === automatic
+        ? { status: "confirmed", message }
+        : { status: "unconfirmed", written, writeUncertain: false, reason: "mismatch" };
+    }
+    catch(error)
+    {
+      this.invalidateReceipts(name, receipt);
+      this.emit("deviceError", {
+        device: name, path: device.path, error: error instanceof Error ? error : new Error(String(error)),
+      });
+      return { status: "unconfirmed", written, writeUncertain: writing,
+        reason: error instanceof BoardReceiptTimeout ? "ack_timeout" : "operation_failed" };
+    }
+    finally
+    {
+      if(this.windowOperations.get(name)?.token === token) this.windowOperations.delete(name);
+      finish();
+    }
   }
 
   async command(name: string, commandLine: string, expectedBoardId?: string, expectedZoneId?: string): Promise<void>
@@ -940,6 +1020,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     try
     {
       while(this.tests.has(config.name)) await this.tests.get(config.name)?.done;
+      while(this.windowOperations.has(config.name)) await this.windowOperations.get(config.name)?.done;
       if(!this.running || this.devices.get(config.name) !== device || config.enabled === false ||
         this.maintenanceDisabled.has(config.name) || !device.isOpen) return;
       await this.send(config.name, command.trimEnd());
@@ -971,7 +1052,7 @@ export class Collector extends EventEmitter<CollectorEvents>
           finish(new Error("Earlier board command responses are unavailable"));
         else if(state.pending.length === 0) finish();
       };
-      const timer = setTimeout(() => finish(new Error("Timed out waiting for earlier board commands")), this.initializationTimeoutMs);
+      const timer = setTimeout(() => finish(new BoardReceiptTimeout("Timed out waiting for earlier board commands")), this.initializationTimeoutMs);
       const finish = (error?: Error): void => {
         clearTimeout(timer);
         state.changed.delete(check);
