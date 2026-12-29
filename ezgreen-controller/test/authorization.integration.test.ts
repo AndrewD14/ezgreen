@@ -1007,6 +1007,21 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await vi.waitFor(async () => expect((await pool.query(`SELECT category FROM alerts
         WHERE parser_error_source->>'board' = 'parser-alert-environment' AND parser_error_source->>'code' = 'E026'`)).rows)
         .toEqual([{ category: "reading_errors" }]));
+      await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('parser-alert-window', 'window', 'parser-alert-window-port', 1000000)`);
+      for(const [board, line, type, category] of [
+        ["parser-alert-environment", "E022", "environment", "temperature"],
+        ["parser-alert-environment", "E023", "environment", "temperature"],
+        ["parser-alert-window", "W001", "window", "windows"],
+      ] as const)
+      {
+        const error = parseMessage(line, type);
+        expect(await processor.reading({ device: board, key: messageKey(error),
+          kind: error.kind, line, message: error, receivedAt: new Date() }, randomUUID())).toBe(true);
+        await vi.waitFor(async () => expect((await pool.query(`SELECT category FROM alerts
+          WHERE parser_error_source->>'board' = $1 AND parser_error_source->>'code' = $2`, [board, line])).rows)
+          .toEqual([{ category }]));
+      }
     }
     finally { await app.close(); }
   }, 30000);

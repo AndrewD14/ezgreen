@@ -408,7 +408,9 @@ headers. Notification delivery and board-error clearing are not implemented.
 This service is not ready for production use.
 Board disconnection, output-inactivity, sensor read errors P006–P009 and
 E024–E025, and E026 (control disabled for lack of valid readings) are
-categorized as `reading_errors`; other alert mappings remain.
+categorized as `reading_errors`. Invalid heating/cooling settings E022–E023
+use `temperature` and invalid window thresholds W001 use `windows`; other alert
+mappings remain. Migration 030 backfills only uncategorized matching alerts.
 
 `GET /internal/plants/history` lists active and deleted plants for ADMIN and
 USER. Pass `status=all` (the default), `active`, or `deleted`; request the
