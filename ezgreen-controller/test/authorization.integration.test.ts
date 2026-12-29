@@ -2546,12 +2546,26 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         url: `/internal/windows/${board}/temperatures`, headers, payload });
       const allModes = (payload: object) => app.inject({ method: "POST",
         url: "/internal/windows/mode-all", headers, payload });
+      const returnAutomatic = (payload: object) => app.inject({ method: "POST",
+        url: `/internal/windows/${board}/return-to-automatic`, headers, payload });
       expect((await app.inject({ method: "POST", url: `/internal/windows/${board}/mode`,
         payload: { position: "front", automatic: false } })).statusCode).toBe(401);
+      expect((await app.inject({ method: "POST", url: `/internal/windows/${board}/return-to-automatic`,
+        payload: { enabled: true } })).statusCode).toBe(401);
       expect((await setMode({ position: "front", automatic: "false" })).statusCode).toBe(400);
       expect((await setMode({ position: "unknown", automatic: false })).statusCode).toBe(400);
       expect((await move({ position: "front", action: "invalid" })).statusCode).toBe(400);
       expect((await allModes({ automatic: true, extra: true })).statusCode).toBe(400);
+      expect((await returnAutomatic({ enabled: 1 })).statusCode).toBe(400);
+      expect((await app.inject({ method: "POST", url: "/internal/windows/9223372036854775807/return-to-automatic",
+        headers, payload: { enabled: true } })).statusCode).toBe(404);
+      expect((await returnAutomatic({ enabled: true })).json())
+        .toEqual({ status: "saved", enabled: true, scheduling: "not_implemented" });
+      expect((await pool.query("SELECT return_to_automatic FROM window_boards WHERE board_id = $1", [board])).rows[0])
+        .toEqual({ return_to_automatic: true });
+      expect((await returnAutomatic({ enabled: false })).json())
+        .toEqual({ status: "saved", enabled: false, scheduling: "not_implemented" });
+      expect(windowMode).not.toHaveBeenCalled();
       expect((await temperatures({ position: "front", openTemperature: 70, closeTemperature: 70 })).statusCode).toBe(400);
       expect((await temperatures({ position: "front", openTemperature: 70.0000001, closeTemperature: 70 })).statusCode).toBe(400);
       expect((await temperatures({ position: "front", openTemperature: 1e100, closeTemperature: 70 })).statusCode).toBe(400);

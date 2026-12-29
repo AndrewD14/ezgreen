@@ -1610,6 +1610,39 @@ export async function createServer(
       status: partial ? "partial_failure" : results.length ? "confirmed" : "no_windows", results,
     });
   });
+  app.post<{ Params: { id: string } }>("/internal/windows/:id/return-to-automatic", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const body = request.body;
+    if(!validDatabaseId(request.params.id) || !isRecord(body) || Object.keys(body).length !== 1 ||
+      typeof body.enabled !== "boolean")
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid return-to-automatic setting" } });
+    if(!configurationCache)
+      return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
+    const boardId = request.params.id;
+    const enabled = body.enabled;
+    return configurationCache.withBoardLock(boardId, async () => {
+      try
+      {
+        const updated = await pool.query(`
+          UPDATE window_boards wb SET return_to_automatic = $2, updated_at = now()
+          FROM boards b WHERE wb.board_id = b.id AND b.id = $1::bigint
+            AND b.board_type = 'window' AND b.deleted_at IS NULL
+          RETURNING wb.board_id
+        `, [boardId, enabled]);
+        if(updated.rowCount !== 1)
+          return reply.code(404).send({ error: { code: "not_found", message: "Window board not found" } });
+      }
+      catch(error)
+      {
+        await databaseFailure(request, reply, error);
+        return reply;
+      }
+      void topicHub.publish(["environment"]).catch((error: unknown) =>
+        request.log.error({ err: error }, "Failed to publish return-to-automatic refresh"));
+      return { status: "saved", enabled, scheduling: "not_implemented" };
+    });
+  });
   app.post<{ Params: { id: string } }>("/internal/zones/:id/control", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;

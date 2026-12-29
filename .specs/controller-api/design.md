@@ -892,6 +892,10 @@ board's zone temperature schedule, recalculated when the daily sun times or
 the schedule change. When it fires and the setting is on, it stores the manual
 windows as automatic and sends their automatic `am` pair, then `sa`, through
 the parser in the board's normal command order (API-028).
+Currently `POST /internal/windows/{boardId}/return-to-automatic` saves the
+boolean `enabled` setting and refreshes the environment topic. Its response
+includes `scheduling: "not_implemented"`: the timer, transition handling, and
+failure alerts described above are not yet implemented.
 
 ## Failure handling and observability
 
