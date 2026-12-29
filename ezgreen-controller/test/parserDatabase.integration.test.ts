@@ -124,7 +124,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }, { version: "027" }, { version: "028" }, { version: "029" }, { version: "030" }, { version: "031" }, { version: "032" }, { version: "033" }, { version: "034" }, { version: "035" }, { version: "036" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }, { version: "027" }, { version: "028" }, { version: "029" }, { version: "030" }, { version: "031" }, { version: "032" }, { version: "033" }, { version: "034" }, { version: "035" }, { version: "036" }, { version: "037" }]);
       const defaultPlant = await client.query(`INSERT INTO plants (name, device, plant)
         VALUES ('default-watering', 'default-watering-board', 1) RETURNING watering_enabled`);
       expect(defaultPlant.rows).toEqual([{ watering_enabled: false }]);
@@ -243,6 +243,13 @@ describe.skipIf(!enabled)("database migrations", () =>
           { label: "cool", category: "temperature" }, { label: "heat", category: "temperature" },
           { label: "other", category: null }, { label: "window", category: "windows" },
           { label: "window-preserved", category: "reading_errors" },
+        ]);
+        await client.query(`INSERT INTO alerts (label, category, parser_error_source) VALUES
+          ('watering', NULL, '{"code":"P010"}'), ('watering-preserved', 'reading_errors', '{"code":"P010"}')`);
+        await client.query(await readFile(join(controllerRoot, "sql", "migrations", "037_plant_watering_error_category.sql"), "utf8"));
+        expect((await client.query(`SELECT label, category FROM alerts
+          WHERE label LIKE 'watering%' ORDER BY label`)).rows).toEqual([
+          { label: "watering", category: "plants" }, { label: "watering-preserved", category: "reading_errors" },
         ]);
         await client.query("CREATE TEMP TABLE zones (id bigint PRIMARY KEY) ON COMMIT DROP");
         await client.query(`CREATE TEMP TABLE equipment_state_readings

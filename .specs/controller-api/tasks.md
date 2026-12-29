@@ -454,7 +454,8 @@ reports partial failures (API-015, API-019).
   unclassified alerts have no category. Board disconnections, output inactivity,
   documented moisture and environmental sensor read failures, and automatic
   control disabled for lack of valid sensor readings now use
-  `reading_errors`; invalid heating/cooling settings use `temperature` and
+  `reading_errors`; exceeded watering attempts use `plants`, invalid
+  heating/cooling settings use `temperature`, and
   invalid window thresholds use `windows`. Other alert mappings remain.
 - [ ] **CT-061 Background delivery.** Deliver user-enabled alerts to an
   authorized listening app, including while closed if it is listening and the

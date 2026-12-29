@@ -752,7 +752,8 @@ preferences. Initial categories are plants, temperature, windows, custom
 alarms, and reading errors such as unresponsive boards or out-of-spec sensors.
 Disconnection and output-inactivity alerts, sensor errors P006–P009 and
 E024–E025, and E026 (control disabled for lack of valid readings), use
-`reading_errors`. Invalid heating/cooling settings E022–E023 use `temperature`;
+`reading_errors`. Exceeded plant watering attempts P010 use `plants`.
+Invalid heating/cooling settings E022–E023 use `temperature`;
 invalid window thresholds W001 use `windows`. Existing matching alerts are
 backfilled only when their category is null. Other alert mappings still need
 implementation.

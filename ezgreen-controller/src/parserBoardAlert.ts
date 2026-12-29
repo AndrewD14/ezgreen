@@ -113,6 +113,7 @@ export async function insertBoardErrorAlert(client: pg.PoolClient, event: BoardA
     INSERT INTO alerts (kind, category, message, board_id, opened_at, parser_error_source)
     SELECT 'board', CASE
       WHEN $5::text IN ('P006', 'P007', 'P008', 'P009', 'E024', 'E025', 'E026') THEN 'reading_errors'
+      WHEN $5::text = 'P010' THEN 'plants'
       WHEN $5::text IN ('E022', 'E023') THEN 'temperature'
       WHEN $5::text = 'W001' THEN 'windows'
       END,
