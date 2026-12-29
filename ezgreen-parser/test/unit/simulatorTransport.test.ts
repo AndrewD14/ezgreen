@@ -535,10 +535,10 @@ describe("simulator transport", () =>
       if(!generation) throw new Error("Expected initialized schedule generation");
       const guard = { board: "environment", boardId: "1", generation };
       await expect(collector.windowMode("window", "2", "f", true, { ...guard, generation: randomUUID() }))
-        .rejects.toMatchObject({ code: "unavailable" });
+        .rejects.toMatchObject({ code: "schedule-guard-rejected" });
       const priorCommand = collector.command("environment", "ts;2026;1;1;12;0;0", "1");
       await expect(collector.windowMode("window", "2", "f", true, guard))
-        .rejects.toMatchObject({ code: "busy" });
+        .rejects.toMatchObject({ code: "schedule-guard-rejected" });
       expect(commands.some((command) => command.startsWith("am;"))).toBe(false);
       await priorCommand;
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -552,7 +552,7 @@ describe("simulator transport", () =>
       await expect(operation).resolves.toMatchObject({ status: "confirmed" });
       await update;
       expect(daily).toHaveBeenCalledOnce();
-      await expect(collector.windowMode("window", "2", "f", true, guard)).rejects.toMatchObject({ code: "unavailable" });
+      await expect(collector.windowMode("window", "2", "f", true, guard)).rejects.toMatchObject({ code: "schedule-guard-rejected" });
       const current = collector.snapshot()[0].scheduleGeneration;
       if(!current) throw new Error("Expected updated schedule generation");
       hold = true;

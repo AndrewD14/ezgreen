@@ -903,10 +903,10 @@ board's zone temperature schedule, recalculated when the daily sun times or
 the schedule change. When it fires and the setting is on, it stores the manual
 windows as automatic and sends their automatic `am` pair, then `sa`, through
 the parser in the board's normal command order (API-028).
-Currently `POST /internal/windows/{boardId}/return-to-automatic` saves the
-boolean `enabled` setting and refreshes the environment topic. Its response
-includes `scheduling: "not_implemented"`: the timer, transition handling, and
-failure alerts described above are not yet implemented.
+`POST /internal/windows/{boardId}/return-to-automatic` saves the boolean
+`enabled` setting and refreshes the environment topic. Its `scheduling` field
+is `running` when the Controller's scheduler is configured and `unavailable`
+when the parser API is not configured.
 Successful environmental initialization and daily-schedule status events now
 record the temperature schedule commands acknowledged during that operation,
 with captured board and zone identities. The record is durable and duplicate
@@ -926,15 +926,25 @@ physical operation, and these observations alone are not a complete current
 schedule: failures, partial writes, reconnects, and other commands can change
 what is known. A timer must not assume the latest desired database schedule is in effect:
 initialization can use older sun times, and a daily update can fail after
-partially sending commands. The parser can reserve an environmental board and
-guard a window's automatic-mode operation against a changed live generation.
+partially sending commands. The scheduler checks live generations against
+durable snapshots, processes the latest known local transition and stores a
+durable per-window attempt before applying it. A later manual change is not
+overwritten. Known pre-write rejections may be retried; interrupted or
+otherwise uncertain operations are alerted and not automatically repeated.
+Offline windows retain their automatic setting for initialization and known
+pre-write failures can be retried once the board reconnects. A missing live
+schedule raises a categorized window alert after 30 seconds; it does not
+invent a transition during the period when the schedule cannot be verified.
+The parser can reserve an environmental board and guard a window's
+automatic-mode operation against a changed live generation.
 It rejects the request while earlier environmental commands await responses or
-their outcomes are uncertain.
+their outcomes are uncertain. A `schedule-guard-rejected` response identifies
+this pre-operation rejection separately from an unavailable window board or an
+uncertain transport failure; it does not mean a partially written operation was
+rolled back.
 Disconnects, maintenance, and partial writes can still leave the operation
-unconfirmed. The scheduler must match that generation to a durable snapshot
-before requesting the guarded transition. Transition processing must also survive
-restart without repeating an uncertain board operation or overwriting a later
-manual change.
+unconfirmed. Transitions that occurred while the environmental schedule could
+not be verified are not reconstructed from a later generation.
 
 ## Failure handling and observability
 

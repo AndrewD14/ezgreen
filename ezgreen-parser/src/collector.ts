@@ -61,7 +61,7 @@ class BoardReceiptTimeout extends Error {}
 
 export class ParserApiRequestError extends Error
 {
-  constructor(readonly code: "unavailable" | "busy" | "invalid-command", message: string)
+  constructor(readonly code: "unavailable" | "busy" | "invalid-command" | "schedule-guard-rejected", message: string)
   {
     super(message);
   }
@@ -443,14 +443,14 @@ export class Collector extends EventEmitter<CollectorEvents>
       this.devices.get(guard.board) === device && this.initialization.get(guard.board) === state &&
       state?.device === device && state.status === "initialized" && state.scheduleGeneration === guard.generation &&
       !this.maintenanceDisabled.has(guard.board);
-    if(!matches()) throw new ParserApiRequestError("unavailable", "Schedule generation is unavailable or changed");
+    if(!matches()) throw new ParserApiRequestError("schedule-guard-rejected", "Schedule generation is unavailable or changed");
     if(this.scheduleGuards.has(guard.board) || this.dailyUpdates.has(guard.board) || this.tests.has(guard.board))
-      throw new ParserApiRequestError("busy", "A schedule-board operation is in progress");
+      throw new ParserApiRequestError("schedule-guard-rejected", "A schedule-board operation is in progress");
     const receipt = this.receipts.get(guard.board);
     if(!receipt || receipt.device !== device || receipt.uncertain)
-      throw new ParserApiRequestError("unavailable", "Earlier schedule-board responses are unavailable");
+      throw new ParserApiRequestError("schedule-guard-rejected", "Earlier schedule-board responses are unavailable");
     if(receipt.pending.length)
-      throw new ParserApiRequestError("busy", "Waiting for earlier schedule-board responses");
+      throw new ParserApiRequestError("schedule-guard-rejected", "Waiting for earlier schedule-board responses");
     const token = Symbol(guard.board);
     let finish!: () => void;
     const done = new Promise<void>((resolve) => { finish = resolve; });

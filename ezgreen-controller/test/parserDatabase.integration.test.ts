@@ -30,6 +30,7 @@ import { reconcileOutputAlerts } from "../src/connectionAlerts.ts";
 import type { ParserSnapshot } from "../src/parserDiagnostics.ts";
 import { createServer as createControllerServer } from "../src/server.ts";
 import { loadWindowConfiguration } from "../src/parser/windowConfiguration.ts";
+import { liveTemperatureSchedule } from "../src/windowSchedule.ts";
 import { ParserControllerClient } from "../../ezgreen-parser/src/controller/client.js";
 import { RecoveryJournal } from "../../ezgreen-parser/src/recovery/journal.js";
 import { RecoveryQueue } from "../../ezgreen-parser/src/recovery/queue.js";
@@ -123,7 +124,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }, { version: "027" }, { version: "028" }, { version: "029" }, { version: "030" }, { version: "031" }, { version: "032" }, { version: "033" }, { version: "034" }, { version: "035" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }, { version: "027" }, { version: "028" }, { version: "029" }, { version: "030" }, { version: "031" }, { version: "032" }, { version: "033" }, { version: "034" }, { version: "035" }, { version: "036" }]);
       const defaultPlant = await client.query(`INSERT INTO plants (name, device, plant)
         VALUES ('default-watering', 'default-watering-board', 1) RETURNING watering_enabled`);
       expect(defaultPlant.rows).toEqual([{ watering_enabled: false }]);
@@ -991,6 +992,28 @@ describe.skipIf(!enabled)("database migrations", () =>
             current_temperatures: [{ zone: 3, zoneId: zone, dayStart: 345, nightStart: 1275 }],
           });
         });
+        const generation = liveCollector.snapshot()[0].scheduleGeneration;
+        if(!generation) throw new Error("Missing live schedule generation");
+        const scheduleBoard: ParserSnapshot["boards"][number] = {
+          device: "environment-plan", boardId: board, path: "/dev/environment-plan", wasConnected: true,
+          status: "connected", initialization: "initialized", scheduleGeneration: generation,
+          maintenanceDisabled: false, readings: [], errors: [],
+        };
+        expect(await liveTemperatureSchedule(pool, scheduleBoard)).toMatchObject({
+          board: "environment-plan", boardId: board, generation,
+          temperatures: [{ zone: 3, zoneId: zone, dayStart: 345, nightStart: 1275 }],
+        });
+        expect(await liveTemperatureSchedule(pool, { ...scheduleBoard, scheduleGeneration: randomUUID() })).toBeNull();
+        expect(await liveTemperatureSchedule(pool, { ...scheduleBoard, device: "replacement" })).toBeNull();
+        expect(await liveTemperatureSchedule(pool, { ...scheduleBoard, status: "disconnected" })).toBeNull();
+        const conflictingEvent = randomUUID();
+        await pool.query("INSERT INTO parser_notification_receipts (event_id, payload) VALUES ($1, '{}')", [conflictingEvent]);
+        await pool.query(`INSERT INTO parser_schedule_observations
+          (event_id, board_id, component, observed_at, temperatures, generation, current_temperatures)
+          VALUES ($1, $2, 'dailySchedule', now(), '[]', $3, '[]')`, [conflictingEvent, board, generation]);
+        await expect(liveTemperatureSchedule(pool, scheduleBoard)).rejects.toThrow("Conflicting snapshots");
+        await pool.query("DELETE FROM parser_schedule_observations WHERE event_id = $1", [conflictingEvent]);
+        await pool.query("DELETE FROM parser_notification_receipts WHERE event_id = $1", [conflictingEvent]);
         await pool.query("DELETE FROM sun_times WHERE day = $1::date AND lat = 1 AND lng = 2", [today]);
         const beforeMissing = liveSimulator.boards[0].commandHistory().commands.length;
         await liveCollector.syncDailySchedules();

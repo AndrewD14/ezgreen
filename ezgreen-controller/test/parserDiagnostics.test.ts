@@ -108,6 +108,9 @@ describe("controller parser diagnostics", () =>
       windowMode.mockRejectedValueOnce(new ParserApiRequestError("unavailable", "Schedule generation changed"));
       await expect(setParserWindowMode(url, parserSecret, "window", "7", "s", true, guard))
         .rejects.toMatchObject({ code: "board-unavailable" });
+      windowMode.mockRejectedValueOnce(new ParserApiRequestError("schedule-guard-rejected", "Schedule generation changed"));
+      await expect(setParserWindowMode(url, parserSecret, "window", "7", "s", true, guard))
+        .rejects.toMatchObject({ code: "schedule-guard-rejected" });
       await expect(setParserWindowMode(url, parserSecret, "window", "7", "f", true))
         .rejects.toThrow("Invalid window mode confirmation");
       confirmed = false;
@@ -115,6 +118,21 @@ describe("controller parser diagnostics", () =>
         .toEqual({ status: "unconfirmed", written: 1, writeUncertain: true, reason: "operation_failed" });
       await expect(setParserWindowMode(new URL("http://192.0.2.1:8782"), parserSecret, "window", "7", "s", true))
         .rejects.toThrow("Invalid parser API URL");
+    }
+    finally { await close(parser); }
+  });
+
+  it("does not treat an inconsistent parser error as a safe pre-write rejection", async () =>
+  {
+    const parser = createHttpServer((_request, response) => {
+      response.writeHead(500, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { code: "unavailable" } }));
+    });
+    const url = await listen(parser);
+    try
+    {
+      await expect(setParserWindowMode(url, parserSecret, "window", "7", "s", true))
+        .rejects.toMatchObject({ code: "unavailable" });
     }
     finally { await close(parser); }
   });

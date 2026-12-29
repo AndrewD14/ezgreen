@@ -21,7 +21,7 @@ import { ParserControllerClient } from "../../ezgreen-parser/src/controller/clie
 import { ControllerEventSink } from "../../ezgreen-parser/src/controller/eventSink.ts";
 import { RecoveryJournal } from "../../ezgreen-parser/src/recovery/journal.ts";
 import { NotificationClient, type ParserNotification } from "../../ezgreen-parser/src/notifications/client.ts";
-import { Collector, type DeviceSnapshot } from "../../ezgreen-parser/src/collector.ts";
+import { Collector, ParserApiRequestError, type DeviceSnapshot } from "../../ezgreen-parser/src/collector.ts";
 import { createDiagnosticsServer } from "../../ezgreen-parser/src/diagnostics/server.ts";
 import { Simulator } from "../../ezgreen-parser/src/simulator/simulator.ts";
 import { ParserEventStore } from "../src/parser/eventStore.ts";
@@ -38,6 +38,12 @@ import { ConnectionAlertMonitor, reconcileConnectionAlerts, reconcileOutputAlert
 import { BoardErrorMonitor, InvalidBoardErrorReport, reconcileBoardErrors } from "../src/boardErrorReconciliation.ts";
 import { ConfigurationAlertMonitor, reconcileConfigurationAlerts } from "../src/configurationAlerts.ts";
 import type { ParserSnapshot } from "../src/parserDiagnostics.ts";
+import { claimWindowAutomaticTransitions, finishWindowAutomaticTransition,
+  latestTemperatureTransition, recoverUncertainWindowTransitions, rejectWindowAutomaticGuard,
+  reserveDeferredWindowTransition } from "../src/windowSchedule.ts";
+import { WindowAutomaticMonitor } from "../src/windowAutomatic.ts";
+import { TopicHub } from "../src/topics.ts";
+import { localDay } from "../src/sun/sunTimes.ts";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
 const controllerRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -2492,6 +2498,371 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
+  it("claims a schedule transition once without overwriting later manual changes", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    try
+    {
+      const environment = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('claim-environment', 'environment', 'claim-environment-port', 1000000) RETURNING id`)).rows[0].id;
+      const zone = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('claim-zone', $1, 3) RETURNING id`, [environment])).rows[0].id;
+      const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('claim-window', 'window', 'claim-window-port', 1000000) RETURNING id`)).rows[0].id;
+      const now = new Date();
+      const dayStart = (now.getHours() * 60 + now.getMinutes() + 1438) % 1440;
+      const temperature = { zone: 3, zoneId: zone, dayStart, nightStart: (dayStart + 720) % 1440 };
+      const observedAt = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+      const transition = latestTemperatureTransition(temperature, observedAt, now);
+      if(!transition) throw new Error("Missing test transition");
+      const earlier = new Date(transition.getTime() - 60000);
+      const later = new Date(transition.getTime() + 30000);
+      const generation = randomUUID();
+      const event = randomUUID();
+      await pool.query("INSERT INTO parser_notification_receipts (event_id, payload) VALUES ($1, '{}')", [event]);
+      await pool.query(`INSERT INTO parser_schedule_observations
+        (event_id, board_id, component, observed_at, temperatures, generation, current_temperatures)
+        VALUES ($1, $2, 'initialization', $3, $4, $5, $4)`,
+      [event, environment, observedAt, JSON.stringify([temperature]), generation]);
+      await pool.query(`INSERT INTO window_boards (board_id, zone_id, return_to_automatic, updated_at)
+        VALUES ($1, $2, true, $3)`, [board, zone, earlier]);
+      await pool.query(`INSERT INTO window_settings (board_id, position, automatic_open, automatic_close, updated_at)
+        VALUES ($1, 'front', false, false, $2), ($1, 'side', false, false, $3),
+          ($1, 'top', true, true, $2)`, [board, earlier, later]);
+      const schedule = { board: "claim-environment", boardId: environment, generation, observedAt, temperatures: [temperature] };
+      expect(await claimWindowAutomaticTransitions(pool, board, schedule, temperature, transition)).toEqual(["front"]);
+      expect(await claimWindowAutomaticTransitions(pool, board, schedule, temperature, transition)).toEqual([]);
+      expect((await pool.query(`SELECT position, automatic_open, automatic_close FROM window_settings
+        WHERE board_id = $1 ORDER BY position`, [board])).rows).toEqual([
+        { position: "front", automatic_open: true, automatic_close: true },
+        { position: "side", automatic_open: false, automatic_close: false },
+        { position: "top", automatic_open: true, automatic_close: true },
+      ]);
+      expect((await pool.query(`SELECT position, status, previous_automatic_open, previous_automatic_close
+        FROM window_automatic_transitions WHERE board_id = $1`, [board])).rows).toEqual([
+        { position: "front", status: "pending", previous_automatic_open: false, previous_automatic_close: false },
+      ]);
+      expect(await rejectWindowAutomaticGuard(pool, board, "front", transition)).toBe("guard_rejected");
+      expect(await claimWindowAutomaticTransitions(pool, board, schedule, temperature, transition)).toEqual(["front"]);
+      expect(await finishWindowAutomaticTransition(pool, board, "front", transition, "deferred")).toBe(true);
+      expect(await reserveDeferredWindowTransition(pool, board, "front", transition)).toBe("retrying");
+      expect(await finishWindowAutomaticTransition(pool, board, "front", transition, "deferred")).toBe(true);
+      expect(await reserveDeferredWindowTransition(pool, board, "front", transition)).toBe("retrying");
+      expect(await finishWindowAutomaticTransition(pool, board, "front", transition, "confirmed")).toBe(true);
+      expect((await pool.query(`SELECT closing_reason FROM alerts WHERE board_id = $1`, [board])).rows)
+        .toEqual([{ closing_reason: "confirmed" }]);
+      await pool.query(`UPDATE window_automatic_transitions SET status = 'pending'
+        WHERE board_id = $1 AND position = 'front'`, [board]);
+      await pool.query(`UPDATE window_settings SET automatic_open = false, automatic_close = false,
+        updated_at = clock_timestamp() + interval '1 second' WHERE board_id = $1 AND position = 'front'`, [board]);
+      expect(await rejectWindowAutomaticGuard(pool, board, "front", transition)).toBe("superseded");
+      expect(await claimWindowAutomaticTransitions(pool, board, schedule, temperature, transition)).toEqual([]);
+      expect((await pool.query(`SELECT automatic_open, automatic_close FROM window_settings
+        WHERE board_id = $1 AND position = 'front'`, [board])).rows)
+        .toEqual([{ automatic_open: false, automatic_close: false }]);
+      await pool.query(`UPDATE window_automatic_transitions SET status = 'pending'
+        WHERE board_id = $1 AND position = 'front'`, [board]);
+      expect(await finishWindowAutomaticTransition(pool, board, "front", transition, "unconfirmed")).toBe(true);
+      expect(await finishWindowAutomaticTransition(pool, board, "front", transition, "unconfirmed")).toBe(false);
+      expect((await pool.query(`SELECT kind, category FROM alerts WHERE board_id = $1 AND closed_at IS NULL`, [board])).rows)
+        .toEqual([{ kind: "window_automatic", category: "windows" }]);
+      await pool.query(`UPDATE window_automatic_transitions SET status = 'pending'
+        WHERE board_id = $1 AND position = 'front'`, [board]);
+      expect(await recoverUncertainWindowTransitions(pool)).toBe(1);
+      expect(await recoverUncertainWindowTransitions(pool)).toBe(0);
+      expect((await pool.query(`SELECT status FROM window_automatic_transitions WHERE board_id = $1`, [board])).rows)
+        .toEqual([{ status: "unconfirmed" }]);
+    }
+    finally
+    {
+      await pool.query(`UPDATE boards SET deleted_at = now()
+        WHERE name IN ('claim-environment', 'claim-window')`);
+      await pool.end();
+    }
+  });
+
+  it("retries only known pre-write failures and confirms a deferred window transition", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const topics = new TopicHub(pool, () => {});
+    const errors: unknown[] = [];
+    const cache = new BoardConfigurationCache(pool, null, (_board, error) => { errors.push(error); });
+    const secret = "parser-secret-for-window-scheduler".padEnd(32, "p");
+    const snapshot: ParserSnapshot = { controllerState: "connected", boards: [] };
+    const windowMode = vi.fn()
+      .mockRejectedValueOnce(new ParserApiRequestError("schedule-guard-rejected", "Schedule changed"))
+      .mockRejectedValueOnce(new ParserApiRequestError("unavailable", "Window disconnected"))
+      .mockResolvedValue({ status: "confirmed", message: { kind: "windowAutomatic", frontOpen: true, frontClose: true,
+        sideOpen: false, sideClose: false, topOpen: false, topClose: false, timestamp: 123 } });
+    const parser = createDiagnosticsServer(secret, () => snapshot, { windowMode });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const monitor = new WindowAutomaticMonitor(pool, cache, topics,
+      { url: new URL(`http://127.0.0.1:${address.port}`), secret }, (error) => { errors.push(error); });
+    try
+    {
+      const environment = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('monitor-environment', 'environment', 'monitor-environment-port', 1000000) RETURNING id`)).rows[0].id;
+      const zone = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('monitor-zone', $1, 3) RETURNING id`, [environment])).rows[0].id;
+      const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('monitor-window', 'window', 'monitor-window-port', 1000000) RETURNING id`)).rows[0].id;
+      const now = new Date();
+      const dayStart = (now.getHours() * 60 + now.getMinutes() + 1438) % 1440;
+      const temperature = { zone: 3, zoneId: zone, dayStart, nightStart: (dayStart + 720) % 1440 };
+      const observedAt = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+      const transition = latestTemperatureTransition(temperature, observedAt, now);
+      if(!transition) throw new Error("Missing test transition");
+      const earlier = new Date(transition.getTime() - 60000);
+      const generation = randomUUID();
+      const event = randomUUID();
+      await pool.query("INSERT INTO parser_notification_receipts (event_id, payload) VALUES ($1, '{}')", [event]);
+      await pool.query(`INSERT INTO parser_schedule_observations
+        (event_id, board_id, component, observed_at, temperatures, generation, current_temperatures)
+        VALUES ($1, $2, 'initialization', $3, $4, $5, $4)`,
+      [event, environment, observedAt, JSON.stringify([temperature]), generation]);
+      await pool.query(`INSERT INTO window_boards (board_id, zone_id, return_to_automatic, updated_at)
+        VALUES ($1, $2, true, $3)`, [board, zone, earlier]);
+      await pool.query(`INSERT INTO window_settings (board_id, position, automatic_open, automatic_close,
+        open_temperature, close_temperature, updated_at) VALUES ($1, 'front', false, false, 80, 70, $2)`, [board, earlier]);
+      snapshot.boards.push(
+        { device: "monitor-environment", boardId: environment, path: "environment", status: "connected",
+          initialization: "initialized", scheduleGeneration: generation, wasConnected: true,
+          maintenanceDisabled: false, readings: [], errors: [] },
+        { device: "monitor-window", boardId: board, path: "window", status: "connected",
+          initialization: "initialized", wasConnected: true, maintenanceDisabled: false, readings: [], errors: [] },
+      );
+      await monitor.runOnce();
+      expect((await pool.query("SELECT status FROM window_automatic_transitions WHERE board_id = $1", [board])).rows)
+        .toEqual([{ status: "guard_rejected" }]);
+      expect((await pool.query("SELECT automatic_open FROM window_settings WHERE board_id = $1", [board])).rows)
+        .toEqual([{ automatic_open: false }]);
+      await monitor.runOnce();
+      expect((await pool.query("SELECT status FROM window_automatic_transitions WHERE board_id = $1", [board])).rows)
+        .toEqual([{ status: "deferred" }]);
+      await monitor.runOnce();
+      expect((await pool.query("SELECT status FROM window_automatic_transitions WHERE board_id = $1", [board])).rows)
+        .toEqual([{ status: "confirmed" }]);
+      expect((await pool.query("SELECT closing_reason FROM alerts WHERE board_id = $1", [board])).rows)
+        .toEqual([{ closing_reason: "confirmed" }]);
+      expect(windowMode).toHaveBeenCalledTimes(3);
+      expect(windowMode).toHaveBeenLastCalledWith("monitor-window", board, "f", true,
+        { board: "monitor-environment", boardId: environment, generation });
+      await monitor.runOnce();
+      expect(windowMode).toHaveBeenCalledTimes(3);
+      expect(errors).toHaveLength(0);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now.getTime());
+      try
+      {
+        snapshot.boards[0].scheduleGeneration = null;
+        await monitor.runOnce();
+        expect((await pool.query(`SELECT id FROM alerts WHERE window_schedule_board_id = $1 AND closed_at IS NULL`, [board])).rows)
+          .toEqual([]);
+        clock.mockReturnValue(now.getTime() + 30000);
+        await monitor.runOnce();
+        expect((await pool.query(`SELECT category FROM alerts WHERE window_schedule_board_id = $1 AND closed_at IS NULL`, [board])).rows)
+          .toEqual([{ category: "windows" }]);
+      }
+      finally { clock.mockRestore(); }
+      snapshot.boards[0].scheduleGeneration = generation;
+      await monitor.runOnce();
+      expect((await pool.query(`SELECT closing_reason FROM alerts WHERE window_schedule_board_id = $1`, [board])).rows)
+        .toEqual([{ closing_reason: "schedule_available" }]);
+      const addWindow = async (name: string): Promise<string> => {
+        const id = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+          VALUES ($1, 'window', $2, 1000000) RETURNING id`, [name, `${name}-port`])).rows[0].id;
+        await pool.query(`INSERT INTO window_boards (board_id, zone_id, return_to_automatic, updated_at)
+          VALUES ($1, $2, true, $3)`, [id, zone, earlier]);
+        await pool.query(`INSERT INTO window_settings (board_id, position, automatic_open, automatic_close,
+          open_temperature, close_temperature, updated_at) VALUES ($1, 'front', false, false, 80, 70, $2)`, [id, earlier]);
+        snapshot.boards.push({ device: name, boardId: id, path: name, status: "connected",
+          initialization: "initialized", wasConnected: true, maintenanceDisabled: false, readings: [], errors: [] });
+        return id;
+      };
+      const uncertain = await addWindow("monitor-uncertain");
+      windowMode.mockResolvedValueOnce({ status: "unconfirmed", written: 1, writeUncertain: true, reason: "operation_failed" });
+      await monitor.runOnce();
+      expect((await pool.query("SELECT status FROM window_automatic_transitions WHERE board_id = $1", [uncertain])).rows)
+        .toEqual([{ status: "unconfirmed" }]);
+      await monitor.runOnce();
+      expect(windowMode).toHaveBeenCalledTimes(4);
+      const laterManual = await addWindow("monitor-manual");
+      windowMode.mockRejectedValueOnce(new ParserApiRequestError("unavailable", "Window disconnected"));
+      await monitor.runOnce();
+      await pool.query(`UPDATE window_settings SET automatic_open = false, automatic_close = false,
+        updated_at = clock_timestamp() + interval '1 second' WHERE board_id = $1`, [laterManual]);
+      const manualBoard = snapshot.boards.find((item) => item.boardId === laterManual);
+      if(!manualBoard) throw new Error("Missing test window board");
+      manualBoard.status = "disconnected";
+      await monitor.runOnce();
+      expect((await pool.query("SELECT status FROM window_automatic_transitions WHERE board_id = $1", [laterManual])).rows)
+        .toEqual([{ status: "superseded" }]);
+      expect((await pool.query("SELECT automatic_open FROM window_settings WHERE board_id = $1", [laterManual])).rows)
+        .toEqual([{ automatic_open: false }]);
+      expect(windowMode).toHaveBeenCalledTimes(5);
+      const interrupted = await addWindow("monitor-interrupted");
+      const live = { board: "monitor-environment", boardId: environment, generation, observedAt, temperatures: [temperature] };
+      expect(await claimWindowAutomaticTransitions(pool, interrupted, live, temperature, transition)).toEqual(["front"]);
+      expect(await recoverUncertainWindowTransitions(pool, [interrupted])).toBe(0);
+      await monitor.runOnce();
+      expect((await pool.query("SELECT status FROM window_automatic_transitions WHERE board_id = $1", [interrupted])).rows)
+        .toEqual([{ status: "unconfirmed" }]);
+      expect(windowMode).toHaveBeenCalledTimes(5);
+      const rollbackUnknown = await addWindow("monitor-rollback-unknown");
+      windowMode.mockRejectedValueOnce(new ParserApiRequestError("schedule-guard-rejected", "Schedule changed"));
+      const originalQuery = pool.query.bind(pool);
+      let faultInjected = false;
+      const querySpy = vi.spyOn(pool, "query").mockImplementation((...args) => {
+        const result = originalQuery(...args);
+        if(!faultInjected && typeof args[0] === "string" &&
+          args[0].includes("UPDATE window_settings ws SET automatic_open = a.previous_automatic_open"))
+        {
+          faultInjected = true;
+          return result.then(() => { throw new Error("Rollback response lost"); });
+        }
+        return result;
+      });
+      try { await monitor.runOnce(); }
+      finally { querySpy.mockRestore(); }
+      expect(faultInjected).toBe(true);
+      expect((await cache.get(rollbackUnknown)).commands).toContain("am;f;o;0\n");
+      await pool.query("UPDATE window_boards SET return_to_automatic = false, updated_at = now() WHERE board_id = $1",
+        [rollbackUnknown]);
+      const slow = await addWindow("monitor-slow");
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      windowMode.mockImplementationOnce(async () => {
+        await gate;
+        return { status: "confirmed", message: { kind: "windowAutomatic", frontOpen: true, frontClose: true,
+          sideOpen: false, sideClose: false, topOpen: false, topClose: false, timestamp: 123 } };
+      });
+      try
+      {
+        await monitor.runOnce(false);
+        await vi.waitFor(() => expect(windowMode).toHaveBeenCalledTimes(7));
+        const fast = await addWindow("monitor-fast");
+        await monitor.runOnce();
+        expect((await pool.query("SELECT status FROM window_automatic_transitions WHERE board_id = $1", [slow])).rows)
+          .toEqual([{ status: "pending" }]);
+        expect((await pool.query("SELECT status FROM window_automatic_transitions WHERE board_id = $1", [fast])).rows)
+          .toEqual([{ status: "confirmed" }]);
+        expect(windowMode).toHaveBeenCalledTimes(8);
+      }
+      finally { release(); }
+      await vi.waitFor(async () => expect((await pool.query(
+        "SELECT status FROM window_automatic_transitions WHERE board_id = $1", [slow])).rows).toEqual([{ status: "confirmed" }]));
+    }
+    finally
+    {
+      await monitor.close();
+      topics.close();
+      parser.closeAllConnections();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      await pool.query(`UPDATE boards SET deleted_at = now()
+        WHERE name IN ('monitor-environment', 'monitor-window', 'monitor-uncertain', 'monitor-manual', 'monitor-interrupted',
+          'monitor-rollback-unknown', 'monitor-slow', 'monitor-fast')`);
+      await pool.end();
+    }
+  });
+
+  it("applies a due transition through the real parser and simulated boards", async () =>
+  {
+    const pool = createPool({ ...settings, database });
+    const topics = new TopicHub(pool, () => {});
+    const simulator = new Simulator([
+      { name: "scheduler-sim-environment", type: "environment", port: 0 },
+      { name: "scheduler-sim-window", type: "window", port: 0 },
+    ], 0, 100000);
+    await simulator.start();
+    const secret = "scheduler-simulator-parser-secret".padEnd(32, "p");
+    const errors: unknown[] = [];
+    let collector: Collector | undefined;
+    let parser: ReturnType<typeof createDiagnosticsServer> | undefined;
+    let monitor: WindowAutomaticMonitor | undefined;
+    try
+    {
+      const environment = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('scheduler-sim-environment', 'environment', 'scheduler-sim-environment-port', 1000000) RETURNING id`)).rows[0].id;
+      const zone = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('scheduler-sim-zone', $1, 3) RETURNING id`, [environment])).rows[0].id;
+      const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('scheduler-sim-window', 'window', 'scheduler-sim-window-port', 1000000) RETURNING id`)).rows[0].id;
+      const now = new Date();
+      const dayStart = (now.getHours() * 60 + now.getMinutes() + 1438) % 1440;
+      const temperature = { zone: 3, zoneId: zone, dayStart, nightStart: (dayStart + 720) % 1440 };
+      const observedAt = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+      const transition = latestTemperatureTransition(temperature, observedAt, now);
+      if(!transition) throw new Error("Missing simulator transition");
+      const earlier = new Date(transition.getTime() - 60000);
+      await pool.query(`INSERT INTO window_boards (board_id, zone_id, return_to_automatic, updated_at)
+        VALUES ($1, $2, true, $3)`, [board, zone, earlier]);
+      await pool.query(`INSERT INTO window_settings (board_id, position, automatic_open, automatic_close,
+        open_temperature, close_temperature, updated_at) VALUES ($1, 'front', false, false, 80, 70, $2)`, [board, earlier]);
+      const plannedDay = localDay(now);
+      const command = `Tt;3;${Math.floor(dayStart / 60)};${dayStart % 60};${Math.floor(temperature.nightStart / 60)};${temperature.nightStart % 60}\n`;
+      collector = new Collector({
+        simulatorEnabled: true, discoveryIntervalMs: 100000,
+        configs: [
+          { name: "scheduler-sim-environment", boardId: environment, boardType: "environment",
+            port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 },
+          { name: "scheduler-sim-window", boardId: board, boardType: "window",
+            port: `sim://127.0.0.1:${simulator.boards[1].port}`, baudRate: 1000000 },
+        ],
+        loadConfiguration: async (id, type) => ({
+          boardId: id, boardType: type, plannedDay, staleSchedule: false, notices: [], moistureIdentities: [],
+          zoneIdentities: type === "environment" ? [{ zone: 3, zoneId: zone }] : [],
+          commands: type === "environment" ? ["az;3\n", command] :
+            ["sz;3\n", "st;f;80;70\n", "am;f;o;0\n", "am;f;c;0\n"],
+        }),
+      });
+      await collector.start();
+      await vi.waitFor(() => expect(collector?.snapshot().map((item) => item.initialization))
+        .toEqual(["initialized", "initialized"]));
+      const generation = collector.snapshot()[0].scheduleGeneration;
+      if(!generation) throw new Error("Missing simulator schedule generation");
+      const event = randomUUID();
+      await pool.query("INSERT INTO parser_notification_receipts (event_id, payload) VALUES ($1, '{}')", [event]);
+      await pool.query(`INSERT INTO parser_schedule_observations
+        (event_id, board_id, component, observed_at, temperatures, generation, current_temperatures)
+        VALUES ($1, $2, 'initialization', $3, $4, $5, $4)`,
+      [event, environment, observedAt, JSON.stringify([temperature]), generation]);
+      const activeCollector = collector;
+      parser = createDiagnosticsServer(secret, () => ({ boards: activeCollector.snapshot(), controllerState: "connected" }),
+        { windowMode: (name, id, position, automatic, guard) => activeCollector.windowMode(name, id, position, automatic, guard) });
+      parser.listen(0, "127.0.0.1");
+      await once(parser, "listening");
+      const address = parser.address();
+      if(!address || typeof address === "string") throw new Error("Expected TCP address");
+      const cache = new BoardConfigurationCache(pool, null, (_board, error) => { errors.push(error); });
+      monitor = new WindowAutomaticMonitor(pool, cache, topics,
+        { url: new URL(`http://127.0.0.1:${address.port}`), secret }, (error) => { errors.push(error); });
+      const before = simulator.boards[1].commandHistory().commands.length;
+      await monitor.runOnce();
+      expect(simulator.boards[1].commandHistory().commands.slice(before).map((entry) => entry.line))
+        .toEqual(["am;f;o;1", "am;f;c;1", "sa"]);
+      expect((await pool.query("SELECT status FROM window_automatic_transitions WHERE board_id = $1", [board])).rows)
+        .toEqual([{ status: "confirmed" }]);
+      expect(errors).toEqual([]);
+    }
+    finally
+    {
+      await monitor?.close();
+      if(parser)
+      {
+        parser.closeAllConnections();
+        await new Promise<void>((resolve, reject) => parser?.close((error) => error ? reject(error) : resolve()));
+      }
+      await collector?.stop();
+      await simulator.stop();
+      topics.close();
+      await pool.query(`UPDATE boards SET deleted_at = now()
+        WHERE name IN ('scheduler-sim-environment', 'scheduler-sim-window')`);
+      await pool.end();
+    }
+  });
+
   it("saves window mode before applying and confirming it on the initialized board", async () =>
   {
     const simulator = new Simulator([{ name: "window-mode-test", type: "window", port: 0 }], 0, 100000);
@@ -2567,11 +2938,22 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await app.inject({ method: "POST", url: "/internal/windows/9223372036854775807/return-to-automatic",
         headers, payload: { enabled: true } })).statusCode).toBe(404);
       expect((await returnAutomatic({ enabled: true })).json())
-        .toEqual({ status: "saved", enabled: true, scheduling: "not_implemented" });
+        .toEqual({ status: "saved", enabled: true, scheduling: "unavailable" });
       expect((await pool.query("SELECT return_to_automatic FROM window_boards WHERE board_id = $1", [board])).rows[0])
         .toEqual({ return_to_automatic: true });
       expect((await returnAutomatic({ enabled: false })).json())
-        .toEqual({ status: "saved", enabled: false, scheduling: "not_implemented" });
+        .toEqual({ status: "saved", enabled: false, scheduling: "unavailable" });
+      const runningPool = createPool({ ...settings, database });
+      const runningCache = new BoardConfigurationCache(runningPool, null, () => {});
+      const runningApp = await createServer(runningPool, secret, runningPool,
+        { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret }, null, runningPool, runningCache, null, null, true);
+      try
+      {
+        expect((await runningApp.inject({ method: "POST", url: `/internal/windows/${board}/return-to-automatic`,
+          headers, payload: { enabled: false } })).json())
+          .toEqual({ status: "saved", enabled: false, scheduling: "running" });
+      }
+      finally { await runningApp.close(); }
       expect(windowMode).not.toHaveBeenCalled();
       expect((await temperatures({ position: "front", openTemperature: 70, closeTemperature: 70 })).statusCode).toBe(400);
       expect((await temperatures({ position: "front", openTemperature: 70.0000001, closeTemperature: 70 })).statusCode).toBe(400);

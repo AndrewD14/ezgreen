@@ -8,6 +8,7 @@ import { SunTimesUpdater, sunTimesSettingsFromEnv } from "./sun/sunTimes.ts";
 import { BoardConfigurationCache } from "./parser/configurationCache.ts";
 import { stat } from "node:fs/promises";
 import { RecoveryJournal } from "ezgreen-parser/events";
+import { WindowAutomaticMonitor } from "./windowAutomatic.ts";
 
 async function main(): Promise<void>
 {
@@ -36,7 +37,8 @@ async function main(): Promise<void>
   }
   const app = await createServer(pool, config.websiteSecret, historyPool,
     config.parserApiSecret ? { url: config.parserUrl, secret: config.parserApiSecret } : null,
-    config.parserNotificationSecret, subscriptionPool, configurationCache, recoveryJournal, sunTimesSettings);
+    config.parserNotificationSecret, subscriptionPool, configurationCache, recoveryJournal, sunTimesSettings,
+    Boolean(config.parserApiSecret));
   if(!recoveryJournal) app.log.warn("Controller-owned parser event recovery is disabled");
   const sunTimes = sunTimesSettings ? new SunTimesUpdater(pool, sunTimesSettings) : null;
   if(sunTimes) app.addHook("onClose", async () => { await sunTimes.stop(); });
@@ -56,12 +58,19 @@ async function main(): Promise<void>
   const configurationAlerts = new ConfigurationAlertMonitor(pool, app.topicHub,
     (error) => app.log.error({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Configuration alert reconciliation failed"));
   app.addHook("onClose", async () => { await configurationAlerts.close(); });
+  const windowAutomatic = config.parserApiSecret
+    ? new WindowAutomaticMonitor(pool, configurationCache, app.topicHub, { url: config.parserUrl, secret: config.parserApiSecret },
+      (error) => app.log.error({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Automatic window scheduling failed"))
+    : null;
+  if(windowAutomatic) app.addHook("onClose", async () => { await windowAutomatic.close(); });
+  else app.log.warn("Automatic window scheduling is disabled because parser diagnostics are not configured");
   try
   {
     await app.listen({ host: config.host, port: config.port });
     connectionAlerts?.start();
     boardErrors.start();
     configurationAlerts.start();
+    windowAutomatic?.start();
     if(sunTimes) void sunTimes.start();
   }
   catch(error)

@@ -24,9 +24,9 @@ export interface ParserScheduleGuard
 
 export class ParserRequestError extends Error
 {
-  readonly code: "busy" | "board-unavailable" | "invalid-command" | "unavailable";
+  readonly code: "busy" | "board-unavailable" | "invalid-command" | "unavailable" | "schedule-guard-rejected";
 
-  constructor(code: "busy" | "board-unavailable" | "invalid-command" | "unavailable", message: string)
+  constructor(code: "busy" | "board-unavailable" | "invalid-command" | "unavailable" | "schedule-guard-rejected", message: string)
   {
     super(message);
     this.code = code;
@@ -164,7 +164,13 @@ export async function setParserWindowMode(
   }
   const unconfirmed = response.status === 502 ? unconfirmedWindowMode(body) : null;
   if(unconfirmed) return unconfirmed;
-  throwParserRejection(body, "Parser window mode request was rejected");
+  if(guard && response.status === 409 && isRecord(body.error) && body.error.code === "schedule-guard-rejected")
+    throw new ParserRequestError("schedule-guard-rejected", "Schedule guard rejected before the window operation");
+  if((response.status === 409 && isRecord(body.error) &&
+      (body.error.code === "busy" || body.error.code === "unavailable")) ||
+    (response.status === 400 && isRecord(body.error) && body.error.code === "invalid-command"))
+    throwParserRejection(body, "Parser window mode request was rejected");
+  throw new ParserRequestError("unavailable", "Parser window mode outcome is unavailable");
 }
 
 export async function moveParserWindow(

@@ -358,6 +358,7 @@ export async function createServer(
   configurationCache: BoardConfigurationCache | null = null,
   recoveryJournal: RecoveryJournal | null = null,
   sunTimesSettings: SunTimesSettings | null = null,
+  windowScheduling = false,
 )
 {
   const app = fastify({
@@ -1642,7 +1643,7 @@ export async function createServer(
       }
       void topicHub.publish(["environment"]).catch((error: unknown) =>
         request.log.error({ err: error }, "Failed to publish return-to-automatic refresh"));
-      return { status: "saved", enabled, scheduling: "not_implemented" };
+      return { status: "saved", enabled, scheduling: windowScheduling ? "running" : "unavailable" };
     });
   });
   app.post<{ Params: { id: string } }>("/internal/zones/:id/control", async (request, reply) => {

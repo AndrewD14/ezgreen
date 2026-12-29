@@ -374,14 +374,17 @@ reports partial failures (API-015, API-019).
 - [ ] **CT-046 Return windows to automatic.** The on/off setting and the
   timer at each day/night change of the window board's zone temperature
   schedule (WEB-049, API-032).
-  Progress: either role can save the on/off setting, explicitly reporting
-  that scheduling is not implemented. Successful initialization and daily
+  Progress: either role can save the on/off setting. Successful initialization and daily
   updates durably record acknowledged temperature schedule commands with
   board and zone identities. Identified success and failure statuses are also
   retained. A live generation token invalidates schedule knowledge on
   untracked changes and matches a persisted snapshot. The parser can guard an
-  automatic-mode operation against that generation. Scheduler coordination,
-  the timer, and failure alerts remain.
+  automatic-mode operation against that generation. A running scheduler uses
+  matched snapshots, durable transition attempts, deferred known pre-write
+  failures, and categorized alerts. PostgreSQL, real-parser, and simulated-board
+  tests cover a transition and recovery. It does not infer a transition while
+  the environmental schedule is unavailable. That limitation and physical-board
+  verification remain.
 - [ ] **CT-047 Alerts.** Acknowledge alerts and clear board errors, sending
   the board's clear-error command (WEB-061).
   Progress: either role can acknowledge an alert idempotently without closing
@@ -518,6 +521,9 @@ reports partial failures (API-015, API-019).
   exclusion, and rejection of the deleted board's initialization plan.
 - [ ] **CT-094** Return to automatic fires at the day/night change and
   catches up when the window board reconnects.
+  Progress: simulated-board and PostgreSQL tests cover a due transition,
+  pre-write rejection, deferred retry, uncertain outcomes, and later manual
+  changes. Physical-board verification and environmental-schedule outages remain.
 - [ ] **CT-095** Database outage: previously authorized clients receive one
   emergency notice; manual physical actions are rejected, while queued
   configuration changes remain pending across restart, never reach
