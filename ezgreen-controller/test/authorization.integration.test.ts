@@ -3328,6 +3328,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const set = (id: string, payload: object) => app.inject({
         method: "POST", url: `/internal/zones/${id}/automatic`, headers, payload,
       });
+      const settings = (id: string, payload: object) => app.inject({
+        method: "PUT", url: `/internal/zones/${id}/settings`, headers, payload,
+      });
       await collector.start();
       await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
       for(const invalid of [{ target: "lighting", enabled: 1 }, { target: "fan", enabled: true },
@@ -3349,6 +3352,27 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         expect((await pool.query(`SELECT ${column} AS value FROM zones WHERE id = $1`, [zone])).rows[0].value).toBe(true);
         expect((await cache.get(board)).commands).toContain(`${line}\n`);
       }
+      const invalid = await settings(zone, { target: "cooling", dayOn: 80, dayOff: 80, nightOn: 75, nightOff: 70 });
+      expect(invalid.statusCode).toBe(400);
+      for(const [payload, line] of [
+        [{ target: "cooling", dayOn: 86, dayOff: 81, nightOn: 79, nightOff: 74 }, "sC;7;86;81;79;74"],
+        [{ target: "heating", dayOn: 61, dayOff: 67, nightOn: 57, nightOff: 63,
+          stage2Differential: 3, stage2DelaySeconds: 90 }, "sH;7;61;67;57;63;3;90"],
+        [{ target: "humidity", day: 45, night: 55 }, "sM;7;45;55"],
+        [{ target: "lightThreshold", value: 250 }, "sD;7;250"],
+        [{ target: "lightInterval", milliseconds: 2000 }, "zl;7;2000"],
+        [{ target: "climateInterval", milliseconds: 3000 }, "zt;7;3000"],
+      ] as const)
+      {
+        expect((await settings(zone, payload)).json())
+          .toEqual({ status: "written", persisted: true, target: payload.target });
+        await vi.waitFor(() => expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(line));
+        expect((await cache.get(board)).commands).toContain(`${line}\n`);
+      }
+      expect((await pool.query(`SELECT day_cool_on, night_heat_off, stage2_delay_seconds, day_humidity_target,
+        light_threshold, light_interval_ms::int, climate_interval_ms::int FROM zones WHERE id = $1`, [zone])).rows)
+        .toEqual([{ day_cool_on: 86, night_heat_off: 63, stage2_delay_seconds: 90, day_humidity_target: 45,
+          light_threshold: 250, light_interval_ms: 2000, climate_interval_ms: 3000 }]);
       const before = simulator.boards[0].commandHistory().commands.length;
       await pool.query("UPDATE zones SET deleted_at = now() WHERE id = $1", [zone]);
       const replacement: string = (await pool.query(`INSERT INTO zones
@@ -3375,12 +3399,16 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(incomplete.statusCode).toBe(502);
       expect(incomplete.json()).toMatchObject({ status: "partial_failure", persisted: true, error: { code: "configuration" } });
       expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
-      await pool.query("UPDATE zones SET day_cool_on = 85 WHERE id = $1", [zone]);
+      await pool.query("UPDATE zones SET day_cool_on = 86 WHERE id = $1", [zone]);
       await collector.stop();
       const failed = await set(zone, { target: "cooling", enabled: false });
       expect(failed.statusCode).toBe(502);
       expect(failed.json()).toMatchObject({ status: "partial_failure", persisted: true });
       expect((await cache.get(board)).commands).toContain("ec;7;0\n");
+      const failedSetting = await settings(zone, { target: "humidity", day: 46, night: 56 });
+      expect(failedSetting.statusCode).toBe(502);
+      expect(failedSetting.json()).toMatchObject({ status: "partial_failure", persisted: true });
+      expect((await cache.get(board)).commands).toContain("sM;7;46;56\n");
     }
     finally
     {

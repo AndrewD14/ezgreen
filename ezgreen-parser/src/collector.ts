@@ -296,7 +296,10 @@ export class Collector extends EventEmitter<CollectorEvents>
         (parsed.name === "environment.cooling" || parsed.name === "environment.heating" ||
           parsed.name === "environment.humidifiers" || parsed.name === "environment.autoCooling" ||
           parsed.name === "environment.autoHeating" || parsed.name === "environment.autoHumidity" ||
-          parsed.name === "environment.autoLighting") &&
+          parsed.name === "environment.autoLighting" || parsed.name === "environment.coolingTemperatures" ||
+          parsed.name === "environment.heatingTemperatures" || parsed.name === "environment.humidityTargets" ||
+          parsed.name === "environment.lightThreshold" || parsed.name === "environment.lightInterval" ||
+          parsed.name === "environment.climateInterval") &&
         typeof zone === "number" && state.zoneIdentities.get(zone) === expectedZoneId;
     };
     if(!matchesZone()) return Promise.reject(new ParserApiRequestError("unavailable", "Zone identity does not match"));

@@ -25,6 +25,7 @@ import { ParserEventRecovery } from "./parser/eventRecovery.ts";
 import { ParserPersistenceAlerts } from "./parser/persistenceAlerts.ts";
 import { loadBoardRegistry } from "./parser/boardRegistry.ts";
 import { PlantAssignmentChanged, savePlantMoistureRange } from "./parser/plantRange.ts";
+import { parseZoneSettings, type ZoneSettingChange } from "./parser/zoneSettings.ts";
 import type { BoardConfigurationCache, BoardConfigurationSnapshot } from "./parser/configurationCache.ts";
 import type { SunTimesSettings } from "./sun/sunTimes.ts";
 import { environmentReadingChange, environmentReadingTopics, isEnvironmentReadingKind, isStateKind,
@@ -1701,21 +1702,10 @@ export async function createServer(
     }
     catch(error) { return parserRequestFailure(request, reply, error, "zone control"); }
   });
-  app.post<{ Params: { id: string } }>("/internal/zones/:id/automatic", async (request, reply) => {
-    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
-    if(userId === null) return reply;
-    const body = request.body;
-    if(!validDatabaseId(request.params.id) || !isRecord(body) || Object.keys(body).length !== 2 ||
-      (body.target !== "cooling" && body.target !== "heating" && body.target !== "humidity" && body.target !== "lighting") ||
-      typeof body.enabled !== "boolean")
-      return reply.code(400).send({ error: { code: "validation", message: "Invalid zone automatic setting" } });
-    const columns = {
-      cooling: "automatic_cooling", heating: "automatic_heating",
-      humidity: "automatic_humidity", lighting: "automatic_lighting",
-    } as const;
-    const target = body.target;
-    const enabled = body.enabled;
-    const zoneId = request.params.id;
+  const changeZoneSetting = async (
+    request: FastifyRequest, reply: FastifyReply, zoneId: string, setting: ZoneSettingChange,
+    details: Record<string, string | boolean>,
+  ): Promise<FastifyReply> => {
     let boardId: string | null;
     try
     {
@@ -1739,10 +1729,10 @@ export async function createServer(
       try
       {
         const zone = (await pool.query<{ number: number }>(`
-          UPDATE zones SET ${columns[target]} = $3, updated_at = now()
+          UPDATE zones SET ${setting.updates.map(([column], index) => `${column} = $${index + 3}`).join(", ")}, updated_at = now()
           WHERE id = $1::bigint AND deleted_at IS NULL AND board_id IS NOT DISTINCT FROM $2::bigint
           RETURNING zone_number AS number
-        `, [zoneId, boardId, enabled])).rows[0];
+        `, [zoneId, boardId, ...setting.updates.map(([, value]) => value)])).rows[0];
         if(!zone)
           return reply.code(409).send({ error: { code: "assignment_changed", message: "Zone or board assignment changed" } });
         number = zone.number;
@@ -1750,13 +1740,14 @@ export async function createServer(
       catch(error)
       {
         invalidate?.();
-        request.log.error({ code: databaseErrorCode(error) }, "Zone automatic setting database outcome is unknown");
+        request.log.error({ code: databaseErrorCode(error) }, "Zone setting database outcome is unknown");
         return reply.code(503).send({ status: "partial_failure", persisted: null,
-          error: { code: "database_unavailable", message: "Zone automatic setting could not be saved or confirmed" } });
+          error: { code: "database_unavailable", message: "Zone setting could not be saved or confirmed" } });
       }
       void topicHub.publish(["environment", "dashboard"])
-        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish zone automatic refresh"));
-      if(!boardId) return reply.send({ status: "unconfigured", persisted: true, target, enabled });
+        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish zone settings refresh"));
+      if(!boardId) return reply.send({ status: "unconfigured", persisted: true, ...details });
+      let command: string;
       try
       {
         if(!refresh) throw new Error("Missing board configuration lock");
@@ -1764,11 +1755,17 @@ export async function createServer(
         if(snapshot.boardType !== "environment" ||
           !snapshot.zoneIdentities.some((identity) => identity.zone === number && identity.zoneId === zoneId))
           throw new Error("Zone is absent from the board configuration");
+        const found = snapshot.commands.find((line) => {
+          const parsed = parseCommand("environment", line);
+          return parsed?.name === setting.command && parsed.args[0] === number;
+        });
+        if(!found || !found.endsWith("\n")) throw new Error("Zone setting is absent from the board configuration");
+        command = found.slice(0, -1);
       }
       catch(error)
       {
         request.log.error({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Saved zone configuration refresh failed");
-        return reply.code(502).send({ status: "partial_failure", persisted: true, target, enabled,
+        return reply.code(502).send({ status: "partial_failure", persisted: true, ...details,
           error: { code: "configuration", message: "Zone setting was saved, but board configuration could not be refreshed" } });
       }
       try
@@ -1777,23 +1774,46 @@ export async function createServer(
           "SELECT name FROM boards WHERE id = $1::bigint AND deleted_at IS NULL", [boardId],
         )).rows[0];
         if(!board || !parserDiagnostics) throw new Error("Parser or board is unavailable");
-        const command = target === "cooling" ? formatCommand("environment.autoCooling", number, enabled) :
-          target === "heating" ? formatCommand("environment.autoHeating", number, enabled) :
-          target === "humidity" ? formatCommand("environment.autoHumidity", number, enabled) :
-            formatCommand("environment.autoLighting", number, enabled);
         await sendParserCommand(parserDiagnostics.url, parserDiagnostics.secret, board.name,
-          command.slice(0, -1), boardId, zoneId);
-        return reply.send({ status: "written", persisted: true, target, enabled });
+          command, boardId, zoneId);
+        return reply.send({ status: "written", persisted: true, ...details });
       }
       catch(error)
       {
         request.log.warn({ code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
-          "Saved zone automatic setting was not confirmed by parser");
-        return reply.code(502).send({ status: "partial_failure", persisted: true, target, enabled,
+          "Saved zone setting was not confirmed by parser");
+        return reply.code(502).send({ status: "partial_failure", persisted: true, ...details,
           error: { code: "parser", message: "Zone setting was saved, but its board write is unavailable or uncertain" } });
       }
     };
     return boardId && configurationCache ? configurationCache.withBoardLock(boardId, change) : change();
+  };
+  app.post<{ Params: { id: string } }>("/internal/zones/:id/automatic", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const body = request.body;
+    if(!validDatabaseId(request.params.id) || !isRecord(body) || Object.keys(body).length !== 2 ||
+      (body.target !== "cooling" && body.target !== "heating" && body.target !== "humidity" && body.target !== "lighting") ||
+      typeof body.enabled !== "boolean")
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid zone automatic setting" } });
+    const settings = {
+      cooling: { column: "automatic_cooling", command: "environment.autoCooling" },
+      heating: { column: "automatic_heating", command: "environment.autoHeating" },
+      humidity: { column: "automatic_humidity", command: "environment.autoHumidity" },
+      lighting: { column: "automatic_lighting", command: "environment.autoLighting" },
+    } as const;
+    const selected = settings[body.target];
+    return changeZoneSetting(request, reply, request.params.id,
+      { command: selected.command, updates: [[selected.column, body.enabled]] }, { target: body.target, enabled: body.enabled });
+  });
+  app.put<{ Params: { id: string } }>("/internal/zones/:id/settings", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const body = request.body;
+    const setting = parseZoneSettings(body);
+    if(!validDatabaseId(request.params.id) || !setting || !isRecord(body) || typeof body.target !== "string")
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid zone settings" } });
+    return changeZoneSetting(request, reply, request.params.id, setting, { target: body.target });
   });
   app.get("/internal/dashboard/zones", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");

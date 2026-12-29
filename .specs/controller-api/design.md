@@ -444,6 +444,20 @@ command guarded by board and initialized zone IDs. An unassigned zone returns
 `unconfigured`; a failed snapshot refresh or board write reports persisted
 partial failure. A drained write is not board confirmation and an uncertain
 write is not automatically repeated. Environment and dashboard topics refresh.
+`PUT /internal/zones/{id}/settings` uses the same commit, snapshot, identity
+guard, and partial-failure rules. It accepts one setting per request:
+
+- `target: cooling` with `dayOn`, `dayOff`, `nightOn`, and `nightOff`.
+- `target: heating` with the same four temperatures plus
+  `stage2Differential` and integer `stage2DelaySeconds`.
+- `target: humidity` with `day` and `night` percentages.
+- `target: lightThreshold` with `value`.
+- `target: lightInterval` or `climateInterval` with integer `milliseconds`.
+
+Cooling on must exceed off; heating on must be below off, after REAL rounding.
+Humidity is 0–100; the differential and light threshold are nonnegative.
+Intervals are 0–4294967296 ms. The command uses values reloaded from the
+committed snapshot and returns `written` only after serial drain.
 `POST /internal/admin/parser/maintenance` accepts `{ board, disabled }` and
 updates `boards.maintenance_disabled` before forwarding. It reports success
 only after the parser confirms disable/resume; if that confirmation fails, it

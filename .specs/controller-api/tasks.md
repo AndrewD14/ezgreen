@@ -354,8 +354,9 @@ reports partial failures (API-015, API-019).
   confirmation and manual actions are not staged during database outages.
   Automatic cooling, heating, humidity, and lighting flags are saved, cached,
   and sent with a zone identity guard; unavailable or uncertain writes report
-  partial failure. Other settings, zone and equipment management, confirmed
-  results, and physical-board validation remain.
+  partial failure. Heating/cooling thresholds, humidity targets, light
+  threshold, and reading intervals follow the same guarded flow. Zone and
+  equipment management, confirmed results, and physical-board validation remain.
 - [ ] **CT-044 Schedules.** Automatic or manual per temperature, humidity,
   and light schedule; manual times sent only in manual mode; switching to
   automatic sends today's sun times (WEB-046, PAR-031).

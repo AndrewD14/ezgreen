@@ -498,6 +498,8 @@ describe("simulator transport", () =>
       await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
       await expect(collector.command("environment", "ec;1;1", "1", "11"))
         .rejects.toMatchObject({ code: "unavailable" });
+      await expect(collector.command("environment", "sC;1;80;75;70;65", "1", "11"))
+        .rejects.toMatchObject({ code: "unavailable" });
       const acknowledged = new Promise<void>((resolve) => {
         const observed = (record: ReadingRecord) => {
           if(record.kind !== "acknowledged") return;
@@ -507,11 +509,17 @@ describe("simulator transport", () =>
         collector.on("reading", observed);
       });
       const queued = collector.command("environment", "ec;1;1", "1", "10");
+      const queuedSetting = collector.command("environment", "sC;1;80;75;70;65", "1", "10");
       const removed = collector.command("environment", "rd;z;1", "1");
-      await expect(queued).rejects.toMatchObject({ code: "unavailable" });
+      await Promise.all([
+        expect(queued).rejects.toMatchObject({ code: "unavailable" }),
+        expect(queuedSetting).rejects.toMatchObject({ code: "unavailable" }),
+      ]);
       await removed;
       await acknowledged;
-      expect(simulator.boards[0].commandHistory().commands.map((item) => item.line)).not.toContain("ec;1;1");
+      const lines = simulator.boards[0].commandHistory().commands.map((item) => item.line);
+      expect(lines).not.toContain("ec;1;1");
+      expect(lines).not.toContain("sC;1;80;75;70;65");
     }
     finally
     {
