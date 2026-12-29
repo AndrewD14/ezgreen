@@ -99,10 +99,21 @@ describe("parser diagnostics API", () =>
       expect((await fetch(url, { method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1" }) })).status)
         .toBe(504);
       expect(test).toHaveBeenCalledTimes(3);
+      test.mockResolvedValueOnce({ status: "reply", message: { kind: "plantMoisture", plant: 1 } });
+      expect((await fetch(url, {
+        method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1", boardId: "42" }),
+      })).status).toBe(200);
+      expect(test).toHaveBeenLastCalledWith("plant", "sp;1", "42");
+      for(const boardId of ["0", "01", "9223372036854775808", 42, null])
+        expect((await fetch(url, { method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1", boardId }) })).status)
+          .toBe(400);
+      expect((await fetch(url, {
+        method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1", boardId: "42", zoneId: "3" }),
+      })).status).toBe(400);
       expect((await fetch(url, { method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1", extra: true }) })).status)
         .toBe(400);
       expect((await fetch(url, { method: "POST", headers, body: "x".repeat(4097) })).status).toBe(413);
-      expect(test).toHaveBeenCalledTimes(3);
+      expect(test).toHaveBeenCalledTimes(4);
     }
     finally
     {
@@ -153,9 +164,6 @@ describe("parser diagnostics API", () =>
         expect((await fetch(`${base}/internal/command`, {
           method: "POST", headers, body: JSON.stringify(payload),
         })).status).toBe(400);
-      expect((await fetch(`${base}/internal/test`, {
-        method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1", boardId: "42" }),
-      })).status).toBe(400);
       expect(command).toHaveBeenCalledTimes(3);
 
       const disabled = await fetch(`${base}/internal/maintenance`, {

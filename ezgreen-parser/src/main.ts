@@ -123,7 +123,7 @@ async function main(): Promise<void>
     ? createDiagnosticsServer(diagnosticsSettings.secret, () => ({
       boards: collector.snapshot(), controllerState: processor.controllerLinkState,
     }), {
-      test: (board, command) => collector.test(board, command),
+      test: (board, command, boardId) => collector.test(board, command, boardId),
       command: (board, command, boardId, zoneId) => collector.command(board, command, boardId, zoneId),
       maintenance: (board, disabled, boardId) => collector.maintenance(board, disabled, boardId),
     })

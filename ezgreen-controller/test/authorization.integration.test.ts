@@ -2053,7 +2053,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
 
   it("tests eligible sensors using configured numbers and database IDs", async () =>
   {
-    const forwarded: { secret: string | undefined; board: string; command: string }[] = [];
+    const forwarded: { secret: string | undefined; board: string; command: string; boardId: string }[] = [];
     let response: { status: number; body: object } = {
       status: 200, body: { status: "reply", message: { kind: "plantMoisture", plant: 42, value: 2.25 } },
     };
@@ -2061,7 +2061,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
-        const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { board: string; command: string };
+        const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { board: string; command: string; boardId: string };
         forwarded.push({ secret: request.headers["x-ezgreen-parser-api-secret"] as string | undefined, ...payload });
         reply.writeHead(response.status, { "content-type": "application/json" });
         reply.end(JSON.stringify(response.body));
@@ -2145,7 +2145,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       }
       expect(forwarded).toEqual([]);
       expect((await send(sensor)).json()).toEqual(response.body);
-      expect(forwarded).toEqual([{ secret: parserSecret, board: "sensor-test-board", command: "sp;42" }]);
+      expect(forwarded).toEqual([{ secret: parserSecret, board: "sensor-test-board", command: "sp;42", boardId: board }]);
       for(const result of [
         { status: 422, body: { status: "boardError", message: { kind: "error", code: "P007" } } },
         { status: 504, body: { status: "timeout" } },
@@ -2205,7 +2205,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       {
         response = { status: 200, body: { status: "reply", message: { kind, sensor: measurement === "luminosity" ? 271828 : 314159 } } };
         expect((await send(deviceId, { payload: { measurement } })).json()).toEqual(response.body);
-        expect(forwarded.at(-1)).toEqual({ secret: parserSecret, board: "sensor-test-environment", command });
+        expect(forwarded.at(-1)).toEqual({ secret: parserSecret, board: "sensor-test-environment", command, boardId: envBoard });
       }
       expect(forwarded).toHaveLength(before + 3);
     }
@@ -2220,16 +2220,17 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
   {
     const simulator = new Simulator([{ name: "device-test-environment", type: "environment", port: 0 }], 0, 100000);
     await simulator.start();
+    let parserBoardId = "";
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000,
-      configs: [{ name: "device-test-environment", boardId: "1", boardType: "environment",
+      loadConfigs: async () => [{ name: "device-test-environment", boardId: parserBoardId, boardType: "environment",
         port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
-      loadConfiguration: async () => ({ boardId: "1", boardType: "environment", notices: [], zoneIdentities: [], moistureIdentities: [],
+      loadConfiguration: async () => ({ boardId: parserBoardId, boardType: "environment", notices: [], zoneIdentities: [], moistureIdentities: [],
         commands: ["az;1\n", "ah;71;d;1;1;1;1\n", "al;72;1;1;1;2;4;4\n"], plannedDay: "2026-01-02", staleSchedule: false }),
     });
     const parserSecret = "p".repeat(32);
     const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
-      { test: (board, command) => collector.test(board, command) });
+      { test: (board, command, boardId) => collector.test(board, command, boardId) });
     parser.listen(0, "127.0.0.1");
     await once(parser, "listening");
     const address = parser.address();
@@ -2246,6 +2247,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
       const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
         VALUES ('device-test-environment', 'environment', 'device-test-environment-port', 1000000) RETURNING id`)).rows[0].id;
+      parserBoardId = board;
       const zone = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
         VALUES ('device-test-zone', $1, 1) RETURNING id`, [board])).rows[0].id;
       const devices = await pool.query(`INSERT INTO devices (name, device_type, board_id, assigned_zone_id, device_number)
@@ -2278,6 +2280,19 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       });
       expect(missing.statusCode).toBe(422);
       expect(missing.json()).toMatchObject({ status: "boardError", message: { code: "E013", targetId: 73 } });
+      parserBoardId = "9223372036854775807";
+      await collector.sync();
+      await vi.waitFor(() => expect(collector.snapshot()[0]).toMatchObject({
+        boardId: parserBoardId, initialization: "initialized",
+      }));
+      const before = simulator.boards[0].commandHistory().commands.length;
+      const mismatch = await app.inject({
+        method: "POST", url: `/internal/admin/devices/${id("device-test-climate")}/test`,
+        headers, payload: { measurement: "temperature" },
+      });
+      expect(mismatch.statusCode).toBe(409);
+      expect(mismatch.json().error.code).toBe("board-unavailable");
+      expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
     }
     finally
     {

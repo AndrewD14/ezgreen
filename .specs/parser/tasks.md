@@ -281,7 +281,8 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   has an ADMIN parser-test client and route, plus moisture and environmental
   sensor test actions; other device-specific test actions remain.
   Environmental sensor replies and sensor errors match the first command
-  argument (`s#`). The
+  argument (`s#`). Device test requests may carry an expected board ID, checked
+  before and at the queued write; a same-name replacement is rejected. The
   parser rejects a test while
   prior command replies are pending and waits to send daily clock updates
   until an active test finishes. Unattributable or timed-out earlier replies

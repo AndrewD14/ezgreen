@@ -762,7 +762,7 @@ export async function createServer(
       return reply.code(409).send({ error: { code: "unsupported-device", message: "Device test is not available for this type" } });
     if(!device.enabled)
       return reply.code(409).send({ error: { code: "disabled", message: "Device is disabled" } });
-    if(!device.boardName || device.boardDeleted)
+    if(!device.boardName || !device.deviceBoardId || device.boardDeleted)
       return reply.code(409).send({ error: { code: "no-board", message: "Device has no active board" } });
     if(!device.boardEnabled || device.boardMaintenance)
       return reply.code(409).send({ error: { code: "board-disabled", message: "Board is disabled" } });
@@ -798,7 +798,8 @@ export async function createServer(
       return reply.code(409).send({ error: { code: "invalid-assignment", message: "Sensor hardware location is incomplete" } });
     try
     {
-      const result = await requestParserTest(parserDiagnostics.url, parserDiagnostics.secret, device.boardName, command.slice(0, -1));
+      const result = await requestParserTest(parserDiagnostics.url, parserDiagnostics.secret, device.boardName,
+        command.slice(0, -1), device.deviceBoardId);
       return reply.code(parserTestStatus(result)).send(result);
     }
     catch(error) { return parserRequestFailure(request, reply, error, "device test"); }

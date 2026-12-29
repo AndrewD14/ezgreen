@@ -251,16 +251,18 @@ from the collector snapshot and `controllerState` (`connected`, `disconnected`,
 or null when unknown). Board status describes the serial connection; a separate
 `initialization` field reports the current initialization phase when known.
 `maintenanceDisabled` reflects the persistent board registry
-and retained errors may already be clear. `POST /internal/test` accepts exactly `board` and
-`command`, validates the command against the board protocol, and waits for its
-test result. `POST /internal/command` accepts the same shape, validates any
-canonical command for that board, and returns `{ status: "written" }` only
+and retained errors may already be clear. `POST /internal/test` accepts `board`,
+`command`, and an optional expected `boardId`, validates the command against the board protocol, and waits for its
+test result. `POST /internal/command` also accepts an optional `zoneId` with
+`boardId`, validates any canonical command for that board, and returns `{ status: "written" }` only
 after the serial write drains; this is not board confirmation.
-`POST /internal/maintenance` accepts exactly `board` and `disabled` and waits
+`POST /internal/maintenance` accepts `board`, `disabled`, and an optional `boardId` and waits
 for the parser to close or reopen the board connection. All three POST routes
 require JSON and the same API secret. Only the trusted controller should call
 this API, and it must authorize its own callers before forwarding requests.
 Invalid commands return 400; unavailable boards return 409.
+When a test includes a board ID, the parser rejects a mismatch before writing,
+rechecks it at the queued write, and does not report a reply for a replacement board.
 
 The Controller/API requests a command by stable board name. The parser rejects
 unknown, disconnected, maintenance-disabled, or otherwise unavailable boards

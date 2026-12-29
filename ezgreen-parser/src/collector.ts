@@ -305,7 +305,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     });
   }
 
-  async test(name: string, commandLine: string): Promise<BoardTestResult>
+  async test(name: string, commandLine: string, expectedBoardId?: string): Promise<BoardTestResult>
   {
     if(this.loadConfiguration && this.initialization.get(name)?.status !== "initialized")
       throw new ParserApiRequestError("unavailable", "Board is not initialized");
@@ -314,6 +314,9 @@ export class Collector extends EventEmitter<CollectorEvents>
     const device = this.devices.get(name);
     if(!config || config.enabled === false || !device || !device.isOpen || !this.running)
       throw new ParserApiRequestError("unavailable", "Unknown or disconnected device");
+    const matchesBoard = (): boolean => expectedBoardId === undefined ||
+      (this.devices.get(name) === device && this.configs.find((item) => item.name === name)?.boardId === expectedBoardId);
+    if(!matchesBoard()) throw new ParserApiRequestError("unavailable", "Board identity does not match");
     if(this.tests.has(name)) throw new ParserApiRequestError("busy", "A test request is already in progress for this device");
     if(this.dailyUpdates.has(name)) throw new ParserApiRequestError("busy", "A daily schedule update is in progress");
     const receipt = this.receipts.get(name);
@@ -350,10 +353,15 @@ export class Collector extends EventEmitter<CollectorEvents>
     try
     {
       await device.writeLine(commandLine, () =>
-        this.running && !this.maintenanceDisabled.has(name) && this.tests.get(name) === pending);
+        this.running && !this.maintenanceDisabled.has(name) && this.tests.get(name) === pending && matchesBoard());
     }
     catch(error)
     {
+      if(!matchesBoard())
+      {
+        if(!outcome) pending.finish({ status: "disconnected" });
+        throw new ParserApiRequestError("unavailable", "Board identity does not match");
+      }
       if(outcome) return result;
       if(!device.isOpen)
       {
@@ -363,7 +371,9 @@ export class Collector extends EventEmitter<CollectorEvents>
       pending.finish({ status: "disconnected" });
       throw error;
     }
-    return result;
+    const completed = await result;
+    if(!matchesBoard()) throw new ParserApiRequestError("unavailable", "Board identity does not match");
+    return completed;
   }
 
   async command(name: string, commandLine: string, expectedBoardId?: string, expectedZoneId?: string): Promise<void>
