@@ -336,7 +336,7 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
 Each task above adds unit tests for its own code. These suites must exist
 before the parser is considered done:
 
-- [ ] **PT-090** Every documented reply and error code parses to the right
+- [x] **PT-090** Every documented reply and error code parses to the right
   result and description, including scaled values and malformed lines.
 - [x] **PT-091** Every documented command formats exactly as the command
   reference shows, including case and field order.

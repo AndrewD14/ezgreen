@@ -62,6 +62,7 @@ describe("parseMessage", () =>
   it("only accepts documented heater states", () =>
   {
     expect(parseMessage("zT;1;off;12")).toMatchObject({ kind: "zoneHeat", state: "off", stage: null });
+    expect(parseMessage("zT;1;1;on;13")).toMatchObject({ kind: "zoneHeat", state: "on", stage: 1 });
     expect(parseMessage("zT;1;2;on;13")).toMatchObject({ kind: "zoneHeat", state: "on", stage: 2 });
     for(const line of ["zT;1;0;on;12", "zT;1;1;off;12", "zT;1;off;12;extra"])
     {
@@ -226,7 +227,8 @@ describe("parseMessage", () =>
 
   it("keeps an echoed command and rejects missing or invalid error parameters", () =>
   {
-    expect(parseMessage("U101;bad;command")).toMatchObject({ kind: "error", detail: "bad;command" });
+    for(const code of ["U101", "U102", "U103", "U104"])
+      expect(parseMessage(`${code};bad;command`)).toMatchObject({ kind: "error", code, detail: "bad;command" });
     for(const line of ["P007", "P004;1", "E024;bad", "W001;1", "U100;extra"])
     {
       expect(parseMessage(line).kind).toBe("unknown");
