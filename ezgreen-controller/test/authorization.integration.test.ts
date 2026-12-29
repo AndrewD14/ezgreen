@@ -2635,6 +2635,13 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const history = await app.inject({ method: "GET", url: "/internal/alerts/history", headers });
       expect(history.json().alerts.filter((item: { alarmId: string }) => item.alarmId === alarm)
         .map((item: { measurement: string }) => item.measurement)).toEqual(["humidity", "temperature"]);
+      for(const path of ["/internal/history/full", "/internal/history/recent?kind=alert"])
+      {
+        const download = await app.inject({ method: "GET", url: path, headers });
+        const rows = download.body.trim().split("\n").map((line) => JSON.parse(line));
+        expect(rows.filter((item) => item.kind === "alert" && item.data.alarm_id === alarm)
+          .map((item) => item.data.measurement)).toEqual(["temperature", "humidity"]);
+      }
       expect((await edit(alarm, { ...body, low: 65 })).statusCode).toBe(200);
       expect((await pool.query(`SELECT alarm_measurement, closing_reason FROM alerts WHERE alarm_id = $1 ORDER BY id`,
         [alarm])).rows).toEqual([
