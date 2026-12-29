@@ -1305,7 +1305,23 @@ export async function createServer(
           'settings', COALESCE((SELECT json_agg(json_build_object(
             'position', ws.position, 'automaticOpen', ws.automatic_open, 'automaticClose', ws.automatic_close,
             'openTemperature', ws.open_temperature, 'closeTemperature', ws.close_temperature) ORDER BY ws.position)
-            FROM window_settings ws WHERE ws.board_id = wb.board_id), '[]'::json)
+            FROM window_settings ws WHERE ws.board_id = wb.board_id), '[]'::json),
+          'lastReported', json_build_object(
+            'live', NULL,
+            'automatic', (SELECT json_build_object(
+              'frontOpen', r.front_open, 'frontClose', r.front_close,
+              'sideOpen', r.side_open, 'sideClose', r.side_close,
+              'topOpen', r.top_open, 'topClose', r.top_close,
+              'deviceTime', r.device_time::text, 'receivedAt', r.received_at)
+              FROM window_automatic_readings r WHERE r.board_id = b.id AND r.received_at >= b.created_at
+              ORDER BY r.received_at DESC, r.id DESC LIMIT 1),
+            'positions', COALESCE((SELECT json_agg(json_build_object(
+              'position', r.position, 'state', r.state, 'deviceTime', r.device_time::text, 'receivedAt', r.received_at)
+              ORDER BY r.position) FROM (
+                SELECT DISTINCT ON (p.position) p.position, p.state, p.device_time, p.received_at
+                FROM window_position_readings p WHERE p.board_id = b.id AND p.received_at >= b.created_at
+                ORDER BY p.position, p.received_at DESC, p.id DESC
+              ) r), '[]'::json))
         ) AS item FROM window_boards wb JOIN boards b ON b.id = wb.board_id
           LEFT JOIN zones z ON z.id = wb.zone_id WHERE b.deleted_at IS NULL
         UNION ALL

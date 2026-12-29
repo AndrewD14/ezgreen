@@ -237,8 +237,10 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
 - [ ] **CT-032 Environment.** Zones, equipment states, settings,
   schedules with the times in effect, windows, and alarms (WEB-040–049).
   Progress: ADMIN and USER can read stored zone, schedule, window, and alarm
-  configuration. Current readings, confirmed board state, effective schedule
-  times, scheduled actions, and live refresh remain.
+  configuration. The last stored window positions and automatic flags are
+  separate from desired settings, with live status explicitly unknown.
+  Current readings, confirmed live board state, effective schedule times,
+  scheduled actions, and live refresh remain.
 - [ ] **CT-033 History.** Readings, equipment and window states, and alert
   history for the live rolling week and selected resource, holding values
   between changes and marking disconnections as gaps (WEB-050–051).

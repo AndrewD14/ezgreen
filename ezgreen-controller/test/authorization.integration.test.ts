@@ -3899,6 +3899,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const boards = await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate, enabled, deleted_at)
         VALUES ('environment-config-board', 'environment', 'private-environment-port', 1000000, false, NULL),
           ('environment-window-board', 'window', 'private-window-port', 1000000, true, NULL),
+          ('environment-unreported-window', 'window', 'private-unreported-port', 1000000, true, NULL),
           ('environment-deleted-window', 'window', 'private-deleted-port', 1000000, true, now())
         RETURNING id, name`);
       const boardId = (name: string) => boards.rows.find((row) => row.name === name).id;
@@ -3917,9 +3918,20 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await pool.query(`INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start)
         VALUES ($1, 'temperature', 'manual', '07:15', '20:45'), ($1, 'humidity', 'automatic', '08:00', '21:00')`, [zone]);
       await pool.query(`INSERT INTO window_boards (board_id, zone_id, return_to_automatic)
-        VALUES ($1, $3, true), ($2, $3, false)`, [boardId("environment-window-board"), boardId("environment-deleted-window"), zone]);
+        VALUES ($1, $3, true), ($2, $3, false), ($4, $3, false)`,
+      [boardId("environment-window-board"), boardId("environment-deleted-window"), zone, boardId("environment-unreported-window")]);
+      await pool.query(`INSERT INTO window_position_readings (board_id, position, state, device_time, received_at)
+        SELECT id, 'front', 'open', 9, created_at - interval '1 second' FROM boards WHERE id = $1`,
+      [boardId("environment-unreported-window")]);
       await pool.query(`INSERT INTO window_settings (board_id, position, automatic_open, automatic_close, open_temperature, close_temperature)
         VALUES ($1, 'front', true, false, 85, 70)`, [boardId("environment-window-board")]);
+      await pool.query(`INSERT INTO window_position_readings (board_id, position, state, device_time, received_at)
+        VALUES ($1, 'front', 'open', 1, now()), ($1, 'front', 'closed', 2, now()),
+          ($1, 'side', 'open', 3, now())`, [boardId("environment-window-board")]);
+      await pool.query(`INSERT INTO window_automatic_readings
+        (board_id, front_open, front_close, side_open, side_close, top_open, top_close, device_time, received_at)
+        VALUES ($1, false, false, false, false, false, false, 4, now()),
+          ($1, false, true, true, false, false, false, 5, now())`, [boardId("environment-window-board")]);
       const alarm = (await pool.query(`INSERT INTO alarms (name, measurement, zone_id, low_value, high_value, enabled)
         VALUES ('environment-alarm', 'temperature', $1, 50, 90, true) RETURNING id`, [zone])).rows[0].id;
       await pool.query("INSERT INTO alerts (kind, message, alarm_id) VALUES ('alarm', 'out of range', $1)", [alarm]);
@@ -3956,8 +3968,19 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         boardId: boardId("environment-window-board"), zoneId: zone, returnToAutomatic: true,
         disabled: false, connectionState: null,
         settings: [{ position: "front", automaticOpen: true, automaticClose: false, openTemperature: 85, closeTemperature: 70 }],
+        lastReported: {
+          live: null,
+          automatic: { frontOpen: false, frontClose: true, sideOpen: true, sideClose: false,
+            topOpen: false, topClose: false, deviceTime: "5", receivedAt: expect.any(String) },
+          positions: [
+            { position: "front", state: "closed", deviceTime: "2", receivedAt: expect.any(String) },
+            { position: "side", state: "open", deviceTime: "3", receivedAt: expect.any(String) },
+          ],
+        },
       }));
       expect(data.windows.some((item) => item.boardId === boardId("environment-deleted-window"))).toBe(false);
+      expect(data.windows.find((item) => item.boardId === boardId("environment-unreported-window")).lastReported)
+        .toEqual({ live: null, automatic: null, positions: [] });
       expect(data.alarms).toContainEqual(expect.objectContaining({
         id: alarm, zoneId: zone, lowValue: 50, highValue: 90, enabled: true, hasOpenAlert: true,
       }));

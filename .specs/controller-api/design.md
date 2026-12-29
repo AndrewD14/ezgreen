@@ -529,10 +529,14 @@ sensor. This flag concerns assignment, not enabled state or live operation;
 maintenance alone does not clear an assignment. Connection state is null until
 available from the parser. Schedule
 mode and retained manual times describe configuration, not the times confirmed
-in effect. Window flags describe desired configuration, not reported state;
+in effect. Window settings describe desired configuration. `lastReported`
+separately contains the latest stored automatic flags and position per window,
+with board and receive timestamps; it excludes reports predating board creation.
+Its `live` value is null because connectivity and current attribution are not
+verified. An unchanged value's timestamp need not be its latest observation.
 `hasOpenAlert` reports stored open alerts rather than an evaluated current
-reading. Current measurements, equipment and window states, scheduled actions,
-and live refresh remain to be implemented.
+reading. Verified live window state, current measurements, equipment states,
+scheduled actions, and live refresh remain to be implemented.
 
 ## Alerts and mobile notifications
 
