@@ -779,6 +779,70 @@ describe.skipIf(!enabled)("database migrations", () =>
       expect(concurrent[0]).toEqual(concurrent[1]);
       expect(reloadConnect).toHaveBeenCalledTimes(1);
       reloadConnect.mockRestore();
+      let releaseMutation!: () => void;
+      let mutationStarted!: () => void;
+      const entered = new Promise<void>((resolve) => { mutationStarted = resolve; });
+      const gate = new Promise<void>((resolve) => { releaseMutation = resolve; });
+      const order: string[] = [];
+      const mutation = cache.withBoardLock(board, async (refresh) => {
+        const client = await pool.connect();
+        try
+        {
+          await client.query("BEGIN");
+          await client.query("UPDATE zones SET day_cool_on = 84 WHERE id = $1", [zone]);
+          mutationStarted();
+          await gate;
+          await client.query("COMMIT");
+          await refresh(afterTomorrow);
+          order.push("first");
+        }
+        finally { client.release(); }
+      });
+      await entered;
+      const queued = cache.withBoardLock(board, async () => { order.push("second"); });
+      const blocked = cache.get(board, afterTomorrow);
+      try
+      {
+        expect(await Promise.race([blocked.then(() => "returned"), new Promise<string>((resolve) => setTimeout(() => resolve("waiting"), 30))]))
+          .toBe("waiting");
+      }
+      finally { releaseMutation(); }
+      await Promise.all([mutation, queued]);
+      expect(order).toEqual(["first", "second"]);
+      expect((await blocked).commands).toContain("sC;3;84;75;78;73\n");
+      await cache.withBoardLock(board, async (refresh) => {
+        await pool.query("UPDATE zones SET day_cool_on = 83 WHERE id = $1", [zone]);
+        await refresh(afterTomorrow);
+      });
+      await expect(cache.withBoardLock(board, async () => { throw new Error("rollback"); })).rejects.toThrow("rollback");
+      expect((await cache.get(board, afterTomorrow)).commands).toContain("sC;3;83;75;78;73\n");
+      let releaseRead!: () => void;
+      let readStarted!: () => void;
+      const readEntered = new Promise<void>((resolve) => { readStarted = resolve; });
+      const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+      const connect = pool.connect.bind(pool);
+      const slowRead = vi.spyOn(pool, "connect").mockImplementationOnce(async () => {
+        const client = await connect();
+        readStarted();
+        await readGate;
+        return client;
+      });
+      const reading = cache.get(board, new Date(2026, 4, 13, 12));
+      await readEntered;
+      let mutationEntered = false;
+      const waitingMutation = cache.withBoardLock(board, async () => { mutationEntered = true; });
+      try
+      {
+        await cache.withBoardLock("999999", async () => {});
+        expect(mutationEntered).toBe(false);
+      }
+      finally { releaseRead(); }
+      await Promise.all([reading, waitingMutation]);
+      expect(mutationEntered).toBe(true);
+      slowRead.mockRestore();
+      let expiredRefresh: ((now?: Date) => Promise<unknown>) | undefined;
+      await cache.withBoardLock(board, async (refresh) => { expiredRefresh = refresh; });
+      await expect(expiredRefresh?.()).rejects.toThrow("no longer held");
       const racingClient = await pool.connect();
       const racingQuery = racingClient.query.bind(racingClient);
       const racingSpy = vi.spyOn(racingClient, "query");

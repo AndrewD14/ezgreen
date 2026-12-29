@@ -148,8 +148,13 @@ If a database connection failure prevents that reload, the previous plan is
 returned with `staleSchedule: true`; other reload errors are reported as
 unavailable instead of masked. Committed maintenance changes invalidate the
 affected entry and prevent an in-flight load from restoring it. Configuration
-mutation refresh and synchronization of changed configurations to running
-boards remain.
+mutation refresh and synchronization of other changed configurations to
+running boards remain. Window-mode changes, maintenance, and removal are
+serialized per board in the Controller process, and configuration reads wait
+for an active mutation. This coordination and the cache are process-local:
+run only one Controller instance and do not edit active board configuration
+outside it. Multiple Controller instances and external configuration writers
+are not supported.
 
 Authenticated `GET /internal/parser/boards/{id}/daily-schedules` returns the
 board ID, planned local day, automatic schedule commands using today's sun times, and notices
@@ -454,6 +459,17 @@ six reported automatic flags and board timestamp, or the parser's board-error,
 timeout, or disconnect outcome. The expected board ID is checked by the parser.
 The response describes the board's reply at that moment, not a persisted
 setting or a guarantee of later state. This read does not change window mode.
+
+`POST /internal/windows/{boardId}/mode` accepts `position` (`front`, `side`,
+or `top`) and a boolean `automatic` from either role. It saves both automatic
+flags, invalidates and reloads the full committed board plan, then asks the
+parser to write both flags and confirm them with `sa`. A successful response
+includes the board's confirmed flags. If reloading or confirmation fails, the
+response reports a persisted partial failure; uncertain serial writes are not
+retried. A database write with an unknown outcome invalidates the cache and
+reports `persisted: null` without sending a command. Maintenance-disabled
+boards reject mode changes. This endpoint does not move windows; movement,
+bulk mode changes, and temperature editing remain unimplemented.
 
 `GET /internal/admin/inventory` returns active boards and devices from one
 database read, with hardware details, direct plant or zone assignments, and

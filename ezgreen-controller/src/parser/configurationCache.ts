@@ -45,6 +45,8 @@ export class BoardConfigurationCache
   private readonly needsSunRefresh = new Set<string>();
   private readonly versions = new Map<string, number>();
   private readonly pending = new Map<string, { day: string; promise: Promise<BoardConfigurationSnapshot> }>();
+  private readonly boardLocks = new Map<string, Promise<void>>();
+  private readonly boardReads = new Map<string, Set<Promise<void>>>();
   private readonly pool: pg.Pool;
   private readonly location: SunTimesSettings | null;
   private readonly report: (board: string, error: unknown) => void;
@@ -81,10 +83,63 @@ export class BoardConfigurationCache
     if(board) this.boards.set(boardId, { ...board, maintenanceDisabled: disabled });
   }
 
+  async withBoardLock<T>(
+    boardId: string,
+    operation: (refresh: (now?: Date) => Promise<BoardConfigurationSnapshot>, invalidate: () => void) => Promise<T>,
+  ): Promise<T>
+  {
+    if(!/^[1-9]\d*$/.test(boardId)) throw new Error("Invalid board ID");
+    const previous = this.boardLocks.get(boardId);
+    let release!: () => void;
+    const finished = new Promise<void>((resolve) => { release = resolve; });
+    this.boardLocks.set(boardId, finished);
+    let active = true;
+    try
+    {
+      if(previous) await previous;
+      const readers = this.boardReads.get(boardId);
+      if(readers) await Promise.all(readers);
+      const invalidate = (): void => {
+        if(!active) throw new Error("Board mutation lock is no longer held");
+        this.invalidate(boardId);
+      };
+      return await operation(async (now = new Date()) => {
+        if(!active) throw new Error("Board mutation lock is no longer held");
+        if(!Number.isFinite(now.getTime())) throw new Error("Invalid configuration date");
+        invalidate();
+        if(!this.boards.has(boardId)) await this.refreshRegistry();
+        return structuredClone(await this.reload(boardId, now));
+      }, invalidate);
+    }
+    finally
+    {
+      active = false;
+      if(this.boardLocks.get(boardId) === finished) this.boardLocks.delete(boardId);
+      release();
+    }
+  }
+
   async get(boardId: string, now = new Date()): Promise<BoardConfigurationSnapshot>
   {
     if(!/^[1-9]\d*$/.test(boardId)) throw new Error("Invalid board ID");
     if(!Number.isFinite(now.getTime())) throw new Error("Invalid configuration date");
+    for(let locked = this.boardLocks.get(boardId); locked; locked = this.boardLocks.get(boardId)) await locked;
+    let release!: () => void;
+    const finished = new Promise<void>((resolve) => { release = resolve; });
+    const readers = this.boardReads.get(boardId) ?? new Set<Promise<void>>();
+    readers.add(finished);
+    this.boardReads.set(boardId, readers);
+    try { return await this.getLocked(boardId, now); }
+    finally
+    {
+      readers.delete(finished);
+      if(readers.size === 0) this.boardReads.delete(boardId);
+      release();
+    }
+  }
+
+  private async getLocked(boardId: string, now: Date): Promise<BoardConfigurationSnapshot>
+  {
     if(!this.boards.has(boardId)) await this.refreshRegistry();
     const board = this.boards.get(boardId);
     if(!board || !board.enabled || board.maintenanceDisabled) throw new Error("Board is unavailable");

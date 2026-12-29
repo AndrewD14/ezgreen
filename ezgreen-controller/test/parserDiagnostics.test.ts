@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDiagnosticsServer } from "../../ezgreen-parser/src/diagnostics/server.ts";
 import { createPool } from "../src/db.ts";
 import { readParserDiagnostics } from "../src/parserDiagnostics.ts";
+import { setParserWindowMode } from "../src/parserClient.ts";
 import { createServer } from "../src/server.ts";
 
 const parserSecret = "parser-secret-".padEnd(32, "p");
@@ -82,6 +83,32 @@ describe("controller parser diagnostics", () =>
       expect(response.json().error.message).toBe("Parser diagnostics are not configured");
     }
     finally { await app.close(); }
+  });
+
+  it("validates window mode confirmations and preserves unconfirmed outcomes", async () =>
+  {
+    let confirmed = true;
+    const message = { kind: "windowAutomatic" as const, frontOpen: false, frontClose: false,
+      sideOpen: true, sideClose: true, topOpen: false, topClose: false, timestamp: 123 };
+    const windowMode = vi.fn(async () => confirmed
+      ? { status: "confirmed" as const, message }
+      : { status: "unconfirmed" as const, written: 1, writeUncertain: true, reason: "operation_failed" as const });
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: [], controllerState: "connected" }), { windowMode });
+    const url = await listen(parser);
+    try
+    {
+      expect(await setParserWindowMode(url, parserSecret, "window", "7", "s", true))
+        .toEqual({ status: "confirmed", message });
+      expect(windowMode).toHaveBeenCalledWith("window", "7", "s", true);
+      await expect(setParserWindowMode(url, parserSecret, "window", "7", "f", true))
+        .rejects.toThrow("Invalid window mode confirmation");
+      confirmed = false;
+      expect(await setParserWindowMode(url, parserSecret, "window", "7", "s", true))
+        .toEqual({ status: "unconfirmed", written: 1, writeUncertain: true, reason: "operation_failed" });
+      await expect(setParserWindowMode(new URL("http://192.0.2.1:8782"), parserSecret, "window", "7", "s", true))
+        .rejects.toThrow("Invalid parser API URL");
+    }
+    finally { await close(parser); }
   });
 
   it("rejects malformed, oversized, redirected, and timed-out parser responses", async () =>

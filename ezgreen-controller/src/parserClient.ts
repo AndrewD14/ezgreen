@@ -4,6 +4,12 @@ export type ParserTestResult =
   | { status: "timeout" }
   | { status: "disconnected" };
 
+export type ParserWindowModeResult =
+  | { status: "confirmed"; message: Record<string, unknown> }
+  | { status: "unconfirmed"; written: number; writeUncertain: boolean;
+      reason: "operation_failed" | "ack_timeout" | "timeout" | "boardError" | "disconnected" | "unexpected_reply" | "mismatch";
+      boardError?: Record<string, unknown> };
+
 export class ParserRequestError extends Error
 {
   readonly code: "busy" | "board-unavailable" | "invalid-command" | "unavailable";
@@ -90,19 +96,53 @@ export async function requestParserTest(
 }
 
 async function postParserOperation(
-  baseUrl: URL, secret: string, route: "command" | "maintenance", body: object,
+  baseUrl: URL, secret: string, route: "command" | "maintenance" | "window-mode", body: object,
+  timeout = 5000,
 ): Promise<{ response: Response; body: Record<string, unknown> }>
 {
-  const response = await fetch(new URL(`/internal/${route}`, baseUrl), {
+  const url = parserEndpoint(baseUrl);
+  url.pathname = `/internal/${route}`;
+  const response = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json", "x-ezgreen-parser-api-secret": secret },
     body: JSON.stringify(body),
     redirect: "error",
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(timeout),
   });
   const result = await responseJson(response);
   if(!isRecord(result)) throw new ParserRequestError("unavailable", "Invalid parser API response");
   return { response, body: result };
+}
+
+export async function setParserWindowMode(
+  baseUrl: URL, secret: string, board: string, boardId: string, position: "f" | "s" | "t", automatic: boolean,
+): Promise<ParserWindowModeResult>
+{
+  const { response, body } = await postParserOperation(baseUrl, secret, "window-mode",
+    { board, boardId, position, automatic }, 125000);
+  if(response.status === 200 && body.status === "confirmed" && isRecord(body.message))
+  {
+    const message = body.message;
+    const keys = ["frontOpen", "frontClose", "sideOpen", "sideClose", "topOpen", "topClose"] as const;
+    const prefix = position === "f" ? "front" : position === "s" ? "side" : "top";
+    if(message.kind !== "windowAutomatic" || !keys.every((key) => typeof message[key] === "boolean") ||
+      typeof message.timestamp !== "number" || !Number.isSafeInteger(message.timestamp) ||
+      message[`${prefix}Open`] !== automatic || message[`${prefix}Close`] !== automatic)
+      throw new ParserRequestError("unavailable", "Invalid window mode confirmation");
+    return { status: "confirmed", message };
+  }
+  if(response.status === 502 && body.status === "unconfirmed" &&
+    typeof body.written === "number" && Number.isInteger(body.written) && body.written >= 0 && body.written <= 2 &&
+    typeof body.writeUncertain === "boolean" &&
+    (body.reason === "operation_failed" || body.reason === "ack_timeout" || body.reason === "timeout" ||
+      body.reason === "boardError" || body.reason === "disconnected" ||
+      body.reason === "unexpected_reply" || body.reason === "mismatch") &&
+    (body.reason === "boardError" ? isRecord(body.boardError) : body.boardError === undefined))
+  {
+    return { status: "unconfirmed", written: body.written, writeUncertain: body.writeUncertain,
+      reason: body.reason, ...(isRecord(body.boardError) ? { boardError: body.boardError } : {}) };
+  }
+  throwParserRejection(body, "Parser window mode request was rejected");
 }
 
 function throwParserRejection(body: Record<string, unknown>, fallback: string): never

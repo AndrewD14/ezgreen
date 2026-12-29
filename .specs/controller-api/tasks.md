@@ -336,8 +336,10 @@ reports partial failures (API-015, API-019).
   first), automatic/manual per window and for all windows confirmed with
   `sa`, and open and close temperatures (WEB-042).
   Progress: ADMIN and USER can request an identity-guarded `sa` reading and
-  receive the board's six reported flags. Mode changes, movements, temperature
-  settings, and confirmation of mutations remain.
+  receive the board's six reported flags. Per-window automatic/manual changes
+  are committed, refreshed in the configuration cache, and confirmed with
+  `sa`; unconfirmed or uncertain operations report persisted partial failure.
+  Movement, all-window mode changes, and temperature settings remain.
 - [ ] **CT-043 Zones.** Manual control, automatic flags, settings, and
   adding and removing zones and their equipment (WEB-043–045).
   Progress: ADMIN and USER can request manual cooling, heating stages, and

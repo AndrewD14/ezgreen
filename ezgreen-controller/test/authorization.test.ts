@@ -183,7 +183,7 @@ describe("trusted identity and roles", () =>
     if(!address || typeof address === "string") throw new Error("Expected parser test server address");
 
     const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
-    const query = vi.spyOn(pool, "query").mockResolvedValue({ rows: [{ allowed: true, board_type: "plant" }] });
+    const query = vi.spyOn(pool, "query").mockResolvedValue({ rows: [{ id: "7", allowed: true, board_type: "plant" }] });
     const app = await createServer(pool, secret, pool, { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret });
     const publish = vi.spyOn(app.topicHub, "publish").mockResolvedValue();
     const headers = { ...trusted, "x-ezgreen-user-id": "12" };
@@ -223,7 +223,7 @@ describe("trusted identity and roles", () =>
       const maintenanceWrites = query.mock.calls.filter(([statement]) =>
         typeof statement === "string" && statement.includes("UPDATE boards SET maintenance_disabled"));
       expect(maintenanceWrites.map(([, values]) => values)).toEqual([
-        ["plant-board", true], ["plant-board", false], ["plant-board", true],
+        ["7", "plant-board", true], ["7", "plant-board", false], ["7", "plant-board", true],
       ]);
       expect(publish.mock.calls).toEqual([
         [["plant", "dashboard"]],

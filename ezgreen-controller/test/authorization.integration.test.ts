@@ -2485,6 +2485,97 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
+  it("saves window mode before applying and confirming it on the initialized board", async () =>
+  {
+    const simulator = new Simulator([{ name: "window-mode-test", type: "window", port: 0 }], 0, 100000);
+    await simulator.start();
+    const pool = createPool({ ...settings, database });
+    const environment: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+      VALUES ('window-mode-environment', 'environment', 'window-mode-environment-port', 1000000) RETURNING id`)).rows[0].id;
+    const zone: string = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+      VALUES ('window-mode-zone', $1, 1) RETURNING id`, [environment])).rows[0].id;
+    const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+      VALUES ('window-mode-test', 'window', 'window-mode-test-port', 1000000) RETURNING id`)).rows[0].id;
+    await pool.query("INSERT INTO window_boards (board_id, zone_id, return_to_automatic) VALUES ($1, $2, false)", [board, zone]);
+    await pool.query(`INSERT INTO window_settings (board_id, position, automatic_open, automatic_close, open_temperature, close_temperature)
+      VALUES ($1, 'front', true, true, 80, 70), ($1, 'side', true, true, 80, 70), ($1, 'top', true, true, 80, 70)`, [board]);
+    const cache = new BoardConfigurationCache(pool, null, () => {});
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "window-mode-test", boardId: board, boardType: "window",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      loadConfiguration: async () => cache.get(board),
+    });
+    const parserSecret = "p".repeat(32);
+    const windowMode = vi.fn(async (name: string, boardId: string, position: "f" | "s" | "t", automatic: boolean) => {
+      expect((await pool.query(`SELECT automatic_open, automatic_close FROM window_settings
+        WHERE board_id = $1 AND position = 'front'`, [board])).rows[0])
+        .toEqual({ automatic_open: automatic, automatic_close: automatic });
+      return collector.windowMode(name, boardId, position, automatic);
+    });
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
+      { windowMode });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret, pool,
+      { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret }, null, pool, cache);
+    try
+    {
+      const user: string = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('window-mode-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const setMode = (payload: object) => app.inject({ method: "POST",
+        url: `/internal/windows/${board}/mode`, headers, payload });
+      expect((await app.inject({ method: "POST", url: `/internal/windows/${board}/mode`,
+        payload: { position: "front", automatic: false } })).statusCode).toBe(401);
+      expect((await setMode({ position: "front", automatic: "false" })).statusCode).toBe(400);
+      expect((await setMode({ position: "unknown", automatic: false })).statusCode).toBe(400);
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      const before = simulator.boards[0].commandHistory().commands.length;
+      const result = await setMode({ position: "front", automatic: false });
+      expect(result.statusCode).toBe(200);
+      expect(result.json()).toMatchObject({ status: "confirmed", persisted: true,
+        message: { frontOpen: false, frontClose: false } });
+      expect(simulator.boards[0].commandHistory().commands.slice(before).map((entry) => entry.line))
+        .toEqual(["am;f;o;0", "am;f;c;0", "sa"]);
+      expect((await cache.get(board)).commands).toEqual(expect.arrayContaining(["am;f;o;0\n", "am;f;c;0\n"]));
+      windowMode.mockResolvedValueOnce({ status: "unconfirmed", written: 1, writeUncertain: true, reason: "operation_failed" });
+      const unconfirmed = await setMode({ position: "front", automatic: true });
+      expect(unconfirmed.statusCode).toBe(502);
+      expect(unconfirmed.json()).toMatchObject({ status: "partial_failure", persisted: true,
+        confirmation: { status: "unconfirmed", written: 1, writeUncertain: true, reason: "operation_failed" } });
+      windowMode.mockClear();
+      await pool.query("UPDATE window_settings SET open_temperature = NULL WHERE board_id = $1 AND position = 'top'", [board]);
+      const refreshFailed = await setMode({ position: "front", automatic: false });
+      expect(refreshFailed.statusCode).toBe(502);
+      expect(refreshFailed.json()).toMatchObject({ status: "partial_failure", persisted: true,
+        error: { code: "configuration" } });
+      expect(windowMode).not.toHaveBeenCalled();
+      await expect(cache.get(board)).rejects.toThrow("Missing open or close temperature");
+      await pool.query("UPDATE window_settings SET open_temperature = 80 WHERE board_id = $1 AND position = 'top'", [board]);
+      await collector.stop();
+      const disconnected = await setMode({ position: "front", automatic: true });
+      expect(disconnected.statusCode).toBe(502);
+      expect(disconnected.json()).toMatchObject({ status: "partial_failure", persisted: true, error: { code: "parser" } });
+      expect((await pool.query("SELECT automatic_open, automatic_close FROM window_settings WHERE board_id = $1 AND position = 'front'",
+        [board])).rows[0]).toEqual({ automatic_open: true, automatic_close: true });
+    }
+    finally
+    {
+      await app.close();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      await collector.stop();
+      await simulator.stop();
+    }
+  }, 30000);
+
   it("sends manual zone controls only to the matching active board", async () =>
   {
     const simulator = new Simulator([{ name: "zone-control-board", type: "environment", port: 0 }], 0, 100000);
@@ -2615,7 +2706,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     await once(parser, "listening");
     const address = parser.address();
     if(!address || typeof address === "string") throw new Error("Expected parser test server address");
-    const app = await createServer(pool, secret, pool, { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret });
+    const cache = new BoardConfigurationCache(pool, null, () => {});
+    const app = await createServer(pool, secret, pool,
+      { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret }, null, pool, cache);
     try
     {
       const users = await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
@@ -2650,7 +2743,25 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await remove("0")).statusCode).toBe(400);
       const maintenance = (disabled: boolean) => app.inject({ method: "POST", url: "/internal/admin/parser/maintenance",
         headers, payload: { board: "board-remove-test", disabled } });
-      expect((await maintenance(true)).statusCode).toBe(200);
+      let releaseLock!: () => void;
+      let lockEntered!: () => void;
+      const entered = new Promise<void>((resolve) => { lockEntered = resolve; });
+      const gate = new Promise<void>((resolve) => { releaseLock = resolve; });
+      const held = cache.withBoardLock(board, async () => { lockEntered(); await gate; });
+      await entered;
+      const queries = vi.spyOn(pool, "query");
+      const queuedMaintenance = maintenance(true);
+      try
+      {
+        await vi.waitFor(() => expect(queries.mock.calls.some(([sql]) =>
+          typeof sql === "string" && sql.startsWith("SELECT id FROM boards WHERE name"))).toBe(true));
+        expect((await pool.query("SELECT maintenance_disabled FROM boards WHERE id = $1", [board])).rows[0])
+          .toEqual({ maintenance_disabled: false });
+      }
+      finally { releaseLock(); }
+      await held;
+      expect((await queuedMaintenance).statusCode).toBe(200);
+      queries.mockRestore();
       expect((await pool.query(`SELECT board_id, serial_bus, expander_board, port, calibration_low, calibration_high,
         assigned_plant_id FROM devices WHERE id = $1`, [sensor])).rows).toEqual([{
         board_id: board, serial_bus: 1, expander_board: 2, port: 3,
@@ -2667,7 +2778,23 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         expect(collector.snapshot()[0].status).toBe("connected");
       }
       finally { await pool.query("ALTER TABLE devices DROP CONSTRAINT board_remove_test_reject"); }
-      const result = await remove(board);
+      let releaseRemoval!: () => void;
+      let removalLockEntered!: () => void;
+      const removalEntered = new Promise<void>((resolve) => { removalLockEntered = resolve; });
+      const removalGate = new Promise<void>((resolve) => { releaseRemoval = resolve; });
+      const holdingRemoval = cache.withBoardLock(board, async () => { removalLockEntered(); await removalGate; });
+      await removalEntered;
+      const locks = vi.spyOn(cache, "withBoardLock");
+      const queuedRemoval = remove(board);
+      try
+      {
+        await vi.waitFor(() => expect(locks).toHaveBeenCalled());
+        expect((await pool.query("SELECT deleted_at FROM boards WHERE id = $1", [board])).rows[0].deleted_at).toBeNull();
+      }
+      finally { releaseRemoval(); }
+      await holdingRemoval;
+      const result = await queuedRemoval;
+      locks.mockRestore();
       expect(result.statusCode).toBe(200);
       expect(result.json()).toEqual({ id: board, deleted: true, parser: "disabled" });
       expect(collector.snapshot()[0]).toMatchObject({ status: "disconnected", maintenanceDisabled: true });

@@ -8,7 +8,8 @@ import { authorize, hasTrustedSecret, validDatabaseId } from "./authorization.ts
 import { databaseConnectionFailure, databaseFailure } from "./errors.ts";
 import { downloadHistory, parseRecentHistoryFilter } from "./history/download.ts";
 import { readParserDiagnostics, type ParserSnapshot } from "./parserDiagnostics.ts";
-import { ParserRequestError, requestParserTest, sendParserCommand, setParserMaintenance, type ParserTestResult } from "./parserClient.ts";
+import { ParserRequestError, requestParserTest, sendParserCommand, setParserMaintenance, setParserWindowMode,
+  type ParserTestResult } from "./parserClient.ts";
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
 import { InitializationBoardNotFound, initializationNotification } from "./parserInitialization.ts";
@@ -831,47 +832,67 @@ export async function createServer(
       typeof body.board !== "string" || !body.board.trim() || body.board.length > 128 || /[\0\r\n]/.test(body.board) ||
       typeof body.disabled !== "boolean")
       return reply.code(400).send({ error: { code: "validation", message: "Invalid parser maintenance request" } });
-    let updated: pg.QueryResult<{ id: string; board_type: "plant" | "environment" | "window" }>;
+    let boardId: string | undefined;
     try
     {
-      updated = await pool.query<{ id: string; board_type: "plant" | "environment" | "window" }>(`
-        UPDATE boards SET maintenance_disabled = $2, updated_at = now()
-        WHERE name = $1 AND deleted_at IS NULL
-        RETURNING id, board_type
-      `, [body.board, body.disabled]);
+      const selected = await pool.query<{ id: string }>(
+        "SELECT id FROM boards WHERE name = $1 AND deleted_at IS NULL", [body.board]);
+      boardId = selected.rows[0]?.id;
     }
     catch(error)
     {
       await databaseFailure(request, reply, error);
       return reply;
     }
-    const board = updated.rows[0];
-    if(!board)
+    if(!boardId)
       return reply.code(404).send({ error: { code: "not_found", message: "Board is not configured" } });
-    configurationCache?.maintenance(board.id, body.disabled);
-    const affectedTopics = board.board_type === "plant" ? ["plant", "dashboard"] : ["environment", "dashboard"];
-    void topicHub.publish(affectedTopics).catch((error: unknown) => {
-      request.log.error({ err: error }, "Failed to publish maintenance refresh");
-    });
-
-    try
-    {
-      return await setParserMaintenance(parserDiagnostics.url, parserDiagnostics.secret, body.board, body.disabled, board.id);
-    }
-    catch(error)
-    {
-      request.log.warn({
-        board: body.board,
-        maintenanceDisabled: body.disabled,
-        code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN",
-      }, "Maintenance state was saved but parser confirmation failed");
-      return reply.code(502).send({
-        status: "partial_failure",
-        persisted: true,
-        maintenanceDisabled: body.disabled,
-        error: { code: "parser", message: "Maintenance state was saved, but the parser did not confirm the operation" },
+    const selectedId = boardId;
+    const { board: boardName, disabled } = body;
+    const diagnostics = parserDiagnostics;
+    const operation = async () => {
+      let updated: pg.QueryResult<{ id: string; board_type: "plant" | "environment" | "window" }>;
+      try
+      {
+        updated = await pool.query<{ id: string; board_type: "plant" | "environment" | "window" }>(`
+          UPDATE boards SET maintenance_disabled = $3, updated_at = now()
+          WHERE id = $1::bigint AND name = $2 AND deleted_at IS NULL
+          RETURNING id, board_type
+        `, [selectedId, boardName, disabled]);
+      }
+      catch(error)
+      {
+        await databaseFailure(request, reply, error);
+        return reply;
+      }
+      const board = updated.rows[0];
+      if(!board)
+        return reply.code(404).send({ error: { code: "not_found", message: "Board is not configured" } });
+      configurationCache?.maintenance(board.id, disabled);
+      const affectedTopics = board.board_type === "plant" ? ["plant", "dashboard"] : ["environment", "dashboard"];
+      void topicHub.publish(affectedTopics).catch((error: unknown) => {
+        request.log.error({ err: error }, "Failed to publish maintenance refresh");
       });
-    }
+
+      try
+      {
+        return await setParserMaintenance(diagnostics.url, diagnostics.secret, boardName, disabled, board.id);
+      }
+      catch(error)
+      {
+        request.log.warn({
+          board: boardName,
+          maintenanceDisabled: disabled,
+          code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN",
+        }, "Maintenance state was saved but parser confirmation failed");
+        return reply.code(502).send({
+          status: "partial_failure",
+          persisted: true,
+          maintenanceDisabled: disabled,
+          error: { code: "parser", message: "Maintenance state was saved, but the parser did not confirm the operation" },
+        });
+      }
+    };
+    return configurationCache ? configurationCache.withBoardLock(selectedId, operation) : operation();
   });
   app.post("/internal/admin/boards", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
@@ -909,86 +930,89 @@ export async function createServer(
     if(userId === null) return reply;
     if(!validDatabaseId(request.params.id))
       return reply.code(400).send({ error: { code: "validation", message: "Invalid board ID" } });
-    let client: pg.PoolClient | undefined;
-    let transaction = false;
-    let discard = false;
-    let board: { id: string; name: string } | undefined;
-    let plantIds: string[] = [];
-    let alertChanged = false;
-    try
-    {
-      client = await pool.connect();
-      await client.query("BEGIN");
-      transaction = true;
-      const updated = await client.query<{ id: string; name: string }>(`
-        UPDATE boards SET deleted_at = now(), updated_at = now()
-        WHERE id = $1::bigint AND deleted_at IS NULL RETURNING id, name
-      `, [request.params.id]);
-      board = updated.rows[0];
-      if(!board)
+    const operation = async () => {
+      let client: pg.PoolClient | undefined;
+      let transaction = false;
+      let discard = false;
+      let board: { id: string; name: string } | undefined;
+      let plantIds: string[] = [];
+      let alertChanged = false;
+      try
       {
-        await client.query("ROLLBACK");
+        client = await pool.connect();
+        await client.query("BEGIN");
+        transaction = true;
+        const updated = await client.query<{ id: string; name: string }>(`
+          UPDATE boards SET deleted_at = now(), updated_at = now()
+          WHERE id = $1::bigint AND deleted_at IS NULL RETURNING id, name
+        `, [request.params.id]);
+        board = updated.rows[0];
+        if(!board)
+        {
+          await client.query("ROLLBACK");
+          transaction = false;
+          return reply.code(404).send({ error: { code: "not_found", message: "Active board not found" } });
+        }
+        const plants = await client.query<{ id: string }>(`
+          SELECT p.id FROM plants p WHERE p.deleted_at IS NULL AND (p.board_id = $1::bigint OR EXISTS (
+            SELECT 1 FROM devices d WHERE d.board_id = $1::bigint AND d.assigned_plant_id = p.id AND d.deleted_at IS NULL
+          ))
+        `, [board.id]);
+        plantIds = plants.rows.map((row) => row.id);
+        await client.query(`
+          UPDATE devices SET board_id = NULL,
+            serial_bus = CASE WHEN device_type IN ('moisture_sensor', 'water_level_sensor', 'humidity_temperature_sensor', 'luminosity_sensor')
+              THEN NULL ELSE serial_bus END,
+            expander_board = CASE WHEN device_type IN ('moisture_sensor', 'water_level_sensor', 'humidity_temperature_sensor', 'luminosity_sensor')
+              THEN NULL ELSE expander_board END,
+            port = CASE WHEN device_type IN ('moisture_sensor', 'water_level_sensor', 'humidity_temperature_sensor', 'luminosity_sensor')
+              THEN NULL ELSE port END,
+            updated_at = now()
+          WHERE board_id = $1::bigint
+        `, [board.id]);
+        const closed = await client.query(`
+          UPDATE alerts SET closed_at = GREATEST(opened_at, now()), closing_reason = 'board_removed'
+          WHERE board_id = $1::bigint AND closed_at IS NULL
+            AND (parser_disconnection_board IS NOT NULL OR parser_inactive_board IS NOT NULL)
+        `, [board.id]);
+        alertChanged = Boolean(closed.rowCount);
+        await client.query("COMMIT");
         transaction = false;
-        return reply.code(404).send({ error: { code: "not_found", message: "Active board not found" } });
       }
-      const plants = await client.query<{ id: string }>(`
-        SELECT p.id FROM plants p WHERE p.deleted_at IS NULL AND (p.board_id = $1::bigint OR EXISTS (
-          SELECT 1 FROM devices d WHERE d.board_id = $1::bigint AND d.assigned_plant_id = p.id AND d.deleted_at IS NULL
-        ))
-      `, [board.id]);
-      plantIds = plants.rows.map((row) => row.id);
-      await client.query(`
-        UPDATE devices SET board_id = NULL,
-          serial_bus = CASE WHEN device_type IN ('moisture_sensor', 'water_level_sensor', 'humidity_temperature_sensor', 'luminosity_sensor')
-            THEN NULL ELSE serial_bus END,
-          expander_board = CASE WHEN device_type IN ('moisture_sensor', 'water_level_sensor', 'humidity_temperature_sensor', 'luminosity_sensor')
-            THEN NULL ELSE expander_board END,
-          port = CASE WHEN device_type IN ('moisture_sensor', 'water_level_sensor', 'humidity_temperature_sensor', 'luminosity_sensor')
-            THEN NULL ELSE port END,
-          updated_at = now()
-        WHERE board_id = $1::bigint
-      `, [board.id]);
-      const closed = await client.query(`
-        UPDATE alerts SET closed_at = GREATEST(opened_at, now()), closing_reason = 'board_removed'
-        WHERE board_id = $1::bigint AND closed_at IS NULL
-          AND (parser_disconnection_board IS NOT NULL OR parser_inactive_board IS NOT NULL)
-      `, [board.id]);
-      alertChanged = Boolean(closed.rowCount);
-      await client.query("COMMIT");
-      transaction = false;
-    }
-    catch(error)
-    {
-      discard = true;
-      if(transaction && client)
+      catch(error)
       {
-        try { await client.query("ROLLBACK"); }
-        catch(rollbackError) { request.log.error({ err: rollbackError }, "Board removal rollback failed"); }
+        discard = true;
+        if(transaction && client)
+        {
+          try { await client.query("ROLLBACK"); }
+          catch(rollbackError) { request.log.error({ err: rollbackError }, "Board removal rollback failed"); }
+        }
+        await databaseFailure(request, reply, error);
+        return reply;
       }
-      await databaseFailure(request, reply, error);
-      return reply;
-    }
-    finally { client?.release(discard); }
-    if(!board) throw new Error("Missing removed board");
-    configurationCache?.maintenance(board.id, true);
-    const topics = ["diagnostics", "plant", "environment", "dashboard", ...(alertChanged ? ["alert"] : [])];
-    void topicHub.publish(topics).catch((error: unknown) => request.log.error({ err: error }, "Failed to publish board removal refresh"));
-    for(const plantId of plantIds)
-      void topicHub.publish([`plant/${plantId}`], plantId)
-        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish plant removal refresh"));
-    try
-    {
-      if(!parserDiagnostics) throw new Error("Parser command API is not configured");
-      await setParserMaintenance(parserDiagnostics.url, parserDiagnostics.secret, board.name, true, board.id);
-      return { id: board.id, deleted: true, parser: "disabled" };
-    }
-    catch(error)
-    {
-      request.log.warn({ boardId: board.id, code: error instanceof Error ? error.name : "UNKNOWN" },
-        "Board was removed but parser disconnection was not confirmed");
-      return reply.code(502).send({ status: "partial_failure", persisted: true, id: board.id,
-        error: { code: "parser", message: "Board was removed, but parser disconnection was not confirmed" } });
-    }
+      finally { client?.release(discard); }
+      if(!board) throw new Error("Missing removed board");
+      configurationCache?.maintenance(board.id, true);
+      const topics = ["diagnostics", "plant", "environment", "dashboard", ...(alertChanged ? ["alert"] : [])];
+      void topicHub.publish(topics).catch((error: unknown) => request.log.error({ err: error }, "Failed to publish board removal refresh"));
+      for(const plantId of plantIds)
+        void topicHub.publish([`plant/${plantId}`], plantId)
+          .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish plant removal refresh"));
+      try
+      {
+        if(!parserDiagnostics) throw new Error("Parser command API is not configured");
+        await setParserMaintenance(parserDiagnostics.url, parserDiagnostics.secret, board.name, true, board.id);
+        return { id: board.id, deleted: true, parser: "disabled" };
+      }
+      catch(error)
+      {
+        request.log.warn({ boardId: board.id, code: error instanceof Error ? error.name : "UNKNOWN" },
+          "Board was removed but parser disconnection was not confirmed");
+        return reply.code(502).send({ status: "partial_failure", persisted: true, id: board.id,
+          error: { code: "parser", message: "Board was removed, but parser disconnection was not confirmed" } });
+      }
+    };
+    return configurationCache ? configurationCache.withBoardLock(request.params.id, operation) : operation();
   });
   app.get<{ Querystring: Record<string, unknown> }>("/internal/admin/users", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
@@ -1409,6 +1433,85 @@ export async function createServer(
       return reply.code(parserTestStatus(result)).send(result);
     }
     catch(error) { return parserRequestFailure(request, reply, error, "window automatic state"); }
+  });
+  app.post<{ Params: { id: string } }>("/internal/windows/:id/mode", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const body = request.body;
+    if(!validDatabaseId(request.params.id) || !isRecord(body) || Object.keys(body).length !== 2 ||
+      (body.position !== "front" && body.position !== "side" && body.position !== "top") ||
+      typeof body.automatic !== "boolean")
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid window mode" } });
+    if(!configurationCache)
+      return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
+    const { position, automatic } = body;
+    const boardId = request.params.id;
+    return configurationCache.withBoardLock(boardId, async (refresh, invalidate) => {
+      let target: { name: string; enabled: boolean; maintenanceDisabled: boolean } | undefined;
+      try
+      {
+        target = (await pool.query<{ name: string; enabled: boolean; maintenanceDisabled: boolean }>(`
+          SELECT b.name, b.enabled, b.maintenance_disabled AS "maintenanceDisabled"
+          FROM boards b JOIN window_boards wb ON wb.board_id = b.id
+          JOIN window_settings ws ON ws.board_id = b.id AND ws.position = $2
+          WHERE b.id = $1::bigint AND b.board_type = 'window' AND b.deleted_at IS NULL
+        `, [boardId, position])).rows[0];
+      }
+      catch(error)
+      {
+        await databaseFailure(request, reply, error);
+        return reply;
+      }
+      if(!target) return reply.code(404).send({ error: { code: "not_found", message: "Configured window not found" } });
+      if(!target.enabled || target.maintenanceDisabled)
+        return reply.code(409).send({ error: { code: "board-unavailable", message: "Window board is unavailable" } });
+      try
+      {
+        const updated = await pool.query(`
+          UPDATE window_settings ws SET automatic_open = $3, automatic_close = $3, updated_at = now()
+          FROM boards b WHERE ws.board_id = b.id AND b.id = $1::bigint AND ws.position = $2
+            AND b.board_type = 'window' AND b.deleted_at IS NULL AND b.enabled AND NOT b.maintenance_disabled
+          RETURNING ws.board_id
+        `, [boardId, position, automatic]);
+        if(updated.rowCount !== 1)
+          return reply.code(409).send({ error: { code: "board-unavailable", message: "Window board is unavailable" } });
+      }
+      catch(error)
+      {
+        invalidate();
+        request.log.error({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Window mode database outcome is unknown");
+        return reply.code(503).send({ status: "partial_failure", persisted: null,
+          error: { code: "database_unavailable", message: "Window mode could not be saved or confirmed" } });
+      }
+      void topicHub.publish(["environment"]).catch((error: unknown) =>
+        request.log.error({ err: error }, "Failed to publish window mode refresh"));
+      try { await refresh(); }
+      catch(error)
+      {
+        request.log.error({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Saved window configuration refresh failed");
+        return reply.code(502).send({ status: "partial_failure", persisted: true,
+          error: { code: "configuration", message: "Window mode was saved, but board configuration could not be refreshed" } });
+      }
+      if(!parserDiagnostics)
+        return reply.code(502).send({ status: "partial_failure", persisted: true,
+          error: { code: "parser", message: "Window mode was saved, but parser confirmation is unavailable" } });
+      try
+      {
+        const shortPosition = position === "front" ? "f" : position === "side" ? "s" : "t";
+        const result = await setParserWindowMode(parserDiagnostics.url, parserDiagnostics.secret,
+          target.name, boardId, shortPosition, automatic);
+        if(result.status === "confirmed") return { status: "confirmed", persisted: true, message: result.message };
+        return reply.code(502).send({ status: "partial_failure", persisted: true, confirmation: result,
+          error: { code: "parser", message: "Window mode was saved, but the board did not confirm it" } });
+      }
+      catch(error)
+      {
+        request.log.warn({ code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
+          "Window mode was saved but parser confirmation failed");
+        return reply.code(502).send({ status: "partial_failure", persisted: true,
+          error: { code: "parser", message: "Window mode was saved, but parser confirmation is unavailable" } });
+      }
+    });
   });
   app.post<{ Params: { id: string } }>("/internal/zones/:id/control", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
