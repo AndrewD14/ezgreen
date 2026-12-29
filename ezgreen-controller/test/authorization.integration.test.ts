@@ -2336,6 +2336,30 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const found = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
       const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
       await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('window-state-environment', 'environment', 'window-state-environment-port', 1000000)`);
+      const publish = vi.spyOn(app.topicHub, "publish");
+      try
+      {
+        await publishParserEvent(pool, app.topicHub, { id: randomUUID(), type: "connection",
+          record: { device: "window-state-test", path: "window-state-test-port", event: "disconnected", at: new Date() } }, true);
+        expect(publish).toHaveBeenCalledWith(["environment"]);
+        publish.mockClear();
+        await publishParserEvent(pool, app.topicHub, { id: randomUUID(), type: "connection",
+          record: { device: "window-state-environment", path: "window-state-environment-port",
+            event: "connected", at: new Date() } }, true);
+        expect(publish).toHaveBeenCalledWith(["environment"]);
+        publish.mockClear();
+        await publishParserEvent(pool, app.topicHub, { id: randomUUID(), type: "connection",
+          record: { device: "window-state-test", path: "window-state-test-port", event: "connected", at: new Date() } }, false);
+        expect(publish).not.toHaveBeenCalledWith(["environment"]);
+        publish.mockClear();
+        await publishParserEvent(pool, app.topicHub, { id: randomUUID(), type: "status",
+          record: { device: "window-state-test", component: "initialization", state: "initialized",
+            message: null, notices: [], at: new Date().toISOString() } }, false);
+        expect(publish).toHaveBeenCalledWith(["environment"]);
+      }
+      finally { publish.mockRestore(); }
       const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
       const read = (id: string, payload?: object) => app.inject({
         method: "POST", url: `/internal/windows/${id}/read-automatic`, headers, ...(payload ? { payload } : {}),

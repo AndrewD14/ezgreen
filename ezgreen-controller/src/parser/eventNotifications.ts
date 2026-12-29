@@ -15,27 +15,31 @@ export async function publishParserEvent(
   if(event.type === "connection" || event.type === "unparsed")
   {
     if(changed) await topics.publish(event.type === "connection" ? ["diagnostics", "dashboard"] : ["diagnostics"]);
-    if(changed && event.type === "connection") await refreshBoardPlants(pool, topics, event.record.device);
+    if(changed && event.type === "connection") await refreshBoardResources(pool, topics, event.record.device);
     return;
   }
   if(event.type === "status")
   {
     if(changed) await topics.publish(["alert"]);
     await topics.publish(["diagnostics"]);
-    if(event.record.component === "initialization") await refreshBoardPlants(pool, topics, event.record.device);
+    if(event.record.component === "initialization") await refreshBoardResources(pool, topics, event.record.device);
     return;
   }
   await publishReadingEvent(pool, topics, event, changed);
   await topics.publish(["diagnostics"]);
 }
 
-async function refreshBoardPlants(pool: pg.Pool, topics: TopicHub, device: string): Promise<void>
+async function refreshBoardResources(pool: pg.Pool, topics: TopicHub, device: string): Promise<void>
 {
-  const { rows } = await pool.query<{ id: string }>(`
-    SELECT p.id FROM plants p JOIN boards b ON b.id = p.board_id
-    WHERE b.name = $1 AND p.deleted_at IS NULL
+  const { rows } = await pool.query<{ id: string | null; board_type: string }>(`
+    SELECT p.id, b.board_type FROM boards b
+    LEFT JOIN plants p ON p.board_id = b.id AND p.deleted_at IS NULL
+    WHERE b.name = $1
   `, [device]);
-  if(rows.length) await topics.publish(["plant", ...rows.map(({ id }) => `plant/${id}`)]);
+  const plants = rows.flatMap(({ id }) => id === null ? [] : [id]);
+  if(plants.length) await topics.publish(["plant", ...plants.map((id) => `plant/${id}`)]);
+  if(rows.some(({ board_type }) => board_type === "environment" || board_type === "window"))
+    await topics.publish(["environment"]);
 }
 
 async function publishReadingEvent(

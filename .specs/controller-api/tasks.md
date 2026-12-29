@@ -146,7 +146,9 @@ database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
   acknowledgements, plant and environmental readings, equipment and window states, and newly opened board alerts signal
   internal topics after saving. Moisture changes also signal a narrow plant
   topic when the stored ID is unambiguous; the parser now captures that ID from
-  the confirmed initialization snapshot. The `diagnostics` topic requires
+  the confirmed initialization snapshot. Environmental and window board
+  connection and initialization events also refresh the environment topic.
+  The `diagnostics` topic requires
   ADMIN and rechecks that role at subscription, delivery, and periodically;
   parser readings, connection and unparsed events, and statuses signal it.
   Remaining parser-event mapping, other mutations, website forwarding,
