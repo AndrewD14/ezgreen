@@ -446,6 +446,11 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(!matches()) throw new ParserApiRequestError("unavailable", "Schedule generation is unavailable or changed");
     if(this.scheduleGuards.has(guard.board) || this.dailyUpdates.has(guard.board) || this.tests.has(guard.board))
       throw new ParserApiRequestError("busy", "A schedule-board operation is in progress");
+    const receipt = this.receipts.get(guard.board);
+    if(!receipt || receipt.device !== device || receipt.uncertain)
+      throw new ParserApiRequestError("unavailable", "Earlier schedule-board responses are unavailable");
+    if(receipt.pending.length)
+      throw new ParserApiRequestError("busy", "Waiting for earlier schedule-board responses");
     const token = Symbol(guard.board);
     let finish!: () => void;
     const done = new Promise<void>((resolve) => { finish = resolve; });

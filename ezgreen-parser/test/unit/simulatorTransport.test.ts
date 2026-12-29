@@ -536,6 +536,12 @@ describe("simulator transport", () =>
       const guard = { board: "environment", boardId: "1", generation };
       await expect(collector.windowMode("window", "2", "f", true, { ...guard, generation: randomUUID() }))
         .rejects.toMatchObject({ code: "unavailable" });
+      const priorCommand = collector.command("environment", "ts;2026;1;1;12;0;0", "1");
+      await expect(collector.windowMode("window", "2", "f", true, guard))
+        .rejects.toMatchObject({ code: "busy" });
+      expect(commands.some((command) => command.startsWith("am;"))).toBe(false);
+      await priorCommand;
+      await new Promise((resolve) => setTimeout(resolve, 100));
       const operation = collector.windowMode("window", "2", "f", true, guard);
       await vi.waitFor(() => expect(commands).toContain("am;f;o;1"));
       await expect(collector.command("environment", "Tt;1;9;0;21;0", "1")).rejects.toMatchObject({ code: "busy" });

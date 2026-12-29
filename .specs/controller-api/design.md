@@ -928,6 +928,8 @@ what is known. A timer must not assume the latest desired database schedule is i
 initialization can use older sun times, and a daily update can fail after
 partially sending commands. The parser can reserve an environmental board and
 guard a window's automatic-mode operation against a changed live generation.
+It rejects the request while earlier environmental commands await responses or
+their outcomes are uncertain.
 Disconnects, maintenance, and partial writes can still leave the operation
 unconfirmed. The scheduler must match that generation to a durable snapshot
 before requesting the guarded transition. Transition processing must also survive
