@@ -447,6 +447,13 @@ does not stage commands during an outage. Other
 device test actions, other action-to-command mapping, and the developer UI remain
 unimplemented.
 
+`POST /internal/windows/{boardId}/read-automatic` allows ADMIN and USER to
+request `sa` from an active configured window board. It returns the board's
+six reported automatic flags and board timestamp, or the parser's board-error,
+timeout, or disconnect outcome. The expected board ID is checked by the parser.
+The response describes the board's reply at that moment, not a persisted
+setting or a guarantee of later state. This read does not change window mode.
+
 `GET /internal/admin/inventory` returns active boards and devices from one
 database read, with hardware details, direct plant or zone assignments, and
 all active shared-pump assignments. A deleted or missing board sets `noBoard`

@@ -1332,6 +1332,45 @@ export async function createServer(
       return reply;
     }
   });
+  app.post<{ Params: { id: string } }>("/internal/windows/:id/read-automatic", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id) ||
+      (request.body !== undefined && (!isRecord(request.body) || Object.keys(request.body).length !== 0)))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid window board request" } });
+    if(!parserDiagnostics)
+      return reply.code(503).send({ error: { code: "parser", message: "Parser command API is not configured" } });
+    let board: { name: string; enabled: boolean; maintenanceDisabled: boolean } | undefined;
+    try
+    {
+      const { rows } = await pool.query<{ name: string; enabled: boolean; maintenanceDisabled: boolean }>(`
+        SELECT b.name, b.enabled, b.maintenance_disabled AS "maintenanceDisabled"
+        FROM window_boards wb JOIN boards b ON b.id = wb.board_id
+        WHERE b.id = $1::bigint AND b.board_type = 'window' AND b.deleted_at IS NULL
+      `, [request.params.id]);
+      board = rows[0];
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    if(!board) return reply.code(404).send({ error: { code: "not_found", message: "Window board not found" } });
+    if(!board.enabled || board.maintenanceDisabled)
+      return reply.code(409).send({ error: { code: "board-unavailable", message: "Window board is unavailable" } });
+    try
+    {
+      const result = await requestParserTest(parserDiagnostics.url, parserDiagnostics.secret, board.name,
+        formatCommand("window.readAutomatic").slice(0, -1), request.params.id);
+      if(result.status === "reply" && (result.message.kind !== "windowAutomatic" ||
+        !["frontOpen", "frontClose", "sideOpen", "sideClose", "topOpen", "topClose"]
+          .every((key) => typeof result.message[key] === "boolean") ||
+        typeof result.message.timestamp !== "number" || !Number.isSafeInteger(result.message.timestamp)))
+        throw new ParserRequestError("unavailable", "Invalid window automatic state");
+      return reply.code(parserTestStatus(result)).send(result);
+    }
+    catch(error) { return parserRequestFailure(request, reply, error, "window automatic state"); }
+  });
   app.post<{ Params: { id: string } }>("/internal/zones/:id/control", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;
