@@ -244,6 +244,8 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   states are returned per captured zone with their source board and timestamps;
   the last stored temperature, humidity, and luminosity are also returned per
   captured zone. Reading liveness is explicitly unknown.
+  The current command reference documents no zone-light on/off report, so live
+  light state cannot be inferred from its mode or schedule.
   Request-time parser diagnostics provide connection and initialization
   states when board ID and name match; unavailable diagnostics remain unknown.
   Current readings, confirmed live board state, effective schedule times,
