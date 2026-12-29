@@ -61,13 +61,14 @@ async function responseJson(response: Response): Promise<unknown>
 }
 
 export async function requestParserTest(
-  baseUrl: URL, secret: string, board: string, command: string, boardId?: string,
+  baseUrl: URL, secret: string, board: string, command: string, boardId?: string, plantId?: string,
 ): Promise<ParserTestResult>
 {
   const response = await fetch(parserEndpoint(baseUrl), {
     method: "POST",
     headers: { "content-type": "application/json", "x-ezgreen-parser-api-secret": secret },
-    body: JSON.stringify({ board, command, ...(boardId === undefined ? {} : { boardId }) }),
+    body: JSON.stringify({ board, command, ...(boardId === undefined ? {} : { boardId }),
+      ...(plantId === undefined ? {} : { plantId }) }),
     redirect: "error",
     signal: AbortSignal.timeout(32000),
   });

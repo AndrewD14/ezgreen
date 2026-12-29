@@ -2053,7 +2053,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
 
   it("tests eligible sensors using configured numbers and database IDs", async () =>
   {
-    const forwarded: { secret: string | undefined; board: string; command: string; boardId: string }[] = [];
+    const forwarded: { secret: string | undefined; board: string; command: string; boardId: string; plantId?: string }[] = [];
     let response: { status: number; body: object } = {
       status: 200, body: { status: "reply", message: { kind: "plantMoisture", plant: 42, value: 2.25 } },
     };
@@ -2061,7 +2061,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
-        const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { board: string; command: string; boardId: string };
+        const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          board: string; command: string; boardId: string; plantId?: string;
+        };
         forwarded.push({ secret: request.headers["x-ezgreen-parser-api-secret"] as string | undefined, ...payload });
         reply.writeHead(response.status, { "content-type": "application/json" });
         reply.end(JSON.stringify(response.body));
@@ -2145,7 +2147,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       }
       expect(forwarded).toEqual([]);
       expect((await send(sensor)).json()).toEqual(response.body);
-      expect(forwarded).toEqual([{ secret: parserSecret, board: "sensor-test-board", command: "sp;42", boardId: board }]);
+      expect(forwarded).toEqual([{ secret: parserSecret, board: "sensor-test-board", command: "sp;42", boardId: board, plantId: plant }]);
       for(const result of [
         { status: 422, body: { status: "boardError", message: { kind: "error", code: "P007" } } },
         { status: 504, body: { status: "timeout" } },
@@ -2213,6 +2215,69 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     {
       await app.close();
       await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+    }
+  }, 30000);
+
+  it("tests moisture only when the initialized plant identity matches", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant-identity-test", type: "plant", port: 0 }], 0, 100000);
+    await simulator.start();
+    const pool = createPool({ ...settings, database });
+    const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+      VALUES ('plant-identity-test', 'plant', 'plant-identity-port', 1000000) RETURNING id`)).rows[0].id;
+    const plant: string = (await pool.query(`INSERT INTO plants (name, device, plant, board_id)
+      VALUES ('plant-identity-plant', 'plant-identity-test', 1, $1) RETURNING id`, [board])).rows[0].id;
+    const sensor: string = (await pool.query(`INSERT INTO devices
+      (name, device_type, board_id, assigned_plant_id, serial_bus, expander_board, port)
+      VALUES ('plant-identity-sensor', 'moisture_sensor', $1, $2, 1, 2, 3) RETURNING id`, [board, plant])).rows[0].id;
+    let initializedPlant = "9223372036854775807";
+    let baudRate = 1000000;
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      loadConfigs: async () => [{ name: "plant-identity-test", boardId: board, boardType: "plant",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate }],
+      loadConfiguration: async () => ({ boardId: board, boardType: "plant", commands: ["ap;1;1;2;3;1;2;40;70\n"],
+        notices: [], zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: initializedPlant }],
+        plannedDay: "2026-01-02", staleSchedule: false }),
+    });
+    const parserSecret = "p".repeat(32);
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
+      { test: (name, command, boardId, plantId) => collector.test(name, command, boardId, plantId) });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret, pool, { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret });
+    try
+    {
+      const user: string = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('plant-identity-admin', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'ADMIN' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('ADMIN') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const test = () => app.inject({ method: "POST", url: `/internal/admin/devices/${sensor}/test`, headers });
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      const before = simulator.boards[0].commandHistory().commands.length;
+      expect((await test()).statusCode).toBe(409);
+      expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
+      initializedPlant = plant;
+      baudRate = 115200;
+      await collector.sync();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      const result = await test();
+      expect(result.statusCode).toBe(200);
+      expect(result.json()).toMatchObject({ status: "reply", message: { kind: "plantMoisture", plant: 1 } });
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("sp;1");
+    }
+    finally
+    {
+      await app.close();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      await collector.stop();
+      await simulator.stop();
     }
   }, 30000);
 

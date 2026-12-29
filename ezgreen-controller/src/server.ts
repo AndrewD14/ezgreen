@@ -731,7 +731,7 @@ export async function createServer(
     let device: {
       type: string; enabled: boolean; boardName: string | null; boardType: string | null;
       boardEnabled: boolean | null; boardMaintenance: boolean | null; boardDeleted: Date | null;
-      plantNumber: number | null; plantBoardId: string | null; deviceBoardId: string | null;
+      plantNumber: number | null; plantId: string | null; plantBoardId: string | null; deviceBoardId: string | null;
       recordedBoard: string | null; plantDeleted: Date | null;
       deviceNumber: number | null; zoneId: string | null; zoneBoardId: string | null; zoneDeleted: Date | null;
       serialBus: number | null; expanderBoard: number | null; port: number | null;
@@ -742,7 +742,7 @@ export async function createServer(
         SELECT d.device_type AS type, d.enabled, d.board_id AS "deviceBoardId", d.device_number AS "deviceNumber",
           b.name AS "boardName", b.board_type AS "boardType", b.enabled AS "boardEnabled",
           b.maintenance_disabled AS "boardMaintenance", b.deleted_at AS "boardDeleted",
-          p.plant AS "plantNumber", p.board_id AS "plantBoardId", p.device AS "recordedBoard",
+          p.id AS "plantId", p.plant AS "plantNumber", p.board_id AS "plantBoardId", p.device AS "recordedBoard",
           p.deleted_at AS "plantDeleted", z.id AS "zoneId", z.board_id AS "zoneBoardId", z.deleted_at AS "zoneDeleted",
           d.serial_bus AS "serialBus", d.expander_board AS "expanderBoard", d.port
         FROM devices d LEFT JOIN boards b ON b.id = d.board_id
@@ -771,7 +771,7 @@ export async function createServer(
     {
       if(body.measurement !== undefined)
         return reply.code(400).send({ error: { code: "validation", message: "Moisture sensor test does not accept a measurement" } });
-      if(device.plantNumber === null || device.plantDeleted)
+      if(!device.plantId || device.plantNumber === null || device.plantDeleted)
         return reply.code(409).send({ error: { code: "unassigned", message: "Moisture sensor is not assigned to an active plant" } });
       if(device.boardType !== "plant" || device.plantBoardId !== device.deviceBoardId ||
         device.recordedBoard !== device.boardName || !Number.isSafeInteger(device.plantNumber) || device.plantNumber < 0)
@@ -799,7 +799,7 @@ export async function createServer(
     try
     {
       const result = await requestParserTest(parserDiagnostics.url, parserDiagnostics.secret, device.boardName,
-        command.slice(0, -1), device.deviceBoardId);
+        command.slice(0, -1), device.deviceBoardId, device.type === "moisture_sensor" ? device.plantId ?? undefined : undefined);
       return reply.code(parserTestStatus(result)).send(result);
     }
     catch(error) { return parserRequestFailure(request, reply, error, "device test"); }

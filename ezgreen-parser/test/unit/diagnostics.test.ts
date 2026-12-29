@@ -104,6 +104,15 @@ describe("parser diagnostics API", () =>
         method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1", boardId: "42" }),
       })).status).toBe(200);
       expect(test).toHaveBeenLastCalledWith("plant", "sp;1", "42");
+      test.mockResolvedValueOnce({ status: "reply", message: { kind: "plantMoisture", plant: 1 } });
+      expect((await fetch(url, {
+        method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1", boardId: "42", plantId: "7" }),
+      })).status).toBe(200);
+      expect(test).toHaveBeenLastCalledWith("plant", "sp;1", "42", "7");
+      for(const payload of [
+        { board: "plant", command: "sp;1", plantId: "7" },
+        { board: "plant", command: "sp;1", boardId: "42", plantId: "0" },
+      ]) expect((await fetch(url, { method: "POST", headers, body: JSON.stringify(payload) })).status).toBe(400);
       for(const boardId of ["0", "01", "9223372036854775808", 42, null])
         expect((await fetch(url, { method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1", boardId }) })).status)
           .toBe(400);
@@ -113,7 +122,7 @@ describe("parser diagnostics API", () =>
       expect((await fetch(url, { method: "POST", headers, body: JSON.stringify({ board: "plant", command: "sp;1", extra: true }) })).status)
         .toBe(400);
       expect((await fetch(url, { method: "POST", headers, body: "x".repeat(4097) })).status).toBe(413);
-      expect(test).toHaveBeenCalledTimes(4);
+      expect(test).toHaveBeenCalledTimes(5);
     }
     finally
     {

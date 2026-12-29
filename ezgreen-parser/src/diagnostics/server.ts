@@ -189,9 +189,11 @@ export function createDiagnosticsServer(
     }
     try
     {
-      const result = value.boardId === undefined
-        ? await handlers.test(value.board, value.command)
-        : await handlers.test(value.board, value.command, value.boardId);
+      const result = value.plantId !== undefined
+        ? await handlers.test(value.board, value.command, value.boardId, value.plantId)
+        : value.boardId !== undefined
+          ? await handlers.test(value.board, value.command, value.boardId)
+          : await handlers.test(value.board, value.command);
       const status = result.status === "timeout" ? 504 : result.status === "disconnected" ? 409 :
         result.status === "boardError" ? 422 : 200;
       response.writeHead(status);
@@ -207,20 +209,21 @@ export function createDiagnosticsServer(
   }
 }
 
-export type TestHandler = (board: string, command: string, boardId?: string) => Promise<BoardTestResult>;
+export type TestHandler = (board: string, command: string, boardId?: string, plantId?: string) => Promise<BoardTestResult>;
 
 class RequestTooLargeError extends Error {}
 
 function isBoardCommand(value: unknown, allowZoneId: boolean): value is {
-  board: string; command: string; boardId?: string; zoneId?: string;
+  board: string; command: string; boardId?: string; zoneId?: string; plantId?: string;
 }
 {
   if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const request = value as { [key: string]: unknown };
   return Object.keys(request).every((key) => key === "board" || key === "command" || key === "boardId" ||
-      (allowZoneId && key === "zoneId")) &&
+      (allowZoneId ? key === "zoneId" : key === "plantId")) &&
     (request.boardId === undefined || validId(request.boardId)) &&
     (request.zoneId === undefined || (allowZoneId && validId(request.boardId) && validId(request.zoneId))) &&
+    (request.plantId === undefined || (!allowZoneId && validId(request.boardId) && validId(request.plantId))) &&
     typeof request.board === "string" && request.board.length > 0 && request.board.length <= 128 &&
     !/[\0\r\n]/.test(request.board) &&
     typeof request.command === "string" && request.command.length > 0 && request.command.length <= 128 &&

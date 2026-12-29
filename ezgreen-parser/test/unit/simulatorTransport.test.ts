@@ -47,8 +47,9 @@ describe("simulator transport", () =>
         .toContainEqual(expect.objectContaining({ kind: "plantMoisture", plantId: "2", message: expect.objectContaining({ value: 2.5 }) })));
       const before = simulator.boards[1].commandHistory().commands.length;
       await expect(collector.test("healthy", "sp;1", "1")).rejects.toMatchObject({ code: "unavailable" });
+      await expect(collector.test("healthy", "sp;1", "2", "1")).rejects.toMatchObject({ code: "unavailable" });
       expect(simulator.boards[1].commandHistory().commands).toHaveLength(before);
-      await expect(collector.test("healthy", "sp;1", "2")).resolves.toMatchObject({
+      await expect(collector.test("healthy", "sp;1", "2", "2")).resolves.toMatchObject({
         status: "reply", message: { kind: "plantMoisture", plant: 1 },
       });
       simulator.boards[0].setSkipCfgok(false);

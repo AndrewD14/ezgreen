@@ -305,7 +305,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     });
   }
 
-  async test(name: string, commandLine: string, expectedBoardId?: string): Promise<BoardTestResult>
+  async test(name: string, commandLine: string, expectedBoardId?: string, expectedPlantId?: string): Promise<BoardTestResult>
   {
     if(this.loadConfiguration && this.initialization.get(name)?.status !== "initialized")
       throw new ParserApiRequestError("unavailable", "Board is not initialized");
@@ -331,6 +331,14 @@ export class Collector extends EventEmitter<CollectorEvents>
       throw new ParserApiRequestError("unavailable", "Watering and tank-level controls are not available");
     const matches = parsed && testReplyMatcher(parsed);
     if(!parsed || !matches) throw new ParserApiRequestError("invalid-command", "Command is not a supported test request");
+    const matchesPlant = (): boolean => {
+      if(expectedPlantId === undefined) return true;
+      const state = this.initialization.get(name);
+      return expectedBoardId !== undefined && parsed.name === "plant.readPlant" &&
+        typeof parsed.args[0] === "number" && state?.device === device && state.status === "initialized" &&
+        state.identities.get(parsed.args[0]) === expectedPlantId;
+    };
+    if(!matchesPlant()) throw new ParserApiRequestError("unavailable", "Plant identity does not match");
 
     let finish!: (result: BoardTestResult) => void;
     let outcome: BoardTestResult | null = null;
@@ -353,14 +361,14 @@ export class Collector extends EventEmitter<CollectorEvents>
     try
     {
       await device.writeLine(commandLine, () =>
-        this.running && !this.maintenanceDisabled.has(name) && this.tests.get(name) === pending && matchesBoard());
+        this.running && !this.maintenanceDisabled.has(name) && this.tests.get(name) === pending && matchesBoard() && matchesPlant());
     }
     catch(error)
     {
-      if(!matchesBoard())
+      if(!matchesBoard() || !matchesPlant())
       {
         if(!outcome) pending.finish({ status: "disconnected" });
-        throw new ParserApiRequestError("unavailable", "Board identity does not match");
+        throw new ParserApiRequestError("unavailable", "Board or plant identity does not match");
       }
       if(outcome) return result;
       if(!device.isOpen)
@@ -372,7 +380,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       throw error;
     }
     const completed = await result;
-    if(!matchesBoard()) throw new ParserApiRequestError("unavailable", "Board identity does not match");
+    if(!matchesBoard() || !matchesPlant()) throw new ParserApiRequestError("unavailable", "Board or plant identity does not match");
     return completed;
   }
 

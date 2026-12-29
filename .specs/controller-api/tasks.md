@@ -381,7 +381,8 @@ reports partial failures (API-015, API-019).
   plant, or a humidity/temperature or luminosity sensor through its active zone,
   with reply, board-error, timeout, and disconnect outcomes. Tests reject
   incomplete sensor hardware locations before contacting the parser and send
-  the expected board ID to guard against same-name replacements. ADMIN can
+  the expected board ID to guard against same-name replacements. Moisture
+  tests also verify the plant ID against the initialized parser snapshot. ADMIN can
   soft-delete a board, atomically detach its devices and sensors, and request
   parser disconnection using its stable board ID. A failed or unconfirmed
   disconnection is reported as a partial failure. Other

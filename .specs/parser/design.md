@@ -252,7 +252,8 @@ or null when unknown). Board status describes the serial connection; a separate
 `initialization` field reports the current initialization phase when known.
 `maintenanceDisabled` reflects the persistent board registry
 and retained errors may already be clear. `POST /internal/test` accepts `board`,
-`command`, and an optional expected `boardId`, validates the command against the board protocol, and waits for its
+`command`, an optional expected `boardId`, and an optional `plantId` with the
+board ID. It validates the command against the board protocol and waits for its
 test result. `POST /internal/command` also accepts an optional `zoneId` with
 `boardId`, validates any canonical command for that board, and returns `{ status: "written" }` only
 after the serial write drains; this is not board confirmation.
@@ -263,6 +264,8 @@ this API, and it must authorize its own callers before forwarding requests.
 Invalid commands return 400; unavailable boards return 409.
 When a test includes a board ID, the parser rejects a mismatch before writing,
 rechecks it at the queued write, and does not report a reply for a replacement board.
+An expected plant ID additionally requires a plant moisture test whose number
+matches that plant in the parser's initialized configuration.
 
 The Controller/API requests a command by stable board name. The parser rejects
 unknown, disconnected, maintenance-disabled, or otherwise unavailable boards

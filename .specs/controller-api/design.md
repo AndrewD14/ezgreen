@@ -440,9 +440,10 @@ Controller checks the active zone and board and sends `st`, `sh`, or `sl` with
 the configured sensor number and database row ID. IDs that cannot be
 represented as safe command integers are rejected rather than rounded. A disabled device or
 board, missing board or hardware location, unassigned sensor, or mismatched assignment is rejected
-before sending. The Controller includes the saved board ID; the parser independently
-rejects an identity mismatch, disconnected, or uninitialized board. This guard
-does not identify a reassigned sensor on the same board. This read-only test
+before sending. The Controller includes the saved board ID and, for moisture
+tests, plant ID; the parser independently rejects an identity mismatch,
+disconnected, or uninitialized board. These guards do not identify a reassigned
+sensor on the same board and plant. This read-only test
 does not stage commands during an outage. Other
 device test actions, other action-to-command mapping, and the developer UI remain
 unimplemented.
