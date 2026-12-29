@@ -2544,11 +2544,14 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         url: `/internal/windows/${board}/move`, headers, payload });
       const temperatures = (payload: object) => app.inject({ method: "POST",
         url: `/internal/windows/${board}/temperatures`, headers, payload });
+      const allModes = (payload: object) => app.inject({ method: "POST",
+        url: "/internal/windows/mode-all", headers, payload });
       expect((await app.inject({ method: "POST", url: `/internal/windows/${board}/mode`,
         payload: { position: "front", automatic: false } })).statusCode).toBe(401);
       expect((await setMode({ position: "front", automatic: "false" })).statusCode).toBe(400);
       expect((await setMode({ position: "unknown", automatic: false })).statusCode).toBe(400);
       expect((await move({ position: "front", action: "invalid" })).statusCode).toBe(400);
+      expect((await allModes({ automatic: true, extra: true })).statusCode).toBe(400);
       expect((await temperatures({ position: "front", openTemperature: 70, closeTemperature: 70 })).statusCode).toBe(400);
       expect((await temperatures({ position: "front", openTemperature: 70.0000001, closeTemperature: 70 })).statusCode).toBe(400);
       expect((await temperatures({ position: "front", openTemperature: 1e100, closeTemperature: 70 })).statusCode).toBe(400);
@@ -2584,6 +2587,34 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         expect(simulator.boards[0].commandHistory().commands.slice(beforeMove).map((entry) => entry.line))
           .toEqual(["am;f;o;0", "am;f;c;0", "sa", `cw;f;${command}`]);
       }
+      const allConfirmed = await allModes({ automatic: true });
+      expect(allConfirmed.statusCode).toBe(200);
+      expect(allConfirmed.json()).toMatchObject({ status: "confirmed", results: [
+        { boardId: board, position: "front", statusCode: 200, result: { status: "confirmed", persisted: true } },
+        { boardId: board, position: "side", statusCode: 200, result: { status: "confirmed", persisted: true } },
+        { boardId: board, position: "top", statusCode: 200, result: { status: "confirmed", persisted: true } },
+      ] });
+      const disabledBoard: string = (await pool.query(`INSERT INTO boards
+        (name, board_type, port_path, baud_rate, maintenance_disabled)
+        VALUES ('window-mode-disabled', 'window', 'window-mode-disabled-port', 1000000, true) RETURNING id`)).rows[0].id;
+      await pool.query("INSERT INTO window_boards (board_id, zone_id, return_to_automatic) VALUES ($1, $2, false)",
+        [disabledBoard, zone]);
+      await pool.query(`INSERT INTO window_settings (board_id, position, automatic_open, automatic_close, open_temperature, close_temperature)
+        VALUES ($1, 'front', true, true, 80, 70)`, [disabledBoard]);
+      windowMode.mockResolvedValueOnce({ status: "unconfirmed", written: 2, writeUncertain: false, reason: "mismatch" });
+      const allPartial = await allModes({ automatic: false });
+      expect(allPartial.statusCode).toBe(207);
+      expect(allPartial.json()).toMatchObject({ status: "partial_failure", results: [
+        { boardId: board, position: "front", statusCode: 502, result: { status: "partial_failure", persisted: true } },
+        { boardId: board, position: "side", statusCode: 200, result: { status: "confirmed", persisted: true } },
+        { boardId: board, position: "top", statusCode: 200, result: { status: "confirmed", persisted: true } },
+        { boardId: disabledBoard, position: "front", statusCode: 409, result: { error: { code: "board-unavailable" } } },
+      ] });
+      expect((await pool.query(`SELECT position, automatic_open, automatic_close FROM window_settings
+        WHERE board_id = $1 ORDER BY position`, [board])).rows)
+        .toEqual(["front", "side", "top"].map((position) => ({ position, automatic_open: false, automatic_close: false })));
+      expect((await pool.query("SELECT automatic_open, automatic_close FROM window_settings WHERE board_id = $1", [disabledBoard])).rows)
+        .toEqual([{ automatic_open: true, automatic_close: true }]);
       windowMove.mockResolvedValueOnce({ status: "unconfirmed", phase: "mode",
         mode: { status: "unconfirmed", written: 2, writeUncertain: false, reason: "mismatch" } });
       const failedMove = await move({ position: "front", action: "open" });

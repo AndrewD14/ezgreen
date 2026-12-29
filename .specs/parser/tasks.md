@@ -294,7 +294,8 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   concurrent commands and tests are rejected while clock synchronization waits.
   The Controller now persists and refreshes per-window modes, and movement
   requests keep the reservation through manual confirmation and command
-  acknowledgement. Bulk mode changes and physical-board validation remain.
+  acknowledgement. The Controller handles bulk mode changes as individual
+  operations. Physical-board validation remains.
 - [ ] **PT-073 Controller event client.** Submit readings, diagnostics,
   connection-state changes, board errors, and command outcomes to the
   Controller/API for validation and persistence. The Controller/API sends

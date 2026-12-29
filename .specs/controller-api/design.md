@@ -480,7 +480,11 @@ remain finite and ordered after conversion to the database's single-precision
 format. It saves the settings, refreshes the full plan, and sends the stored
 values to the parser. `written` means the serial write drained; it does not
 confirm board acceptance. Failed or uncertain sends report a persisted partial
-failure and are not retried automatically. Bulk mode changes remain unimplemented.
+failure and are not retried automatically. `POST /internal/windows/mode-all`
+accepts `automatic` and processes every configured window on active board
+records, returning each board ID, position, HTTP status, and result. It returns
+207 if any result fails and `no_windows` if there are none. Each window is
+committed and confirmed separately; this is not an atomic global change.
 
 `GET /internal/admin/inventory` returns active boards and devices from one
 database read, with hardware details, direct plant or zone assignments, and
