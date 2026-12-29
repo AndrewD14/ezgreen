@@ -43,6 +43,31 @@ function usableSunDay(day: ScheduleSunDay): day is ScheduleSunDay & { sunrise: D
     day.sunrise < day.sunset && localDay(day.sunrise) === day.day && localDay(day.sunset) === day.day;
 }
 
+export function resolveScheduleTimes(
+  schedule: ZoneSchedule, sunDays: readonly ScheduleSunDay[], now: Date, purpose: "initialization" | "daily",
+): { start: [number, number]; end: [number, number]; notice?: string } | { notice: string } | null
+{
+  if(!Number.isFinite(now.getTime())) throw new Error("Invalid schedule date");
+  if(!Number.isSafeInteger(schedule.zone) || schedule.zone < 0) throw new Error("Invalid schedule zone");
+  if(schedule.mode === "manual")
+  {
+    if(purpose === "daily") return null;
+    return { start: manualTime(schedule.manualDayStart), end: manualTime(schedule.manualNightStart) };
+  }
+  const today = localDay(now);
+  const exact = sunDays.find((day) => day.day === today && usableSunDay(day));
+  const fallback = purpose === "initialization"
+    ? sunDays.filter((day) => day.day < today && usableSunDay(day)).sort((a, b) => b.day.localeCompare(a.day))[0]
+    : undefined;
+  const selected = exact ?? fallback;
+  if(!selected || !usableSunDay(selected)) return { notice: `No usable sunrise and sunset for ${today}` };
+  return {
+    start: [selected.sunrise.getHours(), selected.sunrise.getMinutes()],
+    end: [selected.sunset.getHours(), selected.sunset.getMinutes()],
+    ...(selected.day === today ? {} : { notice: `Using sunrise and sunset from ${selected.day} instead of ${today}` }),
+  };
+}
+
 /** Plans commands only; the connection supervisor is responsible for sending and reporting notices. */
 export function planSchedules(
   schedules: readonly ZoneSchedule[],
@@ -52,43 +77,15 @@ export function planSchedules(
 ): SchedulePlan
 {
   if(!Number.isFinite(now.getTime())) throw new Error("Invalid schedule date");
-  const today = localDay(now);
-  const exact = sunDays.find((day) => day.day === today && usableSunDay(day));
-  const fallback = purpose === "initialization"
-    ? sunDays.filter((day) => day.day < today && usableSunDay(day)).sort((a, b) => b.day.localeCompare(a.day))[0]
-    : undefined;
   const plan: SchedulePlan = { commands: [], notices: [] };
 
   for(const schedule of schedules)
   {
-    if(!Number.isSafeInteger(schedule.zone) || schedule.zone < 0) throw new Error("Invalid schedule zone");
-    let start: [number, number];
-    let end: [number, number];
-
-    if(schedule.mode === "manual")
-    {
-      if(purpose === "daily") continue;
-      start = manualTime(schedule.manualDayStart);
-      end = manualTime(schedule.manualNightStart);
-    }
-    else
-    {
-      const selected = exact ?? fallback;
-
-      if(!selected || !usableSunDay(selected))
-      {
-        plan.notices.push({ zone: schedule.zone, type: schedule.type, message: `No usable sunrise and sunset for ${today}` });
-        continue;
-      }
-      if(selected.day !== today)
-      {
-        plan.notices.push({ zone: schedule.zone, type: schedule.type, message: `Using sunrise and sunset from ${selected.day} instead of ${today}` });
-      }
-      start = [selected.sunrise.getHours(), selected.sunrise.getMinutes()];
-      end = [selected.sunset.getHours(), selected.sunset.getMinutes()];
-    }
-
-    const args = [schedule.zone, ...start, ...end] as const;
+    const resolved = resolveScheduleTimes(schedule, sunDays, now, purpose);
+    if(!resolved) continue;
+    if(resolved.notice) plan.notices.push({ zone: schedule.zone, type: schedule.type, message: resolved.notice });
+    if(!("start" in resolved)) continue;
+    const args = [schedule.zone, ...resolved.start, ...resolved.end] as const;
     switch(schedule.type)
     {
       case "temperature": plan.commands.push(formatCommand("environment.temperatureSchedule", ...args)); break;

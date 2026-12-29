@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planSchedules, type ScheduleSunDay, type ZoneSchedule } from "../src/sun/schedules.ts";
+import { planSchedules, resolveScheduleTimes, type ScheduleSunDay, type ZoneSchedule } from "../src/sun/schedules.ts";
 
 const now = new Date(2026, 4, 10, 2, 0);
 const sunDay = (day: string, sunriseHour: number, sunsetHour: number): ScheduleSunDay => {
@@ -15,6 +15,16 @@ const schedules: ZoneSchedule[] = [
 
 describe("schedule planning", () =>
 {
+  it("exposes the same effective manual and fallback times used by board initialization", () =>
+  {
+    expect(resolveScheduleTimes(schedules[1], [], now, "initialization"))
+      .toEqual({ start: [7, 15], end: [20, 45] });
+    expect(resolveScheduleTimes(schedules[0], [sunDay("2026-05-09", 6, 20)], now, "initialization"))
+      .toEqual({ start: [6, 17], end: [20, 42], notice: expect.stringContaining("2026-05-09") });
+    expect(resolveScheduleTimes(schedules[0], [], now, "initialization"))
+      .toEqual({ notice: expect.stringContaining("No usable") });
+  });
+
   it("uses today's local sun times for automatic schedules and manual values only on initialization", () =>
   {
     const days = [sunDay("2026-05-10", 6, 20)];
