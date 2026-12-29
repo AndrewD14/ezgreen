@@ -8,7 +8,8 @@ import { authorize, hasTrustedSecret, validDatabaseId } from "./authorization.ts
 import { databaseConnectionFailure, databaseErrorCode, databaseFailure } from "./errors.ts";
 import { downloadHistory, parseRecentHistoryFilter } from "./history/download.ts";
 import { readParserDiagnostics, type ParserSnapshot } from "./parserDiagnostics.ts";
-import { ParserRequestError, requestParserTest, sendParserCommand, sendParserSchedule, setParserMaintenance, setParserWindowMode, moveParserWindow,
+import { ParserRequestError, requestParserTest, sendParserCommand, sendParserSchedule, clearParserBoardError,
+  setParserMaintenance, setParserWindowMode, moveParserWindow,
   type ParserTestResult } from "./parserClient.ts";
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
@@ -85,8 +86,10 @@ interface ZoneCurrentRow
   boardName: string | null;
   boardDisabled: boolean;
   sensorDisabled: boolean;
+  luminositySensorDisabled: boolean;
   temperature: ZoneCurrentReading | null;
   humidity: ZoneCurrentReading | null;
+  luminosity: ZoneCurrentReading | null;
 }
 
 interface PlantStoredMoisture
@@ -152,12 +155,13 @@ function plantReadingStatus(row: PlantCurrentRow, boards: ParserSnapshot["boards
 }
 
 function zoneReadingLive(
-  row: ZoneCurrentRow, reading: ZoneCurrentReading | null, kind: "zoneTemperature" | "zoneHumidity",
-  boards: ParserSnapshot["boards"] | null,
+  row: ZoneCurrentRow, reading: ZoneCurrentReading | null,
+  kind: "zoneTemperature" | "zoneHumidity" | "zoneLight", boards: ParserSnapshot["boards"] | null,
+  sensorDisabled = row.sensorDisabled,
 ): boolean | null
 {
   if(!reading) return null;
-  if(row.boardDisabled || row.sensorDisabled) return false;
+  if(row.boardDisabled || sensorDisabled) return false;
   if(!boards) return null;
   const board = boards.find((candidate) => candidate.boardId === row.boardId && candidate.device === row.boardName);
   if(!board) return null;
@@ -1956,6 +1960,11 @@ export async function createServer(
               AND d.device_type = 'humidity_temperature_sensor' AND d.deleted_at IS NULL AND d.enabled
               AND d.device_number IS NOT NULL AND d.serial_bus IS NOT NULL
               AND d.expander_board IS NOT NULL AND d.port IS NOT NULL) AS "sensorDisabled",
+          NOT EXISTS (SELECT 1 FROM devices d
+            WHERE d.assigned_zone_id = z.id AND d.board_id = z.board_id
+              AND d.device_type = 'luminosity_sensor' AND d.deleted_at IS NULL AND d.enabled
+              AND d.device_number IS NOT NULL AND d.serial_bus IS NOT NULL
+              AND d.expander_board IS NOT NULL AND d.port IS NOT NULL) AS "luminositySensorDisabled",
           (SELECT json_build_object('value', t.value, 'device', t.device, 'zone', t.zone,
             'receivedAt', t.received_at, 'deviceTime', t.device_time::text)
             FROM temperature t WHERE t.zone_id = z.id AND t.received_at <= transaction_timestamp()
@@ -1963,7 +1972,11 @@ export async function createServer(
           (SELECT json_build_object('value', h.value, 'device', h.device, 'zone', h.zone,
             'receivedAt', h.received_at, 'deviceTime', h.device_time::text)
             FROM humidity h WHERE h.zone_id = z.id AND h.received_at <= transaction_timestamp()
-            ORDER BY h.received_at DESC, h.id DESC LIMIT 1) AS humidity
+            ORDER BY h.received_at DESC, h.id DESC LIMIT 1) AS humidity,
+          (SELECT json_build_object('value', l.value, 'device', l.device, 'zone', l.zone,
+            'receivedAt', l.received_at, 'deviceTime', l.device_time::text)
+            FROM luminosity l WHERE l.zone_id = z.id AND l.received_at <= transaction_timestamp()
+            ORDER BY l.received_at DESC, l.id DESC LIMIT 1) AS luminosity
         FROM zones z LEFT JOIN boards b ON b.id = z.board_id
         WHERE z.deleted_at IS NULL ORDER BY z.id
       `);
@@ -1987,8 +2000,13 @@ export async function createServer(
         zones: rows.map((row) => ({
           id: row.id, name: row.name, number: row.number, boardId: row.boardId, boardName: row.boardName,
           boardDisabled: row.boardDisabled, sensorDisabled: row.sensorDisabled,
+          luminositySensorDisabled: row.luminositySensorDisabled,
           temperature: row.temperature ? { ...row.temperature, live: zoneReadingLive(row, row.temperature, "zoneTemperature", boards) } : null,
           humidity: row.humidity ? { ...row.humidity, live: zoneReadingLive(row, row.humidity, "zoneHumidity", boards) } : null,
+          luminosity: row.luminosity ? {
+            ...row.luminosity,
+            live: zoneReadingLive(row, row.luminosity, "zoneLight", boards, row.luminositySensorDisabled),
+          } : null,
         })),
       };
     }
@@ -2924,6 +2942,162 @@ export async function createServer(
       });
       return rows[0];
     }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
+  app.post<{ Params: { id: string } }>("/internal/device-errors/:id/clear", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid device error ID" } });
+    if(!configurationCache || !parserDiagnostics)
+      return reply.code(503).send({ error: { code: "unavailable", message: "Board error clearing is unavailable" } });
+    type ClearTarget = {
+      id: string; device: string; boardId: string | null;
+      command: string | null; target: { plantId: string } | { zone: number; zoneId: string } | null;
+      source: BoardErrorSource; clearedAt: Date | null;
+    };
+    const loadTarget = async (): Promise<ClearTarget | null> => {
+      const error = (await pool.query<{
+        id: string; device: string; boardId: string | null; boardType: string | null; scope: string; code: string;
+        plant: number | null; pump: number | null; targetType: string | null; targetId: number | null;
+        clearedAt: Date | null; plantId: string | null; zoneId: string | null; zoneNumber: number | null;
+      }>(`
+        SELECT e.id, e.device, b.id::text AS "boardId", b.board_type AS "boardType", e.scope, e.code,
+          e.plant, e.pump, e.target_type AS "targetType", e.target AS "targetId", e.cleared_at AS "clearedAt",
+          p.id::text AS "plantId", z.id::text AS "zoneId", z.zone_number AS "zoneNumber"
+        FROM device_errors e
+        LEFT JOIN boards b ON b.name = e.device AND b.deleted_at IS NULL AND e.received_at >= b.created_at
+        LEFT JOIN plants p ON p.device = e.device AND p.plant = e.plant AND p.deleted_at IS NULL
+          AND (p.board_id IS NULL OR p.board_id = b.id)
+        LEFT JOIN devices d ON d.board_id = b.id AND d.device_number = e.target AND d.deleted_at IS NULL
+          AND d.enabled AND d.device_type = CASE e.target_type
+            WHEN 'fan' THEN 'fan' WHEN 'heater' THEN 'heater' WHEN 'humidifier' THEN 'humidifier'
+            WHEN 'humidityTempSensor' THEN 'humidity_temperature_sensor'
+            WHEN 'luminositySensor' THEN 'luminosity_sensor' WHEN 'light' THEN 'light' END
+        LEFT JOIN zones z ON z.id = d.assigned_zone_id AND z.board_id = b.id AND z.deleted_at IS NULL
+        WHERE e.id = $1::bigint
+      `, [request.params.id])).rows[0];
+      if(!error) return null;
+      const scopes = ["plant", "environment", "window", "board"] as const;
+      const targets: readonly BoardErrorSource["target"][] = [
+        null, "waterLevelSensor", "zone", "fan", "heater", "humidifier", "humidityTempSensor",
+        "luminositySensor", "light",
+      ];
+      const scope = scopes.find((item) => item === error.scope);
+      const targetType = targets.find((item) => item === error.targetType);
+      if(!scope || targetType === undefined || (targetType === null) !== (error.targetId === null)) return null;
+      const source: BoardErrorSource = { board: error.device, scope, code: error.code, plant: error.plant,
+        pump: error.pump, target: targetType, targetId: error.targetId };
+      let command: string | null = null;
+      let target: ClearTarget["target"] = null;
+      if(error.boardType === "plant" && scope === "plant" && error.plant !== null && error.plantId)
+      {
+        command = formatCommand("plant.clearError", error.plant).slice(0, -1);
+        target = { plantId: error.plantId };
+      }
+      const selectors = {
+        fan: "F", humidifier: "H", humidityTempSensor: "h", light: "L", luminositySensor: "l", heater: "T",
+      } as const;
+      if(error.boardType === "environment" && scope === "environment" && targetType && error.targetId !== null &&
+        error.zoneId && error.zoneNumber !== null)
+      {
+        const selector = targetType === "fan" ? selectors.fan : targetType === "humidifier" ? selectors.humidifier :
+          targetType === "humidityTempSensor" ? selectors.humidityTempSensor : targetType === "light" ? selectors.light :
+            targetType === "luminositySensor" ? selectors.luminositySensor : targetType === "heater" ? selectors.heater : null;
+        if(selector)
+        {
+          command = formatCommand("environment.clearError", selector, error.targetId).slice(0, -1);
+          target = { zone: error.zoneNumber, zoneId: error.zoneId };
+        }
+      }
+      return { id: error.id, device: error.device, boardId: error.boardId, command, target, source,
+        clearedAt: error.clearedAt };
+    };
+    let initial: ClearTarget | null;
+    try { initial = await loadTarget(); }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    if(!initial) return reply.code(404).send({ error: { code: "not_found", message: "Device error not found" } });
+    if(initial.clearedAt) return { id: initial.id, status: "already_cleared", clearedAt: initial.clearedAt };
+    if(!initial.command || !initial.boardId || !initial.target)
+      return reply.code(409).send({ error: { code: "not_clearable", message: "This board error has no supported clear command" } });
+    const change = async (): Promise<FastifyReply> => {
+      let current: ClearTarget | null;
+      try { current = await loadTarget(); }
+      catch(error)
+      {
+        await databaseFailure(request, reply, error);
+        return reply;
+      }
+      if(!current) return reply.code(404).send({ error: { code: "not_found", message: "Device error not found" } });
+      if(current.clearedAt) return reply.send({ id: current.id, status: "already_cleared", clearedAt: current.clearedAt });
+      if(current.boardId !== initial.boardId || current.command !== initial.command ||
+        JSON.stringify(current.source) !== JSON.stringify(initial.source))
+        return reply.code(409).send({ error: { code: "conflict", message: "Board error identity changed" } });
+      if(!current.boardId || !current.command || !current.target)
+        return reply.code(409).send({ error: { code: "not_clearable", message: "This board error has no supported clear command" } });
+      try
+      {
+        const board = (await pool.query<{ enabled: boolean; maintenanceDisabled: boolean }>(
+          "SELECT enabled, maintenance_disabled AS \"maintenanceDisabled\" FROM boards WHERE id = $1::bigint AND deleted_at IS NULL",
+          [current.boardId])).rows[0];
+        if(!board?.enabled || board.maintenanceDisabled)
+          return reply.code(409).send({ error: { code: "board_unavailable", message: "Board is disabled or in maintenance" } });
+        await clearParserBoardError(parserDiagnostics.url, parserDiagnostics.secret,
+          current.device, current.boardId, current.command, current.target);
+      }
+      catch(error)
+      {
+        request.log.warn({ code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN",
+          detail: error instanceof Error ? error.message : String(error) },
+          "Board error clear was not confirmed");
+        return reply.code(502).send({ status: "partial_failure", persisted: false,
+          error: { code: "parser", message: "Board error clear was not confirmed" } });
+      }
+      const client = await pool.connect();
+      let transaction = false;
+      let discard = false;
+      try
+      {
+        await client.query("BEGIN");
+        transaction = true;
+        const cleared = await client.query<{ clearedAt: Date }>(`
+          UPDATE device_errors SET cleared_at = now()
+          WHERE id = $1::bigint AND cleared_at IS NULL RETURNING cleared_at AS "clearedAt"
+        `, [current.id]);
+        if(!cleared.rows[0])
+          throw new Error("Board acknowledged clear but the device error row changed");
+        const alert = await client.query(`UPDATE alerts SET closed_at = now(), closing_reason = 'board_error_cleared'
+          WHERE parser_error_source = $1::jsonb AND board_id = $2::bigint AND closed_at IS NULL`,
+        [JSON.stringify(current.source), current.boardId]);
+        await client.query("COMMIT");
+        transaction = false;
+        void topicHub.publish(alert.rowCount ? ["alert", ...boardAlertTopics(current.source.scope)] : ["alert"])
+          .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish cleared board error"));
+        return reply.send({ id: current.id, status: "cleared", clearedAt: cleared.rows[0].clearedAt });
+      }
+      catch(error)
+      {
+        discard = true;
+        if(transaction)
+        {
+          try { await client.query("ROLLBACK"); }
+          catch(rollbackError) { request.log.error({ err: rollbackError }, "Board error clear rollback failed"); }
+        }
+        request.log.error({ code: databaseErrorCode(error) }, "Board acknowledged error clear but persistence failed");
+        return reply.code(503).send({ status: "partial_failure", persisted: null,
+          error: { code: "database_unavailable", message: "Board accepted the clear, but its result could not be saved" } });
+      }
+      finally { client.release(discard); }
+    };
+    try { return await configurationCache.withBoardLock(initial.boardId, change); }
     catch(error)
     {
       await databaseFailure(request, reply, error);

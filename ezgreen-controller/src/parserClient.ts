@@ -108,7 +108,8 @@ export async function requestParserTest(
 }
 
 async function postParserOperation(
-  baseUrl: URL, secret: string, route: "command" | "maintenance" | "window-mode" | "window-move" | "schedule", body: object,
+  baseUrl: URL, secret: string,
+  route: "command" | "maintenance" | "window-mode" | "window-move" | "schedule" | "clear-error", body: object,
   timeout = 5000,
 ): Promise<{ response: Response; body: Record<string, unknown> }>
 {
@@ -229,6 +230,17 @@ export async function sendParserSchedule(
     { board, boardId, zoneId, command, day }, 65000);
   if(response.status === 200 && body.status === "confirmed") return;
   throwParserRejection(body, "Parser schedule outcome is unavailable");
+}
+
+export async function clearParserBoardError(
+  baseUrl: URL, secret: string, board: string, boardId: string, command: string,
+  target: { plantId: string } | { zone: number; zoneId: string },
+): Promise<void>
+{
+  const { response, body } = await postParserOperation(baseUrl, secret, "clear-error",
+    { board, boardId, command, ...target }, 65000);
+  if(response.status === 200 && body.status === "confirmed") return;
+  throwParserRejection(body, "Parser board error clear outcome is unavailable");
 }
 
 export async function setParserMaintenance(

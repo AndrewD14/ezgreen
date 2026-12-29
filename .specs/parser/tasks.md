@@ -317,11 +317,12 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   whether it has connected since start-up, and the latest message per
   source, where a source's error stays shown until it clears (PAR-025).
   Report the Controller/API link status (PAR-027). The collector now separately retains
-  reported errors by parsed source and code across normal readings and
-  disconnects. It does not yet know when an error clears, and error details
-  without parsed source fields cannot identify distinct sources. The opt-in
+  reported   errors by parsed source and code across normal readings and
+  disconnects. Confirmed plant and environmental clear commands remove the
+  matching source from the diagnostic snapshot; error details without parsed
+  source fields cannot identify distinct sources. The opt-in
   local API now exposes Controller/API link status rather than parser database
-  state. Initialization phase is exposed; clear handling remains. `dfcfg` and
+  state. Initialization phase is exposed. `dfcfg` and
   `cfgok` are retained as the latest reported configuration status.
 - [ ] **PT-075 Remove parser-owned recovery files.** Remove the parser's local
   recovery journal and queue. During a PostgreSQL outage, the Controller/API

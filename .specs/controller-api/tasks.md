@@ -243,7 +243,8 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   separate from desired settings. Last stored fan, heater, humidifier, and light
   states are returned per captured zone with their source board and timestamps;
   the last stored temperature, humidity, and luminosity are also returned per
-  captured zone. Reading liveness is explicitly unknown.
+  captured zone, with dashboard luminosity now included. Reading liveness is
+  explicitly unknown when diagnostics cannot establish it.
   The current command reference documents no zone-light on/off report, so live
   light state cannot be inferred from its mode or schedule.
   Request-time parser diagnostics provide connection and initialization
@@ -403,7 +404,12 @@ reports partial failures (API-015, API-019).
 - [ ] **CT-047 Alerts.** Acknowledge alerts and clear board errors, sending
   the board's clear-error command (WEB-061).
   Progress: either role can acknowledge an alert idempotently without closing
-  it and signals the internal alert topic. Board-error clearing remains.
+  it and signals the internal alert topic. The authenticated clear endpoint
+  now resolves supported plant and environmental error targets, guards board
+  and resource identity, waits for parser/board acknowledgement, persists the
+  clear, and closes the matching alert. Parser and PostgreSQL simulator tests
+  cover the successful and unsupported-target paths. Website/mobile controls
+  and physical-board validation remain.
 - [ ] **CT-048 Boards and devices.** Developers only: add, edit, enable,
   disable, and remove boards and devices; board disable and enable through
   the parser's maintenance operation; board removal flags its devices as

@@ -411,9 +411,10 @@ reason, gap, chunk size, and receipt time. A `nextBefore` ID locates the next
 page using the cursor record's full database timestamp; it must exist and
 match the optional board filter. Stored bytes are UTF-8 of the
 parser's decoded line, not necessarily original serial bytes.
-Error records contain stored clear timestamps, but null does not confirm an
-error is still active; clearing is not implemented. This recent view does not
-provide complete error-history pagination.
+Error records contain stored clear timestamps; null does not confirm an error
+is still active. A clear timestamp is written only after the parser confirms
+the board command. This recent view does not provide complete error-history
+pagination.
 
 `GET /internal/admin/diagnostics/live` checks ADMIN on each request and
 retrieves the parser's opt-in read-only snapshot with a separate
@@ -565,7 +566,8 @@ greenhouse-wide average. Clients label each zone's line and can expand or
 collapse history. The combined dashboard read and client presentation remain.
 
 `GET /internal/dashboard/zones` returns each active zone's latest stored
-temperature and humidity with board and sensor disabled flags. `live` is
+temperature, humidity, and luminosity with separate climate- and luminosity-
+sensor disabled flags. `live` is
 true only when parser diagnostics confirm an initialized active connection,
 the stored value arrived after that connection began, and the parser's latest
 observed value matches. It is false for unavailable sources and null when
@@ -734,9 +736,18 @@ The board-error handler creates one open alert per source and does not reopen
 one for a report dated before its recorded closure. A new plant error signals
 `alert`, `plant`, and `dashboard`; a new environment or window error signals
 `alert` and `environment`. Narrow plant-error topics remain unimplemented
-because historical board assignments are not reliably identifiable. Error
-clearing remains unimplemented; concurrent clearing must be coordinated with
-error processing.
+because historical board assignments are not reliably identifiable.
+`POST /internal/device-errors/{id}/clear` is available to either role for a
+supported plant or environment device error. The Controller rechecks the
+current board and target under its per-board configuration lock, asks the
+parser to clear the matching board error, then transactionally records the
+clear timestamp and closes only the matching open board alert. The parser
+requires the initialized board and plant/zone identity to match and waits for
+board acknowledgement before removing matching reported errors from its
+diagnostic snapshot. A parser rejection leaves the database unchanged; a
+database failure after board acknowledgement returns an explicit partial
+failure. Concurrent and repeated clears are idempotent. User-facing controls
+remain a website/mobile integration task.
 
 When reconciliation is first enabled, begin generating board-error alerts
 from new reports; leave older reports in diagnostic history rather than

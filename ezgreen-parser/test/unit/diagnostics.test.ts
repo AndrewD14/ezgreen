@@ -199,6 +199,37 @@ describe("parser diagnostics API", () =>
     finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
   });
 
+  it("authenticates and validates acknowledged board error clears", async () =>
+  {
+    const clearError = vi.fn(async () => {});
+    const server = createDiagnosticsServer(secret, () => ({ boards: [], controllerState: null }), { clearError });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const url = `http://127.0.0.1:${address.port}/internal/clear-error`;
+    const headers = { "x-ezgreen-parser-api-secret": secret, "content-type": "application/json" };
+    const send = (body: object, requestHeaders = headers) =>
+      fetch(url, { method: "POST", headers: requestHeaders, body: JSON.stringify(body) });
+    try
+    {
+      const plant = { board: "plant", boardId: "7", command: "ce;1", plantId: "9" };
+      expect((await send(plant, { ...headers, "x-ezgreen-parser-api-secret": "wrong" })).status).toBe(401);
+      expect((await send(plant)).status).toBe(200);
+      expect(clearError).toHaveBeenLastCalledWith("plant", "7", "ce;1", "9", undefined, undefined);
+      const zone = { board: "environment", boardId: "7", command: "ce;h;1", zone: 2, zoneId: "10" };
+      expect((await send(zone)).status).toBe(200);
+      expect(clearError).toHaveBeenLastCalledWith("environment", "7", "ce;h;1", undefined, 2, "10");
+      for(const invalid of [
+        { ...plant, boardId: "0" }, { ...plant, plantId: "01" }, { ...plant, zone: 2, zoneId: "10" },
+        { ...zone, zone: -1 }, { ...zone, zoneId: "0" }, { ...zone, plantId: "9" },
+        { ...zone, extra: true }, { ...zone, command: "ce;z;2" },
+      ]) expect((await send(invalid)).status).toBe(400);
+      expect(clearError).toHaveBeenCalledTimes(2);
+    }
+    finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
+  });
+
   it("validates window movements and reports unconfirmed operations", async () =>
   {
     const windowMove = vi.fn()

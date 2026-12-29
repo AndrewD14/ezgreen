@@ -267,8 +267,8 @@ separate random secret from `PARSER_NOTIFICATION_SECRET`. It returns `boards`
 from the collector snapshot and `controllerState` (`connected`, `disconnected`,
 or null when unknown). Board status describes the serial connection; a separate
 `initialization` field reports the current initialization phase when known.
-`maintenanceDisabled` reflects the persistent board registry
-and retained errors may already be clear. `POST /internal/test` accepts `board`,
+`maintenanceDisabled` reflects the persistent board registry.
+`POST /internal/test` accepts `board`,
 `command`, an optional expected `boardId`, and an optional `plantId` with the
 board ID. It validates the command against the board protocol and waits for its
 test result. `POST /internal/command` also accepts an optional `zoneId` or
@@ -280,7 +280,7 @@ The zone guard permits manual zone controls, automatic flags, and zone
 temperature, humidity, light, and interval settings only for the matching
 initialized zone.
 `POST /internal/maintenance` accepts `board`, `disabled`, and an optional `boardId` and waits
-for the parser to close or reopen the board connection. All three POST routes
+for the parser to close or reopen the board connection. These POST routes
 require JSON and the same API secret. Only the trusted controller should call
 this API, and it must authorize its own callers before forwarding requests.
 Invalid commands return 400; unavailable boards return 409.
@@ -288,6 +288,10 @@ When a test includes a board ID, the parser rejects a mismatch before writing,
 rechecks it at the queued write, and does not report a reply for a replacement board.
 An expected plant ID additionally requires a plant moisture test whose number
 matches that plant in the parser's initialized configuration.
+`POST /internal/clear-error` accepts a board ID, a supported clear command, and
+the matching initialized plant or zone identity. It serializes against other
+board operations, waits for the board acknowledgement, and removes matching
+reported errors from the parser's diagnostic snapshot only after confirmation.
 `POST /internal/window-mode` accepts a board name and ID, one position
 (`f`, `s`, or `t`), and an `automatic` boolean. It reserves that board,
 waits for earlier replies, writes and acknowledges both `am` settings in
@@ -371,8 +375,8 @@ Expose per-board state, current port path, whether it has connected since
 parser start, latest message per source, and source errors until cleared.
 The current collector snapshot keeps reported errors separately by parsed
 source and code, including across disconnects, while clearing ordinary
-readings on disconnect. Error-clear handling is not implemented, so these
-reports can be stale and are not confirmed active errors. Unstructured error
+readings on disconnect. A confirmed clear command removes reports for that
+plant or environmental device; other source errors remain. Unstructured error
 details do not identify separate sources.
 Submit connect/disconnect events and malformed input with raw control
 characters, reason, timing, port path, and chunk size. Report the

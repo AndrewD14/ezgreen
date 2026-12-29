@@ -481,6 +481,23 @@ describe("simulator transport", () =>
         scheduleObservation: expect.objectContaining({ generation: manualGeneration, temperatures: [
           { zone: 1, zoneId: "10", dayStart: 540, nightStart: 1260 },
         ] }) }));
+      for(const line of ["E024;1", "E025;1"])
+      {
+        const response = await fetch(`http://127.0.0.1:${simulator.port}/boards/environment/action`, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "send", line }),
+        });
+        expect(response.status).toBe(200);
+      }
+      await vi.waitFor(() => expect(collector.snapshot()[0].errors).toHaveLength(2));
+      await collector.clearBoardError("environment", "1", "ce;h;1", undefined, 1, "10");
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("ce;h;1");
+      expect(collector.snapshot()[0].errors.map((record) => record.message)).toEqual([
+        expect.objectContaining({ code: "E025", target: "luminositySensor", targetId: 1 }),
+      ]);
+      await expect(collector.clearBoardError("environment", "1", "ce;h;1", undefined, 1, "11"))
+        .rejects.toMatchObject({ code: "unavailable" });
+      await expect(collector.clearBoardError("environment", "1", "ce;z;1", undefined, 1, "10"))
+        .rejects.toMatchObject({ code: "invalid-command" });
       await collector.command("environment", "Tt;1;10;0;22;0", "1");
       expect(collector.snapshot()[0].scheduleGeneration).toBeNull();
       await collector.syncDailySchedules();

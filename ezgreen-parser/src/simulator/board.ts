@@ -342,6 +342,9 @@ export class SimulatedBoard
         if(!this.plants.delete(id)) this.output(`P001;${id}`);
         break;
       }
+      case "plant.clearError":
+      case "environment.clearError":
+        break;
       case "plant.deviceInfo":
       {
         const kind = stringArg(command, 0);

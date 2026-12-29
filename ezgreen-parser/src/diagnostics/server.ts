@@ -51,6 +51,7 @@ export interface ParserApiHandlers
   test?: TestHandler;
   command?: (board: string, command: string, boardId?: string, zoneId?: string, plantId?: string) => Promise<void>;
   schedule?: (board: string, boardId: string, zoneId: string, command: string, day: string) => Promise<void>;
+  clearError?: (board: string, boardId: string, command: string, plantId?: string, zone?: number, zoneId?: string) => Promise<void>;
   maintenance?: (board: string, disabled: boolean, boardId?: string) => Promise<void>;
   windowMode?: (board: string, boardId: string, position: "f" | "s" | "t", automatic: boolean,
     guard?: ScheduleGuard) => Promise<WindowModeResult>;
@@ -104,7 +105,7 @@ export function createDiagnosticsServer(
     }
     if(request.method !== "POST" ||
       !["/internal/test", "/internal/command", "/internal/maintenance", "/internal/window-mode", "/internal/window-move",
-        "/internal/schedule"].includes(request.url ?? ""))
+        "/internal/schedule", "/internal/clear-error"].includes(request.url ?? ""))
     {
       request.resume();
       response.writeHead(404);
@@ -155,6 +156,30 @@ export function createDiagnosticsServer(
       try
       {
         await handlers.schedule(value.board, value.boardId, value.zoneId, value.command, value.day);
+        response.writeHead(200);
+        response.end(JSON.stringify({ status: "confirmed" }));
+      }
+      catch(error) { sendCommandError(response, error); }
+      return;
+    }
+    if(request.url === "/internal/clear-error")
+    {
+      if(!isClearErrorRequest(value))
+      {
+        response.writeHead(400);
+        response.end(JSON.stringify({ error: "Invalid board error clear request" }));
+        return;
+      }
+      if(!handlers.clearError)
+      {
+        response.writeHead(503);
+        response.end(JSON.stringify({ error: "Board error clear API unavailable" }));
+        return;
+      }
+      try
+      {
+        await handlers.clearError(value.board, value.boardId, value.command,
+          value.plantId, value.zone, value.zoneId);
         response.writeHead(200);
         response.end(JSON.stringify({ status: "confirmed" }));
       }
@@ -290,6 +315,25 @@ export function createDiagnosticsServer(
 export type TestHandler = (board: string, command: string, boardId?: string, plantId?: string) => Promise<BoardTestResult>;
 
 class RequestTooLargeError extends Error {}
+
+function isClearErrorRequest(value: unknown): value is {
+  board: string; boardId: string; command: string; plantId?: string; zone?: number; zoneId?: string;
+}
+{
+  if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const request = value as { [key: string]: unknown };
+  const hasPlant = request.plantId !== undefined;
+  const hasZone = request.zone !== undefined || request.zoneId !== undefined;
+  return Object.keys(request).every((key) =>
+    ["board", "boardId", "command", "plantId", "zone", "zoneId"].includes(key)) &&
+    isBoardCommand({ board: request.board, boardId: request.boardId, command: request.command }, false) &&
+    validId(request.boardId) && !hasPlant !== !hasZone &&
+    typeof request.command === "string" &&
+    (hasPlant ? /^ce;\d+$/.test(request.command) : /^ce;[FHhLlT];\d+$/.test(request.command)) &&
+    (!hasPlant || validId(request.plantId)) &&
+    (!hasZone || (validId(request.zoneId) && typeof request.zone === "number" &&
+      Number.isSafeInteger(request.zone) && request.zone >= 0));
+}
 
 function isScheduleRequest(value: unknown): value is {
   board: string; boardId: string; zoneId: string; command: string; day: string;

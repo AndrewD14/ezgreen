@@ -3300,6 +3300,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     await pool.query(`INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start)
       VALUES ($1, 'temperature', 'manual', '06:00', '18:00'), ($1, 'humidity', 'manual', '06:00', '18:00'),
         ($1, 'light', 'manual', '06:00', '18:00')`, [zone]);
+    await pool.query(`INSERT INTO devices
+      (name, device_type, board_id, device_number, assigned_zone_id, sensor_model, serial_bus, expander_board, port)
+      VALUES ('zone-auto-humidity', 'humidity_temperature_sensor', $1, 2, $2, 'dht22', 1, 1, 2)`, [board, zone]);
     const today = localDay(new Date());
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
@@ -3316,7 +3319,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     const parserSecret = "p".repeat(32);
     const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
       { command: (name, line, boardId, zoneId) => collector.command(name, line, boardId, zoneId),
-        schedule: (name, boardId, zoneId, line, day) => collector.setZoneSchedule(name, boardId, zoneId, line, day) });
+        schedule: (name, boardId, zoneId, line, day) => collector.setZoneSchedule(name, boardId, zoneId, line, day),
+        clearError: (name, boardId, line, plantId, zoneNumber, zoneId) =>
+          collector.clearBoardError(name, boardId, line, plantId, zoneNumber, zoneId) });
     parser.listen(0, "127.0.0.1");
     await once(parser, "listening");
     const address = parser.address();
@@ -3342,6 +3347,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       });
       const schedule = (id: string, payload: object) => app.inject({
         method: "PUT", url: `/internal/zones/${id}/schedule`, headers, payload,
+      });
+      const clearBoardError = (id: string) => app.inject({
+        method: "POST", url: `/internal/device-errors/${id}/clear`, headers,
       });
       const scheduleStatuses = vi.fn();
       const statusRecords: ReturnType<EventProcessor["dailyScheduleStatus"]>[] = [];
@@ -3434,6 +3442,28 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         .toEqual([{ mode: "automatic", day: "07:10:00", night: "20:15:00" }]);
       expect((await schedule(zone, { type: "humidity", mode: "manual" })).statusCode).toBe(200);
       expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("Ht;7;7;10;20;15");
+      const errorSource = { board: "zone-auto-board", scope: "environment", code: "E024",
+        plant: null, pump: null, target: "humidityTempSensor", targetId: 2 };
+      const deviceError: string = (await pool.query(`INSERT INTO device_errors
+        (device, scope, code, description, target_type, target)
+        VALUES ('zone-auto-board', 'environment', 'E024', 'Unable to read humidity/temperature sensor',
+          'humidityTempSensor', 2) RETURNING id`)).rows[0].id;
+      const boardAlert: string = (await pool.query(`INSERT INTO alerts
+        (kind, category, message, board_id, parser_error_source)
+        VALUES ('board', 'reading_errors', 'sensor read failed', $1, $2::jsonb) RETURNING id`,
+      [board, JSON.stringify(errorSource)])).rows[0].id;
+      const clearedError = await clearBoardError(deviceError);
+      expect(clearedError.statusCode).toBe(200);
+      expect(clearedError.json()).toMatchObject({ id: deviceError, status: "cleared", clearedAt: expect.any(String) });
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("ce;h;2");
+      expect((await pool.query("SELECT cleared_at IS NOT NULL AS cleared FROM device_errors WHERE id = $1", [deviceError])).rows)
+        .toEqual([{ cleared: true }]);
+      expect((await pool.query("SELECT closed_at IS NOT NULL AS closed, closing_reason FROM alerts WHERE id = $1",
+        [boardAlert])).rows).toEqual([{ closed: true, closing_reason: "board_error_cleared" }]);
+      expect((await clearBoardError(deviceError)).json()).toMatchObject({ id: deviceError, status: "already_cleared" });
+      const unsupportedError: string = (await pool.query(`INSERT INTO device_errors (device, scope, code, description)
+        VALUES ('zone-auto-board', 'environment', 'E022', 'Heating temperature invalid') RETURNING id`)).rows[0].id;
+      expect((await clearBoardError(unsupportedError)).statusCode).toBe(409);
       await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
         VALUES ($1::date - 1, 41.654321, -72.654321, $2, '+00:00', 'normal',
           (($1::date - 1)::timestamp + interval '6 hours') AT TIME ZONE $2,
@@ -4687,7 +4717,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const second: string = zones.rows.find((row) => row.name === "dashboard-second").id;
       await pool.query(`INSERT INTO devices
         (name, device_type, board_id, assigned_zone_id, device_number, serial_bus, expander_board, port, enabled)
-        VALUES ('dashboard-sensor', 'humidity_temperature_sensor', $1, $2, 1, 1, 1, 1, true)`, [board, zone]);
+        VALUES ('dashboard-climate-sensor', 'humidity_temperature_sensor', $1, $2, 1, 1, 1, 1, true),
+          ('dashboard-light-sensor', 'luminosity_sensor', $1, $2, 2, 1, 1, 2, true)`, [board, zone]);
       const connectedAt = new Date(Date.now() - 15000);
       const receivedAt = new Date(Date.now() - 10000);
       await pool.query(`INSERT INTO temperature (device, zone, zone_id, value, device_time, received_at)
@@ -4696,6 +4727,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
           ('dashboard-zone-board', 1, NULL, 100, 3, $3)`, [zone, second, receivedAt]);
       await pool.query(`INSERT INTO humidity (device, zone, zone_id, value, device_time, received_at)
         VALUES ('dashboard-zone-board', 1, $1, 45, 1, $2)`, [zone, receivedAt]);
+      await pool.query(`INSERT INTO luminosity (device, zone, zone_id, value, device_time, received_at)
+        VALUES ('dashboard-zone-board', 1, $1, 275, 1, $2)`, [zone, receivedAt]);
       const reading = (line: string): ReadingRecord => {
         const message = parseMessage(line);
         return { device: "dashboard-zone-board", key: messageKey(message), kind: message.kind,
@@ -4704,7 +4737,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       boards.push({ device: "dashboard-zone-board", boardId: board, path: "dashboard-zone-port",
         status: "connected", wasConnected: true, connectedAt, maintenanceDisabled: false,
         initialization: "initialized", outputStatus: "normal",
-        readings: [reading("gZ;1;7212;1"), reading("gH;1;4500;1")], errors: [] });
+        readings: [reading("gZ;1;7212;1"), reading("gH;1;4500;1"), reading("gL;1;27500;1")], errors: [] });
       const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
       const url = "/internal/dashboard/zones";
       expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
@@ -4720,9 +4753,11 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         name: "dashboard-first", boardDisabled: false, sensorDisabled: false,
         temperature: expect.objectContaining({ value: 72.12, live: true }),
         humidity: expect.objectContaining({ value: 45, live: true }),
+        luminosity: expect.objectContaining({ value: 275, live: true }),
       }));
       expect(result.zones.find((item: { id: string }) => item.id === second)).toEqual(expect.objectContaining({
-        sensorDisabled: true, temperature: expect.objectContaining({ value: 90, live: false }), humidity: null,
+        sensorDisabled: true, luminositySensorDisabled: true,
+        temperature: expect.objectContaining({ value: 90, live: false }), humidity: null, luminosity: null,
       }));
       boards[0].readings[0] = { ...reading("gZ;1;7212;2"), receivedAt: new Date(Date.now() - 5000) };
       result = await get();
@@ -4742,10 +4777,10 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       result = await get();
       expect(first().humidity.live).toBe(false);
       boards[0].status = "connected";
-      await pool.query("UPDATE devices SET enabled = false WHERE name = 'dashboard-sensor'");
+      await pool.query("UPDATE devices SET enabled = false WHERE name = 'dashboard-climate-sensor'");
       result = await get();
       expect(first()).toEqual(expect.objectContaining({ sensorDisabled: true, humidity: expect.objectContaining({ live: false }) }));
-      await pool.query("UPDATE devices SET enabled = true WHERE name = 'dashboard-sensor'");
+      await pool.query("UPDATE devices SET enabled = true WHERE name = 'dashboard-climate-sensor'");
       parser.closeAllConnections();
       await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
       result = await get();

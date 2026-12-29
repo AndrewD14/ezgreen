@@ -110,7 +110,7 @@ export interface DeviceSnapshot
   outputStatus: "normal" | "warning" | "alert" | null;
   /** Latest non-error reading per key, most recent first. */
   readings: ReadingRecord[];
-  /** Reported errors, which may have cleared since error-clear handling is not implemented. */
+  /** Latest reported errors that have not been explicitly cleared. */
   errors: ReadingRecord[];
 }
 
@@ -790,6 +790,78 @@ export class Collector extends EventEmitter<CollectorEvents>
       const message = error instanceof Error ? error.message : String(error);
       this.emit("dailyScheduleStatus", { device: name, boardId, state: "failed",
         message: message || "Zone schedule update failed", notices: [] });
+      throw error;
+    }
+    finally
+    {
+      if(this.dailyUpdates.get(name) === update) this.dailyUpdates.delete(name);
+      finish();
+    }
+  }
+
+  async clearBoardError(
+    name: string, boardId: string, command: string, plantId?: string, zone?: number, zoneId?: string,
+  ): Promise<void>
+  {
+    const config = this.configs.find((item) => item.name === name);
+    const device = this.devices.get(name);
+    const state = this.initialization.get(name);
+    const parsed = config?.boardType ? parseCommand(config.boardType, command) : null;
+    const plant = parsed?.name === "plant.clearError" ? parsed.args[0] : undefined;
+    const sensorType = parsed?.name === "environment.clearError" ? parsed.args[0] : undefined;
+    const sensor = parsed?.name === "environment.clearError" ? parsed.args[1] : undefined;
+    const validPlant = config?.boardType === "plant" && typeof plant === "number" &&
+      plantId !== undefined && zone === undefined && zoneId === undefined;
+    const validEnvironment = config?.boardType === "environment" &&
+      (sensorType === "F" || sensorType === "H" || sensorType === "h" || sensorType === "L" ||
+        sensorType === "l" || sensorType === "T") && typeof sensor === "number" &&
+      typeof zone === "number" && zoneId !== undefined && plantId === undefined;
+    if(/[\r\n\0]/.test(command) || (!validPlant && !validEnvironment))
+      throw new ParserApiRequestError("invalid-command", "Invalid board error clear command");
+    const matchesTarget = (): boolean => {
+      if(validPlant && typeof plant === "number" && plantId !== undefined)
+        return state?.identities.get(plant) === plantId;
+      if(validEnvironment && typeof zone === "number" && zoneId !== undefined)
+        return state?.zoneIdentities.get(zone) === zoneId;
+      return false;
+    };
+    const matches = (): boolean => this.running && this.devices.get(name) === device &&
+      this.initialization.get(name) === state && state?.status === "initialized" && state.device === device &&
+      state.boardId === boardId && this.configs.find((item) => item.name === name)?.boardId === boardId &&
+      !this.maintenanceDisabled.has(name) && matchesTarget();
+    if(!device?.isOpen || !state || !matches())
+      throw new ParserApiRequestError("unavailable", "Initialized error target is unavailable");
+    if(this.dailyUpdates.has(name) || this.scheduleGuards.has(name) || this.tests.has(name))
+      throw new ParserApiRequestError("busy", "Another board operation is in progress");
+    let finish!: () => void;
+    const update = { done: new Promise<void>((resolve) => { finish = resolve; }) };
+    this.dailyUpdates.set(name, update);
+    let sending = false;
+    try
+    {
+      const receipts = this.receipts.get(name);
+      if(!receipts || receipts.device !== device) throw new Error("Board command receipts are unavailable");
+      await this.waitForReceipts(name, receipts);
+      if(!matches()) throw new Error("Board or error target identity changed");
+      sending = true;
+      await this.initializationExchange(name, state, `${command}\n`, "acknowledged", false, matches);
+      const errors = this.errorsByDevice.get(name);
+      const errorTarget = sensorType === "F" ? "fan" : sensorType === "H" ? "humidifier" :
+        sensorType === "h" ? "humidityTempSensor" : sensorType === "L" ? "light" :
+          sensorType === "l" ? "luminositySensor" : sensorType === "T" ? "heater" : null;
+      for(const [key, record] of errors ?? [])
+      {
+        if(record.message.kind !== "error") continue;
+        const cleared = validPlant
+          ? record.message.scope === "plant" && record.message.plant === plant
+          : validEnvironment && errorTarget !== null && record.message.scope === "environment" &&
+            record.message.targetId === sensor && record.message.target === errorTarget;
+        if(cleared) errors?.delete(key);
+      }
+    }
+    catch(error)
+    {
+      if(sending) this.failInitialization(name, state, error);
       throw error;
     }
     finally
