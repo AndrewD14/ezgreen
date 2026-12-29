@@ -1436,7 +1436,9 @@ export async function createServer(
   });
   const changeWindow = async (
     request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply,
-    position: "front" | "side" | "top", automatic: boolean, action?: "open" | "close" | "stop",
+    position: "front" | "side" | "top",
+    change: { kind: "mode"; automatic: boolean; action?: "open" | "close" | "stop" }
+      | { kind: "temperatures"; open: number; close: number },
   ) => {
     if(!configurationCache)
       return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
@@ -1460,23 +1462,33 @@ export async function createServer(
       if(!target) return reply.code(404).send({ error: { code: "not_found", message: "Configured window not found" } });
       if(!target.enabled || target.maintenanceDisabled)
         return reply.code(409).send({ error: { code: "board-unavailable", message: "Window board is unavailable" } });
+      let storedTemperatures: { open: number; close: number } | null = null;
       try
       {
-        const updated = await pool.query(`
-          UPDATE window_settings ws SET automatic_open = $3, automatic_close = $3, updated_at = now()
+        const updated = await pool.query<{ open: number | null; close: number | null }>(`
+          UPDATE window_settings ws SET ${change.kind === "mode"
+            ? "automatic_open = $3, automatic_close = $3"
+            : "open_temperature = $3, close_temperature = $4"}, updated_at = now()
           FROM boards b WHERE ws.board_id = b.id AND b.id = $1::bigint AND ws.position = $2
             AND b.board_type = 'window' AND b.deleted_at IS NULL AND b.enabled AND NOT b.maintenance_disabled
-          RETURNING ws.board_id
-        `, [boardId, position, automatic]);
+          RETURNING ws.open_temperature AS open, ws.close_temperature AS close
+        `, change.kind === "mode" ? [boardId, position, change.automatic] : [boardId, position, change.open, change.close]);
         if(updated.rowCount !== 1)
           return reply.code(409).send({ error: { code: "board-unavailable", message: "Window board is unavailable" } });
+        if(change.kind === "temperatures")
+        {
+          const row = updated.rows[0];
+          if(!row || row.open === null || row.close === null || !Number.isFinite(row.open) || !Number.isFinite(row.close))
+            throw new Error("Invalid stored window temperatures");
+          storedTemperatures = { open: row.open, close: row.close };
+        }
       }
       catch(error)
       {
         invalidate();
-        request.log.error({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Window mode database outcome is unknown");
+        request.log.error({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Window settings database outcome is unknown");
         return reply.code(503).send({ status: "partial_failure", persisted: null,
-          error: { code: "database_unavailable", message: "Window mode could not be saved or confirmed" } });
+          error: { code: "database_unavailable", message: "Window settings could not be saved or confirmed" } });
       }
       void topicHub.publish(["environment"]).catch((error: unknown) =>
         request.log.error({ err: error }, "Failed to publish window mode refresh"));
@@ -1485,17 +1497,24 @@ export async function createServer(
       {
         request.log.error({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Saved window configuration refresh failed");
         return reply.code(502).send({ status: "partial_failure", persisted: true,
-          error: { code: "configuration", message: "Window mode was saved, but board configuration could not be refreshed" } });
+          error: { code: "configuration", message: "Window settings were saved, but board configuration could not be refreshed" } });
       }
       if(!parserDiagnostics)
         return reply.code(502).send({ status: "partial_failure", persisted: true,
-          error: { code: "parser", message: "Window mode was saved, but parser confirmation is unavailable" } });
+          error: { code: "parser", message: "Window settings were saved, but parser confirmation is unavailable" } });
       try
       {
         const shortPosition = position === "front" ? "f" : position === "side" ? "s" : "t";
-        if(action)
+        if(change.kind === "temperatures")
         {
-          const shortAction = action === "open" ? "o" : action === "close" ? "c" : "s";
+          if(!storedTemperatures) throw new Error("Missing stored window temperatures");
+          await sendParserCommand(parserDiagnostics.url, parserDiagnostics.secret, target.name,
+            formatCommand("window.temperatures", shortPosition, storedTemperatures.open, storedTemperatures.close).slice(0, -1), boardId);
+          return { status: "written", persisted: true };
+        }
+        if(change.action)
+        {
+          const shortAction = change.action === "open" ? "o" : change.action === "close" ? "c" : "s";
           const result = await moveParserWindow(parserDiagnostics.url, parserDiagnostics.secret,
             target.name, boardId, shortPosition, shortAction);
           if(result.status === "accepted") return { status: "accepted", persisted: true, message: result.message };
@@ -1505,7 +1524,7 @@ export async function createServer(
               : "Manual mode was saved, but movement outcome is unknown; do not retry automatically" } });
         }
         const result = await setParserWindowMode(parserDiagnostics.url, parserDiagnostics.secret,
-          target.name, boardId, shortPosition, automatic);
+          target.name, boardId, shortPosition, change.automatic);
         if(result.status === "confirmed") return { status: "confirmed", persisted: true, message: result.message };
         return reply.code(502).send({ status: "partial_failure", persisted: true, confirmation: result,
           error: { code: "parser", message: "Window mode was saved, but the board did not confirm it" } });
@@ -1513,11 +1532,11 @@ export async function createServer(
       catch(error)
       {
         request.log.warn({ code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
-          "Window mode was saved but parser confirmation failed");
+          "Window settings were saved but parser confirmation failed");
         return reply.code(502).send({ status: "partial_failure", persisted: true,
-          error: { code: "parser", message: action
+          error: { code: "parser", message: change.kind === "mode" && change.action
             ? "Manual mode was saved, but movement outcome is unknown; do not retry automatically"
-            : "Window mode was saved, but parser confirmation is unavailable" } });
+            : "Window settings were saved, but parser confirmation is unavailable" } });
       }
     });
   };
@@ -1529,7 +1548,7 @@ export async function createServer(
       (body.position !== "front" && body.position !== "side" && body.position !== "top") ||
       typeof body.automatic !== "boolean")
       return reply.code(400).send({ error: { code: "validation", message: "Invalid window mode" } });
-    return changeWindow(request, reply, body.position, body.automatic);
+    return changeWindow(request, reply, body.position, { kind: "mode", automatic: body.automatic });
   });
   app.post<{ Params: { id: string } }>("/internal/windows/:id/move", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
@@ -1539,7 +1558,21 @@ export async function createServer(
       (body.position !== "front" && body.position !== "side" && body.position !== "top") ||
       (body.action !== "open" && body.action !== "close" && body.action !== "stop"))
       return reply.code(400).send({ error: { code: "validation", message: "Invalid window movement" } });
-    return changeWindow(request, reply, body.position, false, body.action);
+    return changeWindow(request, reply, body.position, { kind: "mode", automatic: false, action: body.action });
+  });
+  app.post<{ Params: { id: string } }>("/internal/windows/:id/temperatures", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const body = request.body;
+    if(!validDatabaseId(request.params.id) || !isRecord(body) || Object.keys(body).length !== 3 ||
+      (body.position !== "front" && body.position !== "side" && body.position !== "top") ||
+      typeof body.openTemperature !== "number" || typeof body.closeTemperature !== "number")
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid window temperatures" } });
+    const open = Math.fround(body.openTemperature);
+    const close = Math.fround(body.closeTemperature);
+    if(!Number.isFinite(open) || !Number.isFinite(close) || open <= close)
+      return reply.code(400).send({ error: { code: "validation", message: "Open temperature must exceed close temperature" } });
+    return changeWindow(request, reply, body.position, { kind: "temperatures", open, close });
   });
   app.post<{ Params: { id: string } }>("/internal/zones/:id/control", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");

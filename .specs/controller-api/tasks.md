@@ -341,7 +341,8 @@ reports partial failures (API-015, API-019).
   `sa`; unconfirmed or uncertain operations report persisted partial failure.
   Open, close, and stop save manual mode and wait for confirmation before
   sending movement; a command acknowledgement does not prove movement
-  completed. All-window mode changes and temperature settings remain.
+  completed. Temperature settings are saved and written to the board without
+  claiming acknowledgement. All-window mode changes remain.
 - [ ] **CT-043 Zones.** Manual control, automatic flags, settings, and
   adding and removing zones and their equipment (WEB-043–045).
   Progress: ADMIN and USER can request manual cooling, heating stages, and

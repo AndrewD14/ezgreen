@@ -473,8 +473,14 @@ position and `action` (`open`, `close`, or `stop`). It saves manual mode and
 refreshes the plan, then asks the parser to confirm manual mode and send the
 movement under one board reservation. `accepted` means the board acknowledged
 the command, not that physical movement completed. If the movement outcome is
-unknown, callers must not automatically retry it. Bulk mode changes and
-temperature editing remain unimplemented.
+unknown, callers must not automatically retry it.
+`POST /internal/windows/{boardId}/temperatures` accepts a position and
+`openTemperature` and `closeTemperature` in Fahrenheit. The values must
+remain finite and ordered after conversion to the database's single-precision
+format. It saves the settings, refreshes the full plan, and sends the stored
+values to the parser. `written` means the serial write drained; it does not
+confirm board acceptance. Failed or uncertain sends report a persisted partial
+failure and are not retried automatically. Bulk mode changes remain unimplemented.
 
 `GET /internal/admin/inventory` returns active boards and devices from one
 database read, with hardware details, direct plant or zone assignments, and

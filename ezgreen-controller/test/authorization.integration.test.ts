@@ -2515,8 +2515,14 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     });
     const windowMove = vi.fn((name: string, boardId: string, position: "f" | "s" | "t", action: "o" | "c" | "s") =>
       collector.windowMove(name, boardId, position, action));
+    const command = vi.fn(async (name: string, line: string, boardId?: string) => {
+      expect((await pool.query(`SELECT open_temperature, close_temperature FROM window_settings
+        WHERE board_id = $1 AND position = 'front'`, [board])).rows[0])
+        .toEqual({ open_temperature: 82.1, close_temperature: 71.1 });
+      await collector.command(name, line, boardId);
+    });
     const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
-      { windowMode, windowMove });
+      { windowMode, windowMove, command });
     parser.listen(0, "127.0.0.1");
     await once(parser, "listening");
     const address = parser.address();
@@ -2536,13 +2542,30 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         url: `/internal/windows/${board}/mode`, headers, payload });
       const move = (payload: object) => app.inject({ method: "POST",
         url: `/internal/windows/${board}/move`, headers, payload });
+      const temperatures = (payload: object) => app.inject({ method: "POST",
+        url: `/internal/windows/${board}/temperatures`, headers, payload });
       expect((await app.inject({ method: "POST", url: `/internal/windows/${board}/mode`,
         payload: { position: "front", automatic: false } })).statusCode).toBe(401);
       expect((await setMode({ position: "front", automatic: "false" })).statusCode).toBe(400);
       expect((await setMode({ position: "unknown", automatic: false })).statusCode).toBe(400);
       expect((await move({ position: "front", action: "invalid" })).statusCode).toBe(400);
+      expect((await temperatures({ position: "front", openTemperature: 70, closeTemperature: 70 })).statusCode).toBe(400);
+      expect((await temperatures({ position: "front", openTemperature: 70.0000001, closeTemperature: 70 })).statusCode).toBe(400);
+      expect((await temperatures({ position: "front", openTemperature: 1e100, closeTemperature: 70 })).statusCode).toBe(400);
       await collector.start();
       await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      const tempResult = await temperatures({ position: "front", openTemperature: 82.1, closeTemperature: 71.1 });
+      expect(tempResult.statusCode).toBe(200);
+      expect(tempResult.json()).toEqual({ status: "written", persisted: true });
+      expect(command).toHaveBeenCalledWith("window-mode-test", "st;f;82.1;71.1", board);
+      expect((await cache.get(board)).commands).toContain("st;f;82.1;71.1\n");
+      await vi.waitFor(() => expect(simulator.boards[0].commandHistory().commands.at(-1)?.line)
+        .toBe("st;f;82.1;71.1"));
+      command.mockRejectedValueOnce(new Error("serial unavailable"));
+      const temperatureFailure = await temperatures({ position: "front", openTemperature: 83, closeTemperature: 72 });
+      expect(temperatureFailure.statusCode).toBe(502);
+      expect(temperatureFailure.json()).toMatchObject({ status: "partial_failure", persisted: true, error: { code: "parser" } });
+      expect((await cache.get(board)).commands).toContain("st;f;83;72\n");
       const before = simulator.boards[0].commandHistory().commands.length;
       const result = await setMode({ position: "front", automatic: false });
       expect(result.statusCode).toBe(200);
