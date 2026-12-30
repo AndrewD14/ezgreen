@@ -331,7 +331,6 @@ export class Collector extends EventEmitter<CollectorEvents>
         initialization.moistureCalibrations.clear();
         initialization.moistureLocations.clear();
       }
-      else if(parsed.name === "plant.testMoistureSensor") initialization.moistureCalibrations.clear();
       else if(parsed.name === "plant.addPlant" || (parsed.name === "plant.updatePlant" && expectedPlantId === undefined) ||
         parsed.name === "plant.removePlant")
       {

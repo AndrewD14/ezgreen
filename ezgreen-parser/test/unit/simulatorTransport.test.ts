@@ -772,6 +772,13 @@ describe("simulator transport", () =>
       await vi.waitFor(() => expect(collector.snapshot()[0].readings)
         .toContainEqual(expect.objectContaining({ kind: "plantMoisture", plantId: "42",
           moistureCalibration: { dry: 1, wet: 2 } })));
+      await collector.command("plant", "cs;m;1;2;3;1", "1");
+      simulator.boards[0].send("pm;1;230;0;43");
+      await vi.waitFor(() => {
+        const latest = collector.snapshot()[0].readings.find((reading) => reading.kind === "plantMoisture");
+        expect(latest).toMatchObject({ plantId: "42", moistureCalibration: { dry: 1, wet: 2 },
+          message: { value: 2.3 } });
+      });
       await expect(collector.command("plant", "up;1;p;1;2;3;1;3;40;70", "1", undefined, "43"))
         .rejects.toMatchObject({ code: "unavailable" });
       await expect(collector.command("plant", "sp;1", "1", undefined, "42"))
