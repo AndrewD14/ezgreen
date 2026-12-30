@@ -723,8 +723,9 @@ serial paths; resource metadata reflects the snapshot's current configuration,
 not historical assignment changes. Moisture rows expose their captured
 `plant_id` and zone measurements their captured `zone_id`, or null when
 unknown; a current assignment must not be used to invent an association.
-Moisture rows include raw `value` in volts and nullable `moisture_percent`
-captured with the reading. Alert rows include `moisture_verified`; for a
+Moisture rows include the reported `sensor_id`, raw `value` in volts, and
+nullable `moisture_percent` captured with the reading. Older rows may lack
+the sensor ID. Alert rows include `moisture_verified`; for a
 moisture alarm, false identifies an older unverified evaluation rather than a
 trusted percentage comparison.
 Website and mobile integration remain.
@@ -739,6 +740,8 @@ timestamp ties. These predecessor rows allow clients to reconstruct held
 values and connection gaps; an unknown connection state or a reconnect without
 a subsequent reading must not be presented as live. An optional `kind` filter
 selects one history kind while retaining metadata and connection events.
+Moisture predecessors are grouped by board and sensor ID, falling back to
+the legacy plant number when no sensor ID was captured.
 With `kind=moisture`, an optional `plantId` selects only readings whose
 captured plant identity matches, including the latest reading before the
 interval across that plant's former sources. Rows with unknown identity are
@@ -756,7 +759,7 @@ selects readings with that captured identity and the latest predecessor across
 former sources. Alternatively, `boardName` selects the recorded board name and
 optional `zoneNumber` or `sensorNumber` selects the reported source.
 Unidentified historical rows are never attributed to a zone. Source numbers
-are nonnegative 32-bit integers.
+are nonnegative safe integers.
 These source identifiers are not historical device or zone assignments;
 names and numbers can be reused. Every selected source retains its predecessor
 and unknown sources return an empty reading set. These are snapshot reads,

@@ -10,7 +10,7 @@ const sources = [
   { kind: "temperature", sql: "SELECT id, device, sensor, zone, zone_id, value, device_time, received_at FROM temperature ORDER BY id" },
   { kind: "humidity", sql: "SELECT id, device, sensor, zone, zone_id, value, device_time, received_at FROM humidity ORDER BY id" },
   { kind: "luminosity", sql: "SELECT id, device, sensor, zone, zone_id, value, device_time, received_at FROM luminosity ORDER BY id" },
-  { kind: "moisture", sql: "SELECT id, device, plant, plant_id, value, moisture_percent, watering_attempt, device_time, received_at FROM plant_moisture ORDER BY id" },
+  { kind: "moisture", sql: "SELECT id, device, plant, plant_id, sensor_id, value, moisture_percent, watering_attempt, device_time, received_at FROM plant_moisture ORDER BY id" },
   { kind: "equipment", sql: `SELECT id, board_id, zone_number, zone_id, equipment, state, stage, device_time, received_at
     FROM equipment_state_readings ORDER BY id` },
   { kind: "window", sql: "SELECT id, board_id, position, state, device_time, received_at FROM window_position_readings ORDER BY id" },
@@ -101,7 +101,7 @@ const recentSources: Readonly<Record<string, string>> = {
   temperature: recentRows("temperature", "id, device, sensor, zone, zone_id, value, device_time, received_at", "device, sensor, zone", "received_at"),
   humidity: recentRows("humidity", "id, device, sensor, zone, zone_id, value, device_time, received_at", "device, sensor, zone", "received_at"),
   luminosity: recentRows("luminosity", "id, device, sensor, zone, zone_id, value, device_time, received_at", "device, sensor, zone", "received_at"),
-  moisture: recentRows("plant_moisture", "id, device, plant, plant_id, value, moisture_percent, watering_attempt, device_time, received_at", "device, plant", "received_at"),
+  moisture: recentRows("plant_moisture", "id, device, plant, plant_id, sensor_id, value, moisture_percent, watering_attempt, device_time, received_at", "device, sensor_id, CASE WHEN sensor_id IS NULL THEN plant END", "received_at"),
   equipment: recentRows("equipment_state_readings", "id, board_id, zone_number, zone_id, equipment, state, stage, device_time, received_at",
     "board_id, zone_number, zone_id, equipment", "received_at"),
   window: recentRows("window_position_readings", "id, board_id, position, state, device_time, received_at", "board_id, position", "received_at"),
@@ -116,10 +116,10 @@ const recentSources: Readonly<Record<string, string>> = {
 };
 
 const recentPlantMoisture = `SELECT * FROM (
-  SELECT id, device, plant, plant_id, value, moisture_percent, watering_attempt, device_time, received_at
+  SELECT id, device, plant, plant_id, sensor_id, value, moisture_percent, watering_attempt, device_time, received_at
   FROM plant_moisture WHERE plant_id = $3::bigint AND received_at >= $1::timestamptz AND received_at < $2::timestamptz
   UNION ALL
-  (SELECT id, device, plant, plant_id, value, moisture_percent, watering_attempt, device_time, received_at
+  (SELECT id, device, plant, plant_id, sensor_id, value, moisture_percent, watering_attempt, device_time, received_at
     FROM plant_moisture WHERE plant_id = $3::bigint AND received_at < $1::timestamptz
     ORDER BY received_at DESC, id DESC LIMIT 1)
 ) recent_rows ORDER BY id`;

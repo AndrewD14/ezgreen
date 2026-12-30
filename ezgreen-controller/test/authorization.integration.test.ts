@@ -5658,6 +5658,21 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         .map((item) => item.data.value)).toEqual([77]);
       expect((await measurementRows("temperature", "boardName=recent-history-board&zoneNumber=2147483648"))
         .map((item) => item.data.value)).toEqual([78]);
+      await pool.query(`INSERT INTO plant_moisture
+        (device, plant, sensor_id, value, watering_attempt, device_time, received_at)
+        VALUES ('history-identity-board', NULL, 101, 11, 0, 1, now() - interval '9 days'),
+          ('history-identity-board', NULL, 101, 12, 0, 2, now() - interval '8 days'),
+          ('history-identity-board', NULL, 102, 13, 0, 3, now() - interval '8 days')`);
+      const recentMoisture = await app.inject({ method: "GET", url: "/internal/history/recent?kind=moisture", headers });
+      expect(recentMoisture.statusCode).toBe(200);
+      expect(recentMoisture.body.trim().split("\n").map((line) => JSON.parse(line))
+        .filter((item) => item.kind === "moisture" && item.data.device === "history-identity-board")
+        .map((item) => [item.data.sensor_id, item.data.value])).toEqual([["101", 12], ["102", 13]]);
+      const fullMoisture = await app.inject({ method: "GET", url: "/internal/history/full", headers });
+      expect(fullMoisture.statusCode).toBe(200);
+      expect(fullMoisture.body.trim().split("\n").map((line) => JSON.parse(line))
+        .filter((item) => item.kind === "moisture" && item.data.device === "history-identity-board")
+        .map((item) => item.data.sensor_id)).toEqual(["101", "101", "102"]);
       await expect(downloadHistory(pool, "recent", "equipment", { kind: "equipment", boardId: "" }).next())
         .rejects.toThrow("Invalid resource history filter");
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);
