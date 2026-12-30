@@ -1,5 +1,5 @@
 # Rules
-- Follow the project-wide tooling guidance in [CLAUDE.md](../CLAUDE.md).
+- Do not use Python; it is not installed on this computer. Use Node.js or TypeScript for scripts instead.
 - Write direct, flat code. Do NOT create wrapper classes, factories, or interfaces unless used in 3+ places.
 - Keep files small and minimal.
 - ONLY write integration tests for core happy-path and critical failure flows. Do NOT test trivial helpers, types, or mocked internals.
