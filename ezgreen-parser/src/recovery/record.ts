@@ -1,6 +1,7 @@
-import { ENVIRONMENT_ERRORS, messageKey, parseLegacyTypedZoneInfo, parseLegacyZoneHeat, parseLegacyZoneInfo, parseMessage, type ErrorMessage } from "../serial/serialProtocol.js";
+import { ENVIRONMENT_ERRORS, messageKey, parseLegacyTypedZoneInfo, parseLegacyZoneHeat, parseLegacyZoneInfo, parseMessage,
+  type ErrorMessage, type ParsedMessage } from "../serial/serialProtocol.js";
 import type { BoardType } from "../serial/boardType.js";
-import type { ConnectionRecord, ReadingRecord, UnparsedRecord } from "../sinks/sink.js";
+import type { CommandOutcomeRecord, ConnectionRecord, ReadingRecord, UnparsedRecord } from "../sinks/sink.js";
 import { hasZoneIdentity, validMoistureCalibration, validPlantId } from "../sinks/sink.js";
 import { validTemperatureScheduleObservation, type TemperatureScheduleObservation } from "../scheduleObservation.js";
 
@@ -14,6 +15,7 @@ export type RecoveryEvent =
   | { id: string; type: "reading"; record: ReadingRecord }
   | { id: string; type: "unparsed"; record: UnparsedRecord }
   | { id: string; type: "connection"; record: ConnectionRecord }
+  | { id: string; type: "commandOutcome"; record: CommandOutcomeRecord }
   | { id: string; type: "status"; record: StatusRecord };
 
 function object(value: unknown): value is Record<string, unknown>
@@ -37,6 +39,22 @@ function text(value: unknown): value is string
 function nonnegative(value: unknown): value is number
 {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function parsedMessage(value: unknown): value is ParsedMessage
+{
+  if(!object(value)) return false;
+  switch(value.kind)
+  {
+    case "plantMoisture": case "sensorTest": case "waterLevel": case "humidity": case "light": case "temperature":
+    case "zoneTemperature": case "zoneHumidity": case "zoneLight": case "zoneFan": case "zoneHeat":
+    case "zoneHumidifier": case "zoneLightState": case "windowState": case "windowAutomatic": case "deviceInfo":
+    case "acknowledged": case "configurationRequested": case "configurationComplete": case "defaultConfiguration":
+    case "error": case "unknown":
+      return true;
+    default:
+      return false;
+  }
 }
 
 function legacyTemperatureError(line: string): ErrorMessage | null
@@ -191,6 +209,31 @@ export function decodeRecoveryEvent(serialized: string): RecoveryEvent
       throw new Error("Invalid recovery connection");
     const at = timestamp(record.at);
     return { id: value.id, type: "connection", record: { ...record, device: record.device, path: record.path, event: record.event, at } };
+  }
+  if(value.type === "commandOutcome")
+  {
+    const outcomes = ["written", "writeFailed", "reply", "boardError", "timeout", "disconnected"];
+    const message = record.message;
+    if(!record.device || record.device.includes("\0") ||
+      (record.boardId !== undefined && !validPlantId(record.boardId)) ||
+      (record.operation !== "write" && record.operation !== "test") ||
+      !text(record.command) || !record.command || /[\r\n\0]/.test(record.command) ||
+      !outcomes.includes(String(record.outcome)) ||
+      (record.operation === "write" && record.outcome !== "written" && record.outcome !== "writeFailed") ||
+      (record.operation === "test" && (record.outcome === "written" || record.outcome === "writeFailed")) ||
+      (record.outcome === "reply" && (!parsedMessage(message) || message.kind === "error")) ||
+      (record.outcome === "boardError" && (!parsedMessage(message) || message.kind !== "error")) ||
+      (record.outcome !== "reply" && record.outcome !== "boardError" && message !== undefined) ||
+      (message !== undefined && (!parsedMessage(message) || message.kind === "unknown" ||
+        message.kind === "acknowledged" || message.kind === "configurationRequested")) ||
+      Object.keys(record).some((key) => !["device", "boardId", "operation", "command", "outcome", "message", "at"].includes(key)))
+      throw new Error("Invalid recovery command outcome");
+    const at = timestamp(record.at);
+    const normalized = { ...record, at } as CommandOutcomeRecord;
+    return {
+      id: value.id, type: "commandOutcome",
+      record: normalized,
+    };
   }
   throw new Error("Invalid recovery event type");
 }

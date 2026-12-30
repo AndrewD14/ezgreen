@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ConnectionRecord, ControllerEventResult, ReadingRecord, ReadingSink, UnparsedRecord } from "../sinks/sink.js";
+import type { CommandOutcomeRecord, ConnectionRecord, ControllerEventResult, ReadingRecord, ReadingSink, UnparsedRecord } from "../sinks/sink.js";
 import type { DeviceErrorEvent, DeviceStatusEvent } from "../collector.js";
 import type { NotificationPublisher } from "./client.js";
 import { ControllerTransportError } from "../controller/client.js";
@@ -163,6 +163,18 @@ export class EventProcessor
       item: { event: record.event, path: record.path }, at: record.at.toISOString(), eventId: id,
     });
     await this.consoleSink?.connection(record);
+    return true;
+  }
+
+  async commandOutcome(record: CommandOutcomeRecord, eventId?: string): Promise<boolean>
+  {
+    const id = eventId ?? randomUUID();
+    const stored = await this.write(record.device, "commandOutcome", record.operation, (eventSink) => {
+      if(!eventSink.commandOutcome) throw new Error("Controller command outcome sink is unavailable");
+      return eventSink.commandOutcome(record, id);
+    });
+    if(stored === null) return false;
+    await this.consoleSink?.commandOutcome?.(record);
     return true;
   }
 

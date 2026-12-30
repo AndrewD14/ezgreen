@@ -25,6 +25,11 @@ export async function publishParserEvent(
     if(event.record.component === "initialization") await refreshBoardResources(pool, topics, event.record.device);
     return;
   }
+  if(event.type === "commandOutcome")
+  {
+    if(changed) await topics.publish(["diagnostics"]);
+    return;
+  }
   await publishReadingEvent(pool, topics, event, changed);
   await topics.publish(["diagnostics"]);
 }

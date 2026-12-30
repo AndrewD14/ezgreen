@@ -84,6 +84,39 @@ describe("parser notification boundary", () =>
     finally { await app.close(); }
   });
 
+  it("persists accepted command outcomes and refreshes diagnostics", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const statements: { sql: string; params?: unknown[] }[] = [];
+    const client = {
+      query: vi.fn(async (sql: string, params?: unknown[]) => {
+        statements.push({ sql, params });
+        return { rows: [], rowCount: sql.includes("INSERT INTO ingestion_receipts") ? 1 : 0 };
+      }),
+      release: vi.fn(),
+    };
+    vi.spyOn(pool, "connect").mockResolvedValue(client as never);
+    vi.spyOn(pool, "query").mockResolvedValue({ rows: [], rowCount: 0 } as never);
+    const publish = vi.spyOn(TopicHub.prototype, "publish").mockResolvedValue();
+    const app = await createServer(pool, websiteSecret, pool, null, parserSecret);
+    const event = { eventId, type: "commandOutcome", record: {
+      device: "p1", boardId: "7", operation: "test", command: "sp;7",
+      outcome: "timeout", at,
+    } };
+    try
+    {
+      const response = await app.inject({ method: "POST", url: "/internal/parser/events",
+        headers: { "x-ezgreen-parser-secret": parserSecret }, payload: event });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ accepted: true, changed: true, notificationsHandled: true });
+      expect(statements.find(({ sql }) => sql.includes("INSERT INTO parser_command_outcomes"))?.params)
+        .toEqual([eventId, "p1", "7", "test", "sp;7", "timeout", null, new Date(at)]);
+      expect(publish).toHaveBeenCalledWith(["diagnostics"]);
+      expect(client.release).toHaveBeenCalledWith(false);
+    }
+    finally { await app.close(); }
+  });
+
   it("accepts a water-level change only after verifying its committed row and refreshes plants", async () =>
   {
     const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });

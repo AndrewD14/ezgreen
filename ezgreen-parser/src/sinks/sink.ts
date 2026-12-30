@@ -62,6 +62,17 @@ export interface ConnectionRecord
   at: Date;
 }
 
+export interface CommandOutcomeRecord
+{
+  device: string;
+  boardId?: string;
+  operation: "write" | "test";
+  command: string;
+  outcome: "written" | "writeFailed" | "reply" | "boardError" | "timeout" | "disconnected";
+  message?: ParsedMessage;
+  at: Date;
+}
+
 export interface ControllerEventResult
 {
   changed: boolean;
@@ -75,5 +86,7 @@ export interface ReadingSink
   reading(record: ReadingRecord, eventId?: string): Promise<void | boolean | ControllerEventResult> | void | boolean | ControllerEventResult;
   unparsed(record: UnparsedRecord, eventId?: string): Promise<void | ControllerEventResult> | void | ControllerEventResult;
   connection(record: ConnectionRecord, eventId?: string): Promise<void | ControllerEventResult> | void | ControllerEventResult;
+  commandOutcome?(record: CommandOutcomeRecord, eventId?: string): Promise<void | boolean | ControllerEventResult> |
+    void | boolean | ControllerEventResult;
   close(): Promise<void>;
 }

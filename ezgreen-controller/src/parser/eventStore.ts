@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type pg from "pg";
 import { hasZoneIdentity, validMoistureCalibration, validPlantId,
-  type ConnectionRecord, type ReadingRecord, type ReadingSink, type StatusRecord, type UnparsedRecord } from "ezgreen-parser/events";
+  type CommandOutcomeRecord, type ConnectionRecord, type ReadingRecord, type ReadingSink, type StatusRecord,
+  type UnparsedRecord } from "ezgreen-parser/events";
 import { initializationNotification, storeInitializationStatus } from "../parserInitialization.ts";
 import { dailyScheduleNotification, storeDailyScheduleStatus } from "../parserDailySchedule.ts";
 import { alarmReading, checkReadingAlarms, lockAlarmReading } from "./readingAlarms.ts";
@@ -243,6 +244,22 @@ export class ParserEventStore implements ReadingSink
     });
   }
 
+  commandOutcome(record: CommandOutcomeRecord, eventId?: string): Promise<void>
+  {
+    if(eventId === undefined) return Promise.reject(new ParserEventRejected("Command outcome event ID is required"));
+    return this.enqueue(record.device, async () => {
+      await this.persist(eventId, "commandOutcome", record, async (database) => {
+        await this.run(database,
+          `INSERT INTO parser_command_outcomes (event_id, device, board_id, operation, command, outcome, message, occurred_at)
+           VALUES ($1, $2, $3::bigint, $4, $5, $6, $7::jsonb, $8)`,
+          [eventId, record.device, record.boardId ?? null, record.operation, record.command, record.outcome,
+            record.message === undefined ? null : JSON.stringify(record.message), record.at],
+        );
+        return true;
+      });
+    });
+  }
+
   status(record: StatusRecord, eventId: string): Promise<boolean>
   {
     const { device, ...status } = record;
@@ -327,8 +344,8 @@ export class ParserEventStore implements ReadingSink
 
   private async persist(
     eventId: string | undefined,
-    kind: "reading" | "unparsed" | "connection",
-    record: ReadingRecord | UnparsedRecord | ConnectionRecord,
+    kind: "reading" | "unparsed" | "connection" | "commandOutcome",
+    record: ReadingRecord | UnparsedRecord | ConnectionRecord | CommandOutcomeRecord,
     operation: (database: Queryable) => Promise<boolean>,
     onUncertainCommit?: () => void,
     transactionWithoutId = false,

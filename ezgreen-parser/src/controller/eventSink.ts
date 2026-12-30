@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ConnectionRecord, ControllerEventResult, ReadingRecord, ReadingSink, UnparsedRecord } from "../sinks/sink.js";
+import type { CommandOutcomeRecord, ConnectionRecord, ControllerEventResult, ReadingRecord, ReadingSink, UnparsedRecord } from "../sinks/sink.js";
 import type { ParserControllerClient } from "./client.js";
 
 export class ControllerEventSink implements ReadingSink
@@ -24,6 +24,11 @@ export class ControllerEventSink implements ReadingSink
   {
     const result = await this.controller.submitEvent({ id: eventId ?? randomUUID(), type: "connection", record });
     if(typeof result !== "boolean") return result;
+  }
+
+  commandOutcome(record: CommandOutcomeRecord, eventId?: string): Promise<boolean | ControllerEventResult>
+  {
+    return this.controller.submitEvent({ id: eventId ?? randomUUID(), type: "commandOutcome", record });
   }
 
   async close(): Promise<void>

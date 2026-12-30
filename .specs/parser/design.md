@@ -241,7 +241,15 @@ transitions when notifications are missed.
 The parser submits typed records to the loopback Controller/API at
 `POST /internal/parser/events`, default
 `http://127.0.0.1:8781/internal/parser/events`, using
-`{ eventId, type, record }` for `reading`, `unparsed`, and `connection` events.
+`{ eventId, type, record }` for `reading`, `unparsed`, `connection`, and
+`commandOutcome` events. A command-outcome record contains `device`, optional
+`boardId`, `operation` (`write` or `test`), the exact `command`, `outcome`,
+optional parsed `message` for a test reply or board error, and an ISO-8601 `at`
+timestamp. Writes report `written` or `writeFailed`; tests report `reply`,
+`boardError`, `timeout`, or `disconnected`. The parser emits outcomes
+asynchronously after the serial operation and retains them through the same
+recovery path as other events. The Controller persists them in
+`parser_command_outcomes` and publishes diagnostics refreshes.
 The Controller validates the event against the shared parser protocol, commits
 it through its event store, handles mapped notifications, and replies
 `{ accepted: true, changed, notificationsHandled: true, persistence: "committed" }`.
@@ -262,8 +270,7 @@ accepted events. If either recovery journal is unset, submissions it would
 have retained can fail without retry. Event IDs, board timestamps, receive
 times, and captured identities remain stable across retries.
 Requests use a separate random `PARSER_NOTIFICATION_SECRET` in
-`x-ezgreen-parser-secret` and refuse redirects. Command outcomes are not yet
-submitted through this event path.
+`x-ezgreen-parser-secret` and refuse redirects.
 
 ### Controller/API commands
 

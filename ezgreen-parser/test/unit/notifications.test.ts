@@ -37,6 +37,25 @@ describe("Controller notification client", () =>
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("submits command outcomes through the Controller event sink without a second notification", async () =>
+  {
+    const controller = new ParserControllerClient("http://127.0.0.1:8781", notificationSecret);
+    const submit = vi.spyOn(controller, "submitEvent").mockResolvedValue({
+      changed: true, notificationsHandled: true,
+    });
+    const notifications = vi.fn();
+    const processor = new EventProcessor(new ControllerEventSink(controller), { send: notifications });
+    const record = {
+      device: "board", boardId: "7", operation: "test" as const, command: "sa", outcome: "timeout" as const,
+      at: new Date("2026-01-01T00:00:00.000Z"),
+    };
+
+    expect(await processor.commandOutcome(record)).toBe(true);
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ type: "commandOutcome", record }));
+    expect(notifications).toHaveBeenCalledTimes(1);
+    expect(notifications).toHaveBeenCalledWith(expect.objectContaining({ type: "status", component: "controller" }));
+  });
+
   it("reports plant sensor IDs separately from legacy plant numbers", async () =>
   {
     const sink = {

@@ -15,6 +15,44 @@ afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe("simulator transport", () =>
 {
+  it("emits write and test outcomes after serial operations", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    let peer: Socket | undefined;
+    server.on("connection", (socket) => {
+      peer = socket;
+      createInterface({ input: socket }).on("line", (line) => {
+        if(line === "sa") socket.write("ok\nwc;1;1;0;0;0;0\n");
+      });
+    });
+    const collector = new Collector({ simulatorEnabled: true, discoveryIntervalMs: 60000,
+      configs: [{ name: "window", boardId: "7", boardType: "window",
+        port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }] });
+    const outcomes: unknown[] = [];
+    collector.on("commandOutcome", (record) => outcomes.push(record));
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.status).toBe("connected"));
+      await expect(collector.test("window", "sa", "7")).resolves.toMatchObject({ status: "reply" });
+      await collector.command("window", "ts;2026;1;2;3;4;5", "7");
+      expect(outcomes).toEqual([
+        expect.objectContaining({ operation: "test", command: "sa", outcome: "reply", boardId: "7" }),
+        expect.objectContaining({ operation: "write", command: "ts;2026;1;2;3;4;5", outcome: "written", boardId: "7" }),
+      ]);
+    }
+    finally
+    {
+      await collector.stop();
+      peer?.destroy();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("serializes and confirms a window mode change before allowing other operations", async () =>
   {
     const server = createServer();

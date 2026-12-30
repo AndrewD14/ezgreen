@@ -12,7 +12,7 @@ import {
   type SerialDeviceStatus,
   type BoardType,
 } from "./serial/serialUsb.js";
-import type { ConnectionEventKind, ConnectionRecord, ReadingRecord, UnparsedRecord } from "./sinks/sink.js";
+import type { CommandOutcomeRecord, ConnectionEventKind, ConnectionRecord, ReadingRecord, UnparsedRecord } from "./sinks/sink.js";
 import { hasZoneIdentity, validMoistureCalibration } from "./sinks/sink.js";
 import type { BoardConfigurationSnapshot, DailySchedulePlan } from "./controller/client.js";
 import { validatePlantWateringPlan } from "./controller/client.js";
@@ -74,6 +74,7 @@ export interface CollectorEvents
   reading: [record: ReadingRecord];
   unparsed: [record: UnparsedRecord];
   connection: [record: ConnectionRecord];
+  commandOutcome: [record: CommandOutcomeRecord];
   status: [event: DeviceStatusEvent];
   deviceError: [event: DeviceErrorEvent];
   dailyScheduleStatus: [event: { device: string; state: "updated" | "failed"; message: string | null; notices: string[];
@@ -358,6 +359,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     }
     const receipt = this.trackCommand(name, device, parsed);
     let plantWriteStarted = false;
+    let writeStarted = false;
     return device.writeLine(command, () => {
       const allowed = this.running && !this.maintenanceDisabled.has(name) &&
         (expectedBoardId === undefined || (this.devices.get(name) === device &&
@@ -387,8 +389,12 @@ export class Collector extends EventEmitter<CollectorEvents>
           console.error(`[${name}] Board command response timed out; test requests require a reconnect`);
         }, 30000);
       }
+      writeStarted = allowed;
       return allowed;
+    }).then(() => {
+      this.emitCommandOutcome(config, "write", command, "written");
     }).catch((error: unknown) => {
+      if(writeStarted) this.emitCommandOutcome(config, "write", command, "writeFailed");
       if(receipt) this.invalidateReceipts(name, receipt.state);
       if(!matchesZone()) throw new ParserApiRequestError("unavailable", "Zone identity does not match");
       if(expectedPlantId !== undefined && !plantWriteStarted && !matchesPlant())
@@ -456,27 +462,60 @@ export class Collector extends EventEmitter<CollectorEvents>
     try
     {
       await device.writeLine(commandLine, () =>
-        this.running && !this.maintenanceDisabled.has(name) && this.tests.get(name) === pending && matchesBoard() && matchesPlant());
+      {
+        const allowed = this.running && !this.maintenanceDisabled.has(name) &&
+          this.tests.get(name) === pending && matchesBoard() && matchesPlant();
+        return allowed;
+      });
     }
     catch(error)
     {
       if(!matchesBoard() || !matchesPlant())
       {
         if(!outcome) pending.finish({ status: "disconnected" });
+        this.emitTestOutcome(config, commandLine, outcome ?? { status: "disconnected" });
         throw new ParserApiRequestError("unavailable", "Board or plant identity does not match");
       }
-      if(outcome) return result;
+      if(outcome)
+      {
+        const completed = await result;
+        this.emitTestOutcome(config, commandLine, completed);
+        return completed;
+      }
       if(!device.isOpen)
       {
         pending.finish({ status: "disconnected" });
-        return result;
+        const completed = await result;
+        this.emitTestOutcome(config, commandLine, completed);
+        return completed;
       }
       pending.finish({ status: "disconnected" });
+      this.emitTestOutcome(config, commandLine, { status: "disconnected" });
       throw error;
     }
     const completed = await result;
+    this.emitTestOutcome(config, commandLine, completed);
     if(!matchesBoard() || !matchesPlant()) throw new ParserApiRequestError("unavailable", "Board or plant identity does not match");
     return completed;
+  }
+
+  private emitCommandOutcome(
+    config: SerialDeviceConfig, operation: CommandOutcomeRecord["operation"], command: string,
+    outcome: CommandOutcomeRecord["outcome"], message?: CommandOutcomeRecord["message"],
+  ): void
+  {
+    this.emit("commandOutcome", {
+      device: config.name, operation, command, outcome, at: new Date(),
+      ...(config.boardId ? { boardId: config.boardId } : {}),
+      ...(message ? { message } : {}),
+    });
+  }
+
+  private emitTestOutcome(config: SerialDeviceConfig, command: string, result: BoardTestResult): void
+  {
+    if(result.status === "reply" || result.status === "boardError")
+      this.emitCommandOutcome(config, "test", command, result.status, result.message);
+    else this.emitCommandOutcome(config, "test", command, result.status);
   }
 
   async windowMode(

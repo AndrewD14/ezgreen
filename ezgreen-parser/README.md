@@ -54,6 +54,12 @@ The parser submits authenticated event records to
 or durably stages them when configured for database-outage recovery, before
 acceptance. The Controller sends topic refreshes after commit; the parser sends
 separate notifications only for compatibility with older Controllers.
+Command outcomes use the same event envelope: writes report `written` or
+`writeFailed`, and tests report `reply`, `boardError`, `timeout`, or
+`disconnected`. Records include the board, optional database board ID, operation,
+command, optional parsed reply/error, and timestamp. Outcome submission runs
+asynchronously and uses the configured recovery journal; the Controller stores
+accepted outcomes and publishes diagnostics refreshes.
 PostgreSQL configuration, writes, and client notifications belong to
 `ezgreen-controller`; see its README for database setup and commands.
 On serial open the parser waits for `ready`, sets the board clock, obtains the

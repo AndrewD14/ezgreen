@@ -23,8 +23,8 @@ the local Controller API. Physical and full-stack checks are in the
 
 ## Milestone 3: Controller events and integration checks
 
-- [ ] **PT-073 Controller event client.** Submit readings, diagnostics, connection changes, board errors, and command outcomes to the Controller without blocking serial operations. Document the payloads and leave persistence and client notifications to the Controller (PAR-017, PAR-027, PAR-032, PAR-033).
-- [ ] **PT-097 Command API integration.** Verify per-board ordering, rejection of unknown, disconnected, or disabled boards, and maintenance disable and resume.
+- [x] **PT-073 Controller event client.** Submit readings, diagnostics, connection changes, board errors, and command outcomes to the Controller without blocking serial operations. Document the payloads and leave persistence and client notifications to the Controller (PAR-017, PAR-027, PAR-032, PAR-033).
+- [x] **PT-097 Command API integration.** Verify per-board ordering, rejection of unknown, disconnected, or disabled boards, and maintenance disable and resume.
 
 ## Completed
 

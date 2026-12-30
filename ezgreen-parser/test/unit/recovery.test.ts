@@ -70,6 +70,10 @@ describe("recovery records", () =>
       { id: randomUUID(), type: "connection", record: {
         device: "board", path: "port", event: "disconnected", at,
       } },
+      { id: randomUUID(), type: "commandOutcome", record: {
+        device: "board", boardId: "5", operation: "test", command: "sa",
+        outcome: "reply", message: parseMessage("wc;1;1;0;0;0;0", "window"), at,
+      } },
       { id: randomUUID(), type: "status", record: {
         device: "board", component: "initialization", state: "failed", message: "Failed", notices: [],
         at: "2026-01-02T03:04:05.000Z",
@@ -114,6 +118,20 @@ describe("recovery records", () =>
         observation.temperatures[0], observation.temperatures[0],
       ] } },
     ]) expect(() => decodeRecoveryEvent(JSON.stringify({ ...event, record }))).toThrow("status");
+  });
+
+  it("rejects command outcomes that do not match their operation", () =>
+  {
+    const event = { id: randomUUID(), type: "commandOutcome", record: {
+      device: "board", operation: "test", command: "sa", outcome: "reply",
+      message: parseMessage("wc;1;1;0;0;0;0", "window"), at: new Date("2026-01-02T03:04:05.000Z"),
+    } };
+    for(const record of [
+      { ...event.record, outcome: "written" },
+      { ...event.record, operation: "write" },
+      { ...event.record, message: { kind: "invented" } },
+      { ...event.record, command: "sa\nbad" },
+    ]) expect(() => decodeRecoveryEvent(JSON.stringify({ ...event, record }))).toThrow("command outcome");
   });
 
   it("rejects malformed or inconsistent initialization and daily status records", () =>

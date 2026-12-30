@@ -500,7 +500,8 @@ export async function createServer(
     },
   }, async (request, reply) => {
     if(isRecord(request.body) &&
-      (request.body.type === "reading" || request.body.type === "unparsed" || request.body.type === "connection"))
+      (request.body.type === "reading" || request.body.type === "unparsed" || request.body.type === "connection" ||
+        request.body.type === "commandOutcome"))
     {
       const body = request.body;
       if(Object.keys(body).some((key) => !["eventId", "type", "record"].includes(key)) ||

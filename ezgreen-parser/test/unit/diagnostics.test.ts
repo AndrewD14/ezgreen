@@ -1,8 +1,10 @@
 import { once } from "node:events";
 import { request } from "node:http";
+import { createInterface } from "node:readline";
+import { createServer as createTcpServer, type Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDiagnosticsServer, diagnosticsSettingsFromEnv } from "../../src/diagnostics/server.js";
-import { ParserApiRequestError } from "../../src/collector.js";
+import { Collector, ParserApiRequestError } from "../../src/collector.js";
 
 const secret = "parser-api-test-secret-0123456789";
 
@@ -388,6 +390,104 @@ describe("parser diagnostics API", () =>
     finally
     {
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("integrates ordered commands, unavailable-board rejection, and maintenance resume", async () =>
+  {
+    const serialServer = createTcpServer();
+    serialServer.listen(0, "127.0.0.1");
+    await once(serialServer, "listening");
+    const serialAddress = serialServer.address();
+    if(!serialAddress || typeof serialAddress === "string") throw new Error("Expected TCP address");
+
+    const unavailableServer = createTcpServer();
+    unavailableServer.listen(0, "127.0.0.1");
+    await once(unavailableServer, "listening");
+    const unavailableAddress = unavailableServer.address();
+    if(!unavailableAddress || typeof unavailableAddress === "string") throw new Error("Expected TCP address");
+    await new Promise<void>((resolve, reject) =>
+      unavailableServer.close((error) => error ? reject(error) : resolve()));
+
+    const collector = new Collector({
+      simulatorEnabled: true,
+      discoveryIntervalMs: 60000,
+      configs: [
+        { name: "board", boardId: "7", boardType: "plant",
+          port: `sim://127.0.0.1:${serialAddress.port}`, baudRate: 1000000 },
+        { name: "offline", boardId: "8", boardType: "plant",
+          port: `sim://127.0.0.1:${unavailableAddress.port}`, baudRate: 1000000 },
+        { name: "disabled", boardId: "9", boardType: "plant", port: "unused", baudRate: 1000000, enabled: false },
+      ],
+    });
+    const wireCommands: string[] = [];
+    const handlerOrder: string[] = [];
+    const peers: Socket[] = [];
+    serialServer.on("connection", (peer) => {
+      peers.push(peer);
+      createInterface({ input: peer }).on("line", (line) => wireCommands.push(line));
+    });
+    const apiServer = createDiagnosticsServer(secret, () => ({
+      boards: collector.snapshot(), controllerState: null,
+    }), {
+      command: (board, command, boardId, zoneId, plantId) => {
+        if(board === "board") handlerOrder.push(command);
+        return collector.command(board, command, boardId, zoneId, plantId);
+      },
+      maintenance: (board, disabled, boardId) => collector.maintenance(board, disabled, boardId),
+    });
+    apiServer.listen(0, "127.0.0.1");
+    await once(apiServer, "listening");
+    const apiAddress = apiServer.address();
+    if(!apiAddress || typeof apiAddress === "string") throw new Error("Expected TCP address");
+    const base = `http://127.0.0.1:${apiAddress.port}`;
+    const headers = { "x-ezgreen-parser-api-secret": secret, "content-type": "application/json" };
+    const post = (path: string, value: object) => fetch(`${base}${path}`, {
+      method: "POST", headers, body: JSON.stringify(value),
+    });
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot().find((board) => board.device === "board")?.status).toBe("connected"));
+      for(const board of ["missing", "offline", "disabled"])
+      {
+        const response = await post("/internal/command", { board, command: "sp;1" });
+        expect(response.status).toBe(409);
+        expect((await response.json()).error.code).toBe("unavailable");
+      }
+
+      const commands = ["sp;1", "sp;2", "sp;3"];
+      const results = await Promise.all(commands.map((command) =>
+        post("/internal/command", { board: "board", boardId: "7", command })));
+      expect(results.map((response) => response.status)).toEqual([200, 200, 200]);
+      await vi.waitFor(() => expect(wireCommands).toHaveLength(commands.length));
+      expect(handlerOrder).toHaveLength(commands.length);
+      expect(wireCommands).toEqual(handlerOrder);
+
+      const closed = once(peers[0]!, "close");
+      const disabled = await post("/internal/maintenance", { board: "board", boardId: "7", disabled: true });
+      expect(disabled.status).toBe(200);
+      expect(await disabled.json()).toEqual({ status: "disabled" });
+      await closed;
+      expect((await post("/internal/command", { board: "board", command: "sp;4" })).status).toBe(409);
+
+      const reconnected = once(serialServer, "connection");
+      const resumed = await post("/internal/maintenance", { board: "board", boardId: "7", disabled: false });
+      expect(resumed.status).toBe(200);
+      expect(await resumed.json()).toEqual({ status: "resumed" });
+      await reconnected;
+      await vi.waitFor(() => expect(collector.snapshot().find((board) => board.device === "board")?.status).toBe("connected"));
+      expect((await post("/internal/command", { board: "board", command: "sp;5" })).status).toBe(200);
+      await vi.waitFor(() => expect(wireCommands).toHaveLength(commands.length + 1));
+    }
+    finally
+    {
+      await collector.stop();
+      for(const peer of peers) peer.destroy();
+      await new Promise<void>((resolve, reject) =>
+        apiServer.close((error) => error ? reject(error) : resolve()));
+      await new Promise<void>((resolve, reject) =>
+        serialServer.close((error) => error ? reject(error) : resolve()));
     }
   });
 

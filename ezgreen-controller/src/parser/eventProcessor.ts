@@ -1,7 +1,8 @@
 import type { RecoveryEvent } from "ezgreen-parser/events";
 import type { ParserEventStore } from "./eventStore.ts";
 
-type EventStore = Pick<ParserEventStore, "reading" | "unparsed" | "connection" | "status">;
+type EventStore = Pick<ParserEventStore, "reading" | "unparsed" | "connection" | "status"> &
+  Partial<Pick<ParserEventStore, "commandOutcome">>;
 type PersistenceAlerts = {
   failed: (event: RecoveryEvent, error: unknown) => Promise<void>;
   committed: (event: RecoveryEvent) => Promise<void>;
@@ -47,6 +48,11 @@ export class ParserEventProcessor
             break;
           case "connection":
             await this.store.connection(event.record, event.id);
+            changed = true;
+            break;
+          case "commandOutcome":
+            if(!this.store.commandOutcome) throw new Error("Command outcome store is unavailable");
+            await this.store.commandOutcome(event.record, event.id);
             changed = true;
             break;
           case "status":

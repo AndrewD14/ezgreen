@@ -66,6 +66,7 @@ async function main(): Promise<void>
         case "reading": return processor.reading(event.record, event.id);
         case "unparsed": return processor.unparsed(event.record, event.id);
         case "connection": return processor.connection(event.record, event.id);
+        case "commandOutcome": return processor.commandOutcome(event.record, event.id);
         case "status": return processor.status(event.record, event.id);
       }
     },
@@ -105,6 +106,10 @@ async function main(): Promise<void>
   collector.on("connection", (record) => {
     if(recovery) stage({ id: randomUUID(), type: "connection", record });
     else void processor.connection(record).catch(reportFailure);
+  });
+  collector.on("commandOutcome", (record) => {
+    if(recovery) stage({ id: randomUUID(), type: "commandOutcome", record });
+    else void processor.commandOutcome(record).catch(reportFailure);
   });
   collector.on("status", (event) => processor.boardStatus(event));
   collector.on("deviceError", (event) => processor.deviceError(event));
