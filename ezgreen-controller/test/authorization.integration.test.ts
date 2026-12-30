@@ -5537,7 +5537,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
           ($1, 1, 'heater', 'off', NULL, 6, now() + interval '1 day')`, [board, otherBoard]);
       for(const query of [
         "kind=equipment&zoneNumber=1", "kind=equipment&equipment=heater",
-        `kind=equipment&boardId=${board}&zoneNumber=-1`, `kind=equipment&boardId=${board}&zoneNumber=2147483648`,
+        `kind=equipment&boardId=${board}&zoneNumber=-1`, `kind=equipment&boardId=${board}&zoneNumber=9007199254740992`,
         `kind=equipment&boardId=${board}&zoneNumber=01`, `kind=equipment&boardId=${board}&equipment=pump`,
         `kind=equipment&boardId=${board}&position=front`, `kind=window&boardId=${board}&zoneNumber=1`,
         `kind=equipment&boardId=${board}&equipment=heater&equipment=fan`,
@@ -5593,7 +5593,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         "boardName=recent-history-board", "kind=moisture&boardName=recent-history-board",
         "kind=temperature&zoneNumber=1", "kind=temperature&sensorNumber=2", "kind=temperature&boardName=",
         "kind=temperature&boardName=recent-history-board&zoneNumber=1&sensorNumber=2",
-        "kind=temperature&boardName=recent-history-board&sensorNumber=2147483648",
+        "kind=temperature&boardName=recent-history-board&sensorNumber=9007199254740992",
         "kind=temperature&boardName=recent-history-board&boardName=other-history-board",
       ])
         expect((await app.inject({ method: "GET", url: `/internal/history/recent?${query}`, headers })).statusCode).toBe(400);
@@ -5647,6 +5647,17 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         `kind=temperature&zoneId=${oldZone}&zoneNumber=1`,
       ])
         expect((await app.inject({ method: "GET", url: `/internal/history/recent?${query}`, headers })).statusCode).toBe(400);
+      await pool.query(`INSERT INTO equipment_state_readings (board_id, zone_number, equipment, state, device_time, received_at)
+        VALUES ($1, 2147483648, 'fan', 'on', 1, now() - interval '1 day')`, [board]);
+      expect(await equipmentRows(`boardId=${board}&zoneNumber=2147483648`))
+        .toEqual([[board, "2147483648", "fan", "on"]]);
+      await pool.query(`INSERT INTO temperature (device, sensor, zone, value, device_time, received_at)
+        VALUES ('recent-history-board', 9007199254740991, NULL, 77, 1, now() - interval '1 day'),
+          ('recent-history-board', NULL, 2147483648, 78, 2, now() - interval '1 day')`);
+      expect((await measurementRows("temperature", "boardName=recent-history-board&sensorNumber=9007199254740991"))
+        .map((item) => item.data.value)).toEqual([77]);
+      expect((await measurementRows("temperature", "boardName=recent-history-board&zoneNumber=2147483648"))
+        .map((item) => item.data.value)).toEqual([78]);
       await expect(downloadHistory(pool, "recent", "equipment", { kind: "equipment", boardId: "" }).next())
         .rejects.toThrow("Invalid resource history filter");
       await pool.query("UPDATE app_users SET enabled = false WHERE id = $1", [user]);

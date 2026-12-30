@@ -367,6 +367,8 @@ reports partial failures (API-015, API-019).
   safe integer checks. Migration 038 preserves legacy identities separately,
   and error-clear identity distinguishes new database targets from historical
   target numbers. Timestamp-free `sa` replies use Controller receive time.
+  Pump error alerts and recent-history sensor and zone filters support
+  protocol IDs above the former 32-bit limit.
   PostgreSQL and simulator tests pass, including UTC and overnight cases.
   Physical-board validation remains open.
 - [B] **CT-041 Plant pictures.** Upload and serve plant pictures. Blocked on

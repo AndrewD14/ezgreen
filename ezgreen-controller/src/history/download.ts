@@ -36,7 +36,7 @@ export type RecentHistorySelection = { kind: "moisture"; plantId: string } |
 
 function validSourceNumber(value: unknown): value is string
 {
-  return typeof value === "string" && /^(0|[1-9]\d{0,9})$/.test(value) && Number(value) <= 2147483647;
+  return typeof value === "string" && /^(0|[1-9]\d{0,15})$/.test(value) && Number.isSafeInteger(Number(value));
 }
 
 function validBoardName(value: unknown): value is string
@@ -175,7 +175,7 @@ export async function* downloadHistory(
         if(!byZone && selection.zoneNumber !== undefined)
         {
           parameters.push(selection.zoneNumber);
-          filter += ` AND zone_number = $${parameters.length}::integer`;
+          filter += ` AND zone_number = $${parameters.length}::bigint`;
         }
         if(selection.equipment !== undefined)
         {
@@ -202,12 +202,12 @@ export async function* downloadHistory(
           if(selection.zoneNumber !== undefined)
           {
             parameters.push(selection.zoneNumber);
-            filter += ` AND zone = $${parameters.length}::integer`;
+            filter += ` AND zone = $${parameters.length}::bigint`;
           }
           if(selection.sensorNumber !== undefined)
           {
             parameters.push(selection.sensorNumber);
-            filter += ` AND sensor = $${parameters.length}::integer`;
+            filter += ` AND sensor = $${parameters.length}::bigint`;
           }
           recentSql = recentRows(selection.kind, columns, "device, sensor, zone", "received_at", filter);
         }
