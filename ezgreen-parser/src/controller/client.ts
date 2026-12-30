@@ -142,6 +142,8 @@ export function validatePlantWateringPlan(commands: readonly string[]): void
       }
     }
   }
+  if([...plants].some((sensor) => !disabledWatering.has(sensor)))
+    throw new Error("Controller returned plant configuration without explicitly disabling watering");
 }
 
 export class ParserControllerClient
@@ -334,8 +336,8 @@ export class ParserControllerClient
         if(typeof zone !== "number" || zones.has(zone)) throw new Error("Controller returned duplicate zone configuration");
         zones.add(zone);
       }
-      if(boardType === "plant") validatePlantWateringPlan(commands);
     }
+    if(boardType === "plant") validatePlantWateringPlan(commands);
     const identities = new Set<number>();
     const plantIds = new Set<string>();
     const moistureIdentities: BoardConfigurationSnapshot["moistureIdentities"] = [];

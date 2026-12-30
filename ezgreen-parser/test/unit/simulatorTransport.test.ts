@@ -169,7 +169,7 @@ describe("simulator transport", () =>
       simulatorEnabled: true, discoveryIntervalMs: 100, initializationTimeoutMs: 200,
       loadConfigs: async () => registry,
       loadConfiguration: async (boardId) => ({
-        boardId, boardType: "plant", commands: ["ap;1;1;2;3;1;2;40;70\n"],
+        boardId, boardType: "plant", commands: ["ap;1;1;2;3;1;2;40;70\n", "pe;1;0\n"],
         notices: [], zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: boardId }],
         plannedDay: "2026-05-10", staleSchedule: false,
       }),
@@ -245,7 +245,7 @@ describe("simulator transport", () =>
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000,
       loadConfiguration: async () => ({
-        boardId: "1", boardType: "plant", commands: ["ap;1;1;2;3;1;2;40;70\n"], notices: [],
+        boardId: "1", boardType: "plant", commands: ["ap;1;1;2;3;1;2;40;70\n", "pe;1;0\n"], notices: [],
         zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
       }),
       configs: [{ name: "plant", boardId: "1", boardType: "plant",
@@ -267,6 +267,10 @@ describe("simulator transport", () =>
       await vi.waitFor(() => expect(commands).toHaveLength(2));
       peer.write("ok\n");
       await vi.waitFor(() => expect(commands).toHaveLength(3));
+      expect(commands[2]).toBe("pe;1;0");
+      peer.write("ok\n");
+      await vi.waitFor(() => expect(commands).toHaveLength(4));
+      expect(commands[3]).toBe("dn");
       const initialized = once(collector, "initializationStatus");
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldClearNativeTimers: true });
       peer.write("ok\ncfgok\n");
@@ -751,7 +755,7 @@ describe("simulator transport", () =>
     const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100000);
     await simulator.start();
     const loadConfiguration = vi.fn(async () => ({
-      boardId: "1", boardType: "plant" as const, commands: ["ap;1;1;2;3;1;2;40;70\n", "pt;60\n"],
+      boardId: "1", boardType: "plant" as const, commands: ["ap;1;1;2;3;1;2;40;70\n", "pe;1;0\n", "pt;60\n"],
       notices: [], zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
     }));
     const collector = new Collector({
@@ -766,7 +770,7 @@ describe("simulator transport", () =>
       expect(collector.snapshot()[0].connectedAt).toBeInstanceOf(Date);
       let history = simulator.boards[0].commandHistory().commands;
       expect(history.map((command) => command.line)).toEqual([
-        expect.stringMatching(/^ts;/), "ap;1;1;2;3;1;2;40;70", "pt;60", "dn",
+        expect.stringMatching(/^ts;/), "ap;1;1;2;3;1;2;40;70", "pe;1;0", "pt;60", "dn",
       ]);
       simulator.boards[0].send("pm;1;225;0;42");
       await vi.waitFor(() => expect(collector.snapshot()[0].readings)
@@ -835,7 +839,7 @@ describe("simulator transport", () =>
     const address = server.address();
     if(!address || typeof address === "string") throw new Error("Expected TCP address");
     const loadConfiguration = vi.fn(async () => ({
-      boardId: "1", boardType: "plant" as const, commands: ["ap;1;1;2;3;1;2;40;70\n", "pt;60\n"],
+      boardId: "1", boardType: "plant" as const, commands: ["ap;1;1;2;3;1;2;40;70\n", "pe;1;0\n", "pt;60\n"],
       notices: [], zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
     }));
     const collector = new Collector({
@@ -872,10 +876,13 @@ describe("simulator transport", () =>
       expect(commands[1]).toBe("ap;1;1;2;3;1;2;40;70");
       peer.write("ok\n");
       await vi.waitFor(() => expect(commands).toHaveLength(3));
-      expect(commands[2]).toBe("pt;60");
+      expect(commands[2]).toBe("pe;1;0");
       peer.write("ok\n");
       await vi.waitFor(() => expect(commands).toHaveLength(4));
-      expect(commands[3]).toBe("dn");
+      expect(commands[3]).toBe("pt;60");
+      peer.write("ok\n");
+      await vi.waitFor(() => expect(commands).toHaveLength(5));
+      expect(commands[4]).toBe("dn");
       expect(collector.snapshot()[0].initialization).toBe("initializing");
       peer.write("cfgok\n");
       await vi.waitFor(() => expect(unparsed).toHaveBeenCalledTimes(2));
@@ -905,7 +912,7 @@ describe("simulator transport", () =>
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 200,
       loadConfiguration: async () => ({
-        boardId: "1", boardType: "plant", commands: ["ap;1;1;2;3;1;2;40;70\n"],
+        boardId: "1", boardType: "plant", commands: ["ap;1;1;2;3;1;2;40;70\n", "pe;1;0\n"],
         notices: [], zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: "42" }], plannedDay: "2026-05-10", staleSchedule: false,
       }),
       configs: [{ name: "plant", boardId: "1", boardType: "plant",
@@ -1082,7 +1089,7 @@ describe("simulator transport", () =>
     }
   });
 
-  it.each(["pe;1;1\n", "aw;1;1;2;3\n", "aW;1;1;2\n"])(
+  it.each(["pe;1;1\n", "aw;1;1;2;3\n", "aW;1;1;2\n", "ap;1;1;2;3;1;2;40;70\n"])(
     "fails initialization rather than sending invalid or unsafe command %s", async (command) =>
   {
     const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100000);

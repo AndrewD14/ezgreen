@@ -280,7 +280,9 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   persistence tested. Enabled pumps and available plant assignments and valve
   settings are configured. Watering is first disabled, then enabled only when
   saved as enabled, both pump and valve configuration are complete, and the
-  Controller deployment explicitly opts in.
+  Controller deployment explicitly opts in. The parser rejects an
+  initialization plan that omits an explicit watering-disable command for
+  any configured plant.
   Direct watering controls and physical-board validation remain.
   The confirmed `pv` format intentionally omits the serial bus. It identifies
   the moisture sensor and valve actuator by their database IDs. The website

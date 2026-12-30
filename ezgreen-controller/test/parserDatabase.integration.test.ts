@@ -1364,7 +1364,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const controller = new ParserControllerClient(address, parserSecret);
       collector = new Collector({
         simulatorEnabled: true, discoveryIntervalMs: 100000,
-        loadConfiguration: async () => ({ boardId: "1", boardType: "plant", commands: ["ap;1;1;2;3;3;1;20;70\n"],
+        loadConfiguration: async () => ({ boardId: "1", boardType: "plant", commands: ["ap;1;1;2;3;3;1;20;70\n", "pe;1;0\n"],
           notices: [], moistureIdentities: [{ plant: 1, plantId: plant }], zoneIdentities: [],
           plannedDay: "2026-01-01", staleSchedule: false }),
         configs: [{ name: "calibrated-e2e", boardId: "1", boardType: "plant",
