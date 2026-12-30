@@ -140,6 +140,7 @@ async function main(): Promise<void>
       watering: (board, boardId, plant, plantId, enabled, fingerprint) =>
         collector.setWatering(board, boardId, plant, plantId, enabled, fingerprint),
       maintenance: (board, disabled, boardId) => collector.maintenance(board, disabled, boardId),
+      resync: (board, boardId) => collector.reinitialize(board, boardId),
       windowMode: (board, boardId, position, automatic, guard) => collector.windowMode(board, boardId, position, automatic, guard),
       windowMove: (board, boardId, position, action) => collector.windowMove(board, boardId, position, action),
     })

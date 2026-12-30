@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -125,9 +125,12 @@ describe.skipIf(!enabled)("database migrations", () =>
     {
       const tables = await client.query("SELECT to_regclass('public.plants') AS plants, to_regclass('public.device_errors') AS errors");
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
+      const expectedVersions = (await readdir(join(controllerRoot, "sql", "migrations")))
+        .filter((name) => name.endsWith(".sql")).map((name) => ({ version: name.slice(0, 3) })).sort((a, b) => a.version.localeCompare(b.version));
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }, { version: "027" }, { version: "028" }, { version: "029" }, { version: "030" }, { version: "031" }, { version: "032" }, { version: "033" }, { version: "034" }, { version: "035" }, { version: "036" }, { version: "037" }, { version: "038" }, { version: "039" }]);
+      expect(expectedVersions.length).toBeGreaterThanOrEqual(42);
+      expect(applied.rows).toEqual(expectedVersions);
       const defaultPlant = await client.query(`INSERT INTO plants (name, device, plant)
         VALUES ('default-watering', 'default-watering-board', 1) RETURNING watering_enabled`);
       expect(defaultPlant.rows).toEqual([{ watering_enabled: false }]);

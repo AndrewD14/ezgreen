@@ -134,6 +134,15 @@ Controller/API. A test is rejected as busy while an earlier command reply is
 pending. If an earlier reply times out or cannot be attributed, reconnect the
 board before testing again.
 
+`POST /internal/resync` with `{ "board", "boardId" }` re-applies the
+Controller's committed configuration to a connected board by closing and
+reopening its port; the board resets, sends `ready`, and the normal
+initialization path fetches a fresh snapshot. It is rejected for unknown,
+disconnected, disabled, or maintenance-disabled boards and is busy while a
+test is in progress. A `202 { "status": "accepted" }` means the port was
+reopened, not that initialization completed; the outcome is reported through
+the usual initialization status events.
+
 **Outage recovery:** When configured with its
 own recovery directory, the Controller can durably stage parser events during
 a PostgreSQL connection outage, including initialization and daily-schedule

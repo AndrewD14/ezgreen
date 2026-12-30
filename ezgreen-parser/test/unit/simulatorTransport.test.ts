@@ -598,6 +598,61 @@ describe("simulator transport", () =>
     }
   });
 
+  it("reinitializes a connected board by reopening its port and loading a fresh snapshot", async () =>
+  {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const wire: string[] = [];
+    const peers: Socket[] = [];
+    server.on("connection", (socket) => {
+      peers.push(socket);
+      createInterface({ input: socket }).on("line", (line) => {
+        wire.push(line);
+        if(line === "dn") socket.write("ok\ncfgok\n");
+        else socket.write("ok\n");
+      });
+      socket.write("ready\n");
+    });
+    // Each snapshot load returns a different interval so the resync is observable on the wire.
+    const loadConfiguration = vi.fn(async () => ({
+      boardId: "1", boardType: "plant" as const, commands: [`pt;${10 * loadConfiguration.mock.calls.length}\n`],
+      notices: [], zoneIdentities: [], moistureIdentities: [], plannedDay: "2026-01-02", staleSchedule: false,
+    }));
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 1000, loadConfiguration,
+      configs: [{ name: "plant", boardId: "1", boardType: "plant", port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      expect(loadConfiguration).toHaveBeenCalledTimes(1);
+      expect(wire).toContain("pt;10");
+
+      await expect(collector.reinitialize("plant", "2")).rejects.toMatchObject({ code: "unavailable" });
+      await expect(collector.reinitialize("missing", "1")).rejects.toMatchObject({ code: "unavailable" });
+      expect(peers).toHaveLength(1);
+
+      const closed = once(peers[0]!, "close");
+      await collector.reinitialize("plant", "1");
+      await closed;
+      await vi.waitFor(() => expect(peers).toHaveLength(2));
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      expect(loadConfiguration).toHaveBeenCalledTimes(2);
+      expect(wire).toContain("pt;20");
+      expect(wire.filter((line) => line === "dn")).toHaveLength(2);
+    }
+    finally
+    {
+      for(const peer of peers) peer.destroy();
+      await collector.stop();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("fails closed when a schedule update is not acknowledged", async () =>
   {
     const server = createServer();

@@ -112,7 +112,7 @@ export async function requestParserTest(
 async function postParserOperation(
   baseUrl: URL, secret: string,
   route: "command" | "maintenance" | "window-mode" | "window-move" | "schedule" | "clear-error" | "remove-plant" |
-    "add-plant" | "watering", body: object,
+    "add-plant" | "watering" | "resync", body: object,
   timeout = 5000,
 ): Promise<{ response: Response; body: Record<string, unknown> }>
 {
@@ -291,4 +291,18 @@ export async function setParserMaintenance(
   const status = disabled ? "disabled" : "resumed";
   if(response.status === 200 && body.status === status) return { status };
   throwParserRejection(body, "Parser maintenance request was rejected");
+}
+
+/**
+ * Asks the parser to re-apply the Controller's committed snapshot to a connected
+ * board by reopening its port. `accepted` means the reconnect was initiated; the
+ * board's initialization outcome is reported separately through status events.
+ */
+export async function resyncParserBoard(
+  baseUrl: URL, secret: string, board: string, boardId: string,
+): Promise<{ status: "accepted" }>
+{
+  const { response, body } = await postParserOperation(baseUrl, secret, "resync", { board, boardId }, 15000);
+  if(response.status === 202 && body.status === "accepted") return { status: "accepted" };
+  throwParserRejection(body, "Parser board resync request was rejected");
 }

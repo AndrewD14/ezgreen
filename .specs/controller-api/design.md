@@ -182,9 +182,14 @@ Controller reloads environmental plans so newly fetched times take effect.
 If a database connection failure prevents that reload, the previous plan is
 returned with `staleSchedule: true`; other reload errors are reported as
 unavailable instead of masked. Committed maintenance changes invalidate the
-affected entry and prevent an in-flight load from restoring it. Configuration
-mutation refresh and synchronization of other changed configurations to
-running boards remain. Window-mode changes, maintenance, and removal are
+affected entry and prevent an in-flight load from restoring it. Per-change
+mutations send their own board command after the snapshot reload. For changes
+with no single board command, ADMIN `POST /internal/admin/boards/{id}/resync`
+reloads the snapshot under the board lock and then asks the parser to
+reinitialize the board by reopening its port (`POST /internal/resync`), so the
+board re-fetches the committed snapshot; `accepted` means the reconnect was
+initiated and the initialization outcome follows through status events.
+Window-mode changes, maintenance, removal, and resync are
 serialized per board in the Controller process, and configuration reads wait
 for an active mutation. This coordination and the cache are process-local:
 run only one Controller instance and do not edit active board configuration

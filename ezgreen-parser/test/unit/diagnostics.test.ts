@@ -323,7 +323,8 @@ describe("parser diagnostics API", () =>
   {
     const command = vi.fn(async () => {});
     const maintenance = vi.fn(async () => {});
-    const server = createDiagnosticsServer(secret, () => ({ boards: [], controllerState: null }), { command, maintenance });
+    const resync = vi.fn(async () => {});
+    const server = createDiagnosticsServer(secret, () => ({ boards: [], controllerState: null }), { command, maintenance, resync });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const address = server.address();
@@ -386,6 +387,30 @@ describe("parser diagnostics API", () =>
           method: "POST", headers, body: JSON.stringify({ board: "plant", disabled: true, boardId }),
         })).status).toBe(400);
       expect(maintenance).toHaveBeenCalledTimes(2);
+
+      const resynced = await fetch(`${base}/internal/resync`, {
+        method: "POST", headers, body: JSON.stringify({ board: "plant", boardId: "42" }),
+      });
+      expect(resynced.status).toBe(202);
+      expect(await resynced.json()).toEqual({ status: "accepted" });
+      expect(resync).toHaveBeenCalledWith("plant", "42");
+      for(const payload of [
+        { board: "plant" },
+        { board: "plant", boardId: "0" },
+        { board: "plant", boardId: 42 },
+        { board: "plant", boardId: "42", extra: true },
+        { board: "", boardId: "42" },
+      ])
+        expect((await fetch(`${base}/internal/resync`, {
+          method: "POST", headers, body: JSON.stringify(payload),
+        })).status).toBe(400);
+      expect(resync).toHaveBeenCalledOnce();
+      resync.mockRejectedValueOnce(new ParserApiRequestError("unavailable", "Board is not connected"));
+      const unavailable = await fetch(`${base}/internal/resync`, {
+        method: "POST", headers, body: JSON.stringify({ board: "plant", boardId: "42" }),
+      });
+      expect(unavailable.status).toBe(409);
+      expect((await unavailable.json()).error.code).toBe("unavailable");
     }
     finally
     {

@@ -9,7 +9,7 @@ import { databaseConnectionFailure, databaseErrorCode, databaseFailure } from ".
 import { downloadHistory, parseRecentHistoryFilter } from "./history/download.ts";
 import { readParserDiagnostics, type ParserSnapshot } from "./parserDiagnostics.ts";
 import { ParserRequestError, requestParserTest, sendParserCommand, sendParserSchedule, clearParserBoardError,
-  removeParserPlant, setParserMaintenance, setParserWindowMode, moveParserWindow, setParserWatering,
+  removeParserPlant, setParserMaintenance, setParserWindowMode, moveParserWindow, setParserWatering, resyncParserBoard,
   type ParserTestResult } from "./parserClient.ts";
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
@@ -441,14 +441,17 @@ export async function createServer(
     }
     topicHub.attach(socket, userId);
   });
-  app.get("/internal/parser/boards", {
-    onRequest: async (request, reply) => {
+  // Shared gateway hook: every parser-facing route authenticates the parser's
+  // own secret and reports an unconfigured gateway as unavailable, not denied.
+  const parserGateway = (unconfiguredMessage: string) => ({
+    onRequest: async (request: FastifyRequest, reply: FastifyReply) => {
       if(!parserNotificationSecret)
-        return reply.code(503).send({ error: { code: "unavailable", message: "Parser access is not configured" } });
+        return reply.code(503).send({ error: { code: "unavailable", message: unconfiguredMessage } });
       if(!hasTrustedSecret(request, "x-ezgreen-parser-secret", parserNotificationSecret))
         return reply.code(401).send({ error: { code: "unauthorized", message: "Parser identity is required" } });
     },
-  }, async (request, reply) => {
+  });
+  app.get("/internal/parser/boards", parserGateway("Parser access is not configured"), async (request, reply) => {
     try
     {
       return { boards: await loadBoardRegistry(pool) };
@@ -459,14 +462,8 @@ export async function createServer(
       return reply;
     }
   });
-  app.get<{ Params: { id: string } }>("/internal/parser/boards/:id/configuration", {
-    onRequest: async (request, reply) => {
-      if(!parserNotificationSecret)
-        return reply.code(503).send({ error: { code: "unavailable", message: "Parser access is not configured" } });
-      if(!hasTrustedSecret(request, "x-ezgreen-parser-secret", parserNotificationSecret))
-        return reply.code(401).send({ error: { code: "unauthorized", message: "Parser identity is required" } });
-    },
-  }, async (request, reply) => {
+  app.get<{ Params: { id: string } }>("/internal/parser/boards/:id/configuration",
+    parserGateway("Parser access is not configured"), async (request, reply) => {
     if(!validDatabaseId(request.params.id))
       return reply.code(400).send({ error: { code: "validation", message: "Invalid board ID" } });
     if(!configurationCache)
@@ -479,14 +476,8 @@ export async function createServer(
       return reply.code(503).send({ error: { code: "unavailable", message: "Board configuration is unavailable" } });
     }
   });
-  app.get<{ Params: { id: string } }>("/internal/parser/boards/:id/daily-schedules", {
-    onRequest: async (request, reply) => {
-      if(!parserNotificationSecret)
-        return reply.code(503).send({ error: { code: "unavailable", message: "Parser access is not configured" } });
-      if(!hasTrustedSecret(request, "x-ezgreen-parser-secret", parserNotificationSecret))
-        return reply.code(401).send({ error: { code: "unauthorized", message: "Parser identity is required" } });
-    },
-  }, async (request, reply) => {
+  app.get<{ Params: { id: string } }>("/internal/parser/boards/:id/daily-schedules",
+    parserGateway("Parser access is not configured"), async (request, reply) => {
     if(!validDatabaseId(request.params.id))
       return reply.code(400).send({ error: { code: "validation", message: "Invalid board ID" } });
     if(!configurationCache)
@@ -501,12 +492,7 @@ export async function createServer(
   });
   app.post("/internal/parser/events", {
     bodyLimit: 65536,
-    onRequest: async (request, reply) => {
-      if(!parserNotificationSecret)
-        return reply.code(503).send({ error: { code: "unavailable", message: "Parser notifications are not configured" } });
-      if(!hasTrustedSecret(request, "x-ezgreen-parser-secret", parserNotificationSecret))
-        return reply.code(401).send({ error: { code: "unauthorized", message: "Parser identity is required" } });
-    },
+    ...parserGateway("Parser notifications are not configured"),
   }, async (request, reply) => {
     if(isRecord(request.body) &&
       (request.body.type === "reading" || request.body.type === "unparsed" || request.body.type === "connection" ||
@@ -1177,6 +1163,52 @@ export async function createServer(
       }
     };
     return configurationCache ? configurationCache.withBoardLock(request.params.id, operation) : operation();
+  });
+  // Synchronizes a running board with its last committed configuration: reload the
+  // snapshot under the board lock first so the parser can never fetch an
+  // uncommitted or stale plan, then ask the parser to reinitialize the board.
+  app.post<{ Params: { id: string } }>("/internal/admin/boards/:id/resync", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid board ID" } });
+    if(!parserDiagnostics)
+      return reply.code(503).send({ error: { code: "parser", message: "Parser command API is not configured" } });
+    if(!configurationCache)
+      return reply.code(503).send({ error: { code: "unavailable", message: "Board configuration cache is not configured" } });
+    let board: { id: string; name: string } | undefined;
+    try
+    {
+      board = (await pool.query<{ id: string; name: string }>(`
+        SELECT id, name FROM boards
+        WHERE id = $1::bigint AND deleted_at IS NULL AND enabled AND NOT maintenance_disabled
+      `, [request.params.id])).rows[0];
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    if(!board)
+      return reply.code(404).send({ error: { code: "not_found", message: "Active, enabled board not found" } });
+    const target = board;
+    const diagnostics = parserDiagnostics;
+    return configurationCache.withBoardLock(target.id, async (refresh) => {
+      let commandCount: number;
+      try { commandCount = (await refresh()).commands.length; }
+      catch(error)
+      {
+        request.log.error({ boardId: target.id, code: error instanceof Error ? error.name : "UNKNOWN" },
+          "Board configuration reload failed before resync");
+        return reply.code(503).send({ error: { code: "unavailable", message: "Board configuration is unavailable" } });
+      }
+      try
+      {
+        await resyncParserBoard(diagnostics.url, diagnostics.secret, target.name, target.id);
+        return reply.code(202).send({ status: "accepted", boardId: target.id, commands: commandCount });
+      }
+      catch(error) { return parserRequestFailure(request, reply, error, "board resync"); }
+    });
   });
   app.get<{ Querystring: Record<string, unknown> }>("/internal/admin/users", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");

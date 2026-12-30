@@ -25,15 +25,15 @@ work is tracked in [integration-checklist.md](../integration-checklist.md).
 
 ## Milestone 2: Command Mapping, Cache Refresh & UTC/Protocol Sync
 
-- [ ] **CT-021 Command mapping.** Map each application action to the
+- [x] **CT-021 Command mapping.** Map each application action to the
   documented plant, environmental, or window command.
-- [ ] **CT-026 Parser database gateway.** Authenticate parser registry,
+- [x] **CT-026 Parser database gateway.** Authenticate parser registry,
   configuration, event, and command-outcome requests. Keep database access
   and post-commit notifications in the Controller.
-- [ ] **CT-028 Active board configuration cache.** Warm committed board
+- [x] **CT-028 Active board configuration cache.** Warm committed board
   snapshots, refresh them after configuration commits, and synchronize affected
   boards without sending uncommitted changes.
-- [ ] **CT-054 Protocol and UTC reconciliation.** Apply documented database
+- [x] **CT-054 Protocol and UTC reconciliation.** Apply documented database
   sensor, actuator, and zone IDs across snapshots, events, commands, and
   guards. Preserve captured historical identities; use UTC for timestamps and
   schedules, including `ts`, `Tt`, and cross-midnight schedules.

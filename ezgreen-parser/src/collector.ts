@@ -707,6 +707,46 @@ export class Collector extends EventEmitter<CollectorEvents>
     }
   }
 
+  /**
+   * Re-applies the Controller's committed configuration to a connected board by
+   * closing and reopening its port. The board resets, emits `ready`, and the
+   * normal initialization path fetches the fresh snapshot. Resolves once the port
+   * has been reopened; initialization completion or failure is reported through
+   * the usual initialization status events, not by this call.
+   */
+  async reinitialize(name: string, expectedBoardId: string): Promise<void>
+  {
+    const config = this.configs.find((item) => item.name === name);
+    if(!config || !this.running)
+      throw new ParserApiRequestError("unavailable", "Unknown device or collector is stopped");
+    if(config.boardId !== expectedBoardId)
+      throw new ParserApiRequestError("unavailable", "Board identity does not match");
+    if(config.enabled === false || this.maintenanceDisabled.has(name))
+      throw new ParserApiRequestError("unavailable", "Board is disabled or in maintenance");
+    if(!this.devices.get(name)?.isOpen)
+      throw new ParserApiRequestError("unavailable", "Board is not connected");
+    if(this.tests.has(name)) throw new ParserApiRequestError("busy", "A test request is in progress for this device");
+    if(!this.loadConfiguration) throw new ParserApiRequestError("unavailable", "Board configuration loading is not enabled");
+    let queue = this.maintenanceQueues.get(name);
+    if(!queue)
+    {
+      queue = new CommandSequencer();
+      this.maintenanceQueues.set(name, queue);
+    }
+    const operation = queue.enqueue(async () => {
+      if(!this.running) throw new ParserApiRequestError("unavailable", "Collector is not running");
+      if(this.maintenanceDisabled.has(name) || this.configs.find((item) => item.name === name)?.boardId !== expectedBoardId)
+        throw new ParserApiRequestError("unavailable", "Board changed before reinitialization");
+      await this.syncing;
+      if(!await this.closeDevice(name)) throw new Error("Board port could not be closed for reinitialization");
+      await this.sync();
+      if(!this.devices.get(name)?.isOpen) throw new Error("Board port could not be reopened for reinitialization");
+    });
+    this.maintenancePending.add(operation);
+    void operation.then(() => this.maintenancePending.delete(operation), () => this.maintenancePending.delete(operation));
+    await operation;
+  }
+
   async syncClocks(): Promise<void>
   {
     await Promise.all(this.configs.map(async (config) => {

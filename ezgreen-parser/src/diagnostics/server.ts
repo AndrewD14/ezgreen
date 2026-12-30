@@ -57,6 +57,7 @@ export interface ParserApiHandlers
     port: number, dry: number, wet: number, low: number, high: number) => Promise<void>;
   watering?: (board: string, boardId: string, plant: number, plantId: string, enabled: boolean, fingerprint?: string) => Promise<void>;
   maintenance?: (board: string, disabled: boolean, boardId?: string) => Promise<void>;
+  resync?: (board: string, boardId: string) => Promise<void>;
   windowMode?: (board: string, boardId: string, position: "f" | "s" | "t", automatic: boolean,
     guard?: ScheduleGuard) => Promise<WindowModeResult>;
   windowMove?: (board: string, boardId: string, position: "f" | "s" | "t", action: "o" | "c" | "s") => Promise<WindowMoveResult>;
@@ -110,7 +111,7 @@ export function createDiagnosticsServer(
     if(request.method !== "POST" ||
       !["/internal/test", "/internal/command", "/internal/maintenance", "/internal/window-mode", "/internal/window-move",
         "/internal/schedule", "/internal/clear-error", "/internal/remove-plant", "/internal/add-plant",
-        "/internal/watering"].includes(request.url ?? ""))
+        "/internal/watering", "/internal/resync"].includes(request.url ?? ""))
     {
       request.resume();
       response.writeHead(404);
@@ -309,6 +310,30 @@ export function createDiagnosticsServer(
       catch(error) { sendCommandError(response, error); }
       return;
     }
+    if(request.url === "/internal/resync")
+    {
+      if(!isResyncRequest(value))
+      {
+        response.writeHead(400);
+        response.end(JSON.stringify({ error: "Invalid resync request" }));
+        return;
+      }
+      if(!handlers.resync)
+      {
+        response.writeHead(503);
+        response.end(JSON.stringify({ error: "Resync API unavailable" }));
+        return;
+      }
+      try
+      {
+        await handlers.resync(value.board, value.boardId);
+        // The port was reopened; initialization outcome arrives via status events.
+        response.writeHead(202);
+        response.end(JSON.stringify({ status: "accepted" }));
+      }
+      catch(error) { sendCommandError(response, error); }
+      return;
+    }
     if(request.url === "/internal/maintenance")
     {
       if(!isMaintenanceRequest(value))
@@ -483,6 +508,16 @@ function isBoardCommand(value: unknown, allowZoneId: boolean): value is {
     !/[\0\r\n]/.test(request.board) &&
     typeof request.command === "string" && request.command.length > 0 && request.command.length <= 128 &&
     !/[\0\r\n]/.test(request.command);
+}
+
+function isResyncRequest(value: unknown): value is { board: string; boardId: string }
+{
+  if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const request = value as { [key: string]: unknown };
+  return Object.keys(request).every((key) => key === "board" || key === "boardId") &&
+    validId(request.boardId) &&
+    typeof request.board === "string" && request.board.length > 0 && request.board.length <= 128 &&
+    !/[\0\r\n]/.test(request.board);
 }
 
 function isMaintenanceRequest(value: unknown): value is { board: string; disabled: boolean; boardId?: string }

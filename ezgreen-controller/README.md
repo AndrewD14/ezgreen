@@ -446,6 +446,18 @@ history. The parser is asked to close the matching board by stable ID. A 502
 `partial_failure` means the deletion was saved but parser disconnection was not
 confirmed. Deploy the updated parser and Controller together.
 
+`POST /internal/admin/boards/{id}/resync` (ADMIN) synchronizes a running board
+with its last committed configuration. Under the board's mutation lock the
+Controller reloads the full snapshot from PostgreSQL first, so the parser can
+never fetch an uncommitted or stale plan, then asks the parser to reinitialize
+the board by reopening its port. A `202 { "status": "accepted", "commands" }`
+means the reconnect was initiated; the board's initialization result arrives
+through the normal initialization status and alert path. The board must be
+active, enabled, and not in maintenance; a reload failure returns 503 and
+sends nothing to the parser. This is the synchronization path for
+configuration changes that have no single board command, such as adding or
+removing zone equipment.
+
 Calibrated plant readings also open a separate `plants` alert when outside the
 plant's configured desired moisture range and close it on return. Unidentified
 or uncalibrated readings do not change this alert. A committed identified

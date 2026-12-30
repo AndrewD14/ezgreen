@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createPool } from "../src/db.ts";
 import { authorize } from "../src/authorization.ts";
 import { createServer } from "../src/server.ts";
+import { BoardConfigurationCache } from "../src/parser/configurationCache.ts";
 
 const secret = "a".repeat(32);
 const trusted = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": "12" };
@@ -235,6 +236,71 @@ describe("trusted identity and roles", () =>
       query.mockResolvedValueOnce({ rows: [{ allowed: false }] });
       expect((await send("sp;1")).statusCode).toBe(403);
       expect(forwarded).toHaveLength(11);
+    }
+    finally
+    {
+      await app.close();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("reloads the board snapshot before asking the parser to resync and reports parser outcomes", async () =>
+  {
+    const parserSecret = "p".repeat(32);
+    const resyncRequests: { board: string; boardId: string }[] = [];
+    let parserOutcome: { status: number; body: object } = { status: 202, body: { status: "accepted" } };
+    const parser = createHttpServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        if(request.url === "/internal/resync")
+          resyncRequests.push(JSON.parse(Buffer.concat(chunks).toString("utf8")) as { board: string; boardId: string });
+        response.writeHead(parserOutcome.status, { "content-type": "application/json" });
+        response.end(JSON.stringify(parserOutcome.body));
+      });
+    });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    vi.spyOn(pool, "query").mockImplementation(async (text: unknown) =>
+      typeof text === "string" && text.includes("FROM boards")
+        ? { rows: [{ id: "7", name: "plant-board" }] }
+        : { rows: [{ allowed: true }] });
+    const cache = new BoardConfigurationCache(pool, null, () => {});
+    const order: string[] = [];
+    const refresh = vi.fn(async () => {
+      order.push("refresh");
+      return { boardId: "7", boardType: "plant" as const, commands: ["pt;30\n", "dn\n"], notices: [],
+        zoneIdentities: [], moistureIdentities: [], plannedDay: "2026-01-02", staleSchedule: false };
+    });
+    vi.spyOn(cache, "withBoardLock").mockImplementation(async (_boardId, operation) =>
+      operation(refresh as never, () => {}));
+    const app = await createServer(pool, secret, pool,
+      { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret }, null, pool, cache);
+    const requestResync = (id = "7") => app.inject({ method: "POST", url: `/internal/admin/boards/${id}/resync`, headers: trusted });
+    try
+    {
+      parser.on("request", () => order.push("parser"));
+      const accepted = await requestResync();
+      expect(accepted.statusCode).toBe(202);
+      expect(accepted.json()).toEqual({ status: "accepted", boardId: "7", commands: 2 });
+      expect(order).toEqual(["refresh", "parser"]);
+      expect(resyncRequests).toEqual([{ board: "plant-board", boardId: "7" }]);
+
+      parserOutcome = { status: 409, body: { error: { code: "unavailable", message: "Board is not connected" } } };
+      const unavailable = await requestResync();
+      expect(unavailable.statusCode).toBe(409);
+      expect(unavailable.json()).toEqual({ error: { code: "board-unavailable", message: "Board is unavailable" } });
+
+      refresh.mockRejectedValueOnce(new Error("reload failed"));
+      const reloadFailed = await requestResync();
+      expect(reloadFailed.statusCode).toBe(503);
+      expect(resyncRequests).toHaveLength(2);
+
+      expect((await requestResync("0")).statusCode).toBe(400);
     }
     finally
     {
