@@ -1108,6 +1108,18 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await vi.waitFor(async () => expect((await pool.query(`SELECT category FROM alerts
         WHERE parser_error_source->>'board' = 'parser-alert-board' AND parser_error_source->>'code' = 'P010'`)).rows)
         .toEqual([{ category: "plants" }]));
+      for(const line of ["P003;2147483648", "P004;1;9007199254740991"])
+      {
+        const error = parseMessage(line, "plant");
+        expect(await processor.reading({ device: "parser-alert-board", key: messageKey(error),
+          kind: error.kind, line, message: error, receivedAt: new Date() }, randomUUID())).toBe(true);
+        const fields = line.split(";");
+        const code = fields[0];
+        const expectedPump = Number(fields.at(-1));
+        await vi.waitFor(async () => expect((await pool.query(`SELECT parser_error_source FROM alerts
+          WHERE parser_error_source->>'board' = 'parser-alert-board' AND parser_error_source->>'code' = $1`, [code])).rows)
+          .toEqual([{ parser_error_source: expect.objectContaining({ pump: expectedPump }) }]));
+      }
       await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
         VALUES ('parser-alert-environment', 'environment', 'parser-alert-env-port', 1000000)`);
       const zoneLine = "E026;1";

@@ -54,6 +54,11 @@ function nullableSensorId(value: unknown): value is number | null
   return value === null || (typeof value === "number" && Number.isSafeInteger(value) && value > 0);
 }
 
+function nullablePumpId(value: unknown): value is number | null
+{
+  return value === null || (typeof value === "number" && Number.isSafeInteger(value) && value >= -2147483648);
+}
+
 function nullableTargetId(value: unknown): value is number | null
 {
   return nullableSensorId(value);
@@ -89,7 +94,7 @@ export function boardAlert(value: unknown): BoardAlert | null
     !("description" in detail) || detail.description !== value.message ||
     !("plant" in detail) || !nullableInteger(detail.plant) ||
     !("sensorId" in detail) || !nullableSensorId(detail.sensorId) ||
-    !("pump" in detail) || !nullableInteger(detail.pump) ||
+    !("pump" in detail) || !nullablePumpId(detail.pump) ||
     !("target" in detail) || !target(detail.target) ||
     !("targetId" in detail) || !nullableTargetId(detail.targetId) ||
     (detail.target === null) !== (detail.targetId === null) ||
@@ -173,7 +178,7 @@ export async function storeBoardAlert(pool: pg.Pool, event: BoardAlert): Promise
     const error = event.detail;
     const stored = await client.query(`SELECT 1 FROM device_errors WHERE device = $1 AND scope = $2 AND code = $3
       AND description = $4 AND plant IS NOT DISTINCT FROM $5::integer
-      AND plant_sensor_id IS NOT DISTINCT FROM $6::bigint AND pump IS NOT DISTINCT FROM $7::integer
+      AND plant_sensor_id IS NOT DISTINCT FROM $6::bigint AND pump IS NOT DISTINCT FROM $7::bigint
       AND target_type IS NOT DISTINCT FROM $8::text AND target IS NOT DISTINCT FROM $9::bigint
       AND detail IS NOT DISTINCT FROM $10::text AND received_at = $11::timestamptz
       AND target_is_database_id = $12`,
