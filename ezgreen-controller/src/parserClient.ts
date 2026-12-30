@@ -270,13 +270,20 @@ export async function removeParserPlant(
   throwParserRejection(body, "Parser plant removal outcome is unavailable");
 }
 
+export interface PlantWateringSetup
+{
+  pump?: number;
+  valve?: { id: number; potSize: number; plantType: number; expander: number; relay: number };
+}
+
 export async function addParserPlant(
   baseUrl: URL, secret: string, board: string, boardId: string, plant: number, plantId: string,
   bus: number, expander: number, port: number, dry: number, wet: number, low: number, high: number,
+  setup?: PlantWateringSetup,
 ): Promise<{ status: "confirmed" }>
 {
   const { response, body } = await postParserOperation(baseUrl, secret, "add-plant",
-    { board, boardId, plant, plantId, bus, expander, port, dry, wet, low, high }, 65000);
+    { board, boardId, plant, plantId, bus, expander, port, dry, wet, low, high, ...(setup ? { setup } : {}) }, 65000);
   if(response.status === 200 && body.status === "confirmed") return { status: "confirmed" };
   throwParserRejection(body, "Parser plant add outcome is unavailable");
 }

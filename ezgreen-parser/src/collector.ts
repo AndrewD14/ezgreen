@@ -116,6 +116,27 @@ export interface DeviceSnapshot
   errors: ReadingRecord[];
 }
 
+export interface PlantWateringSetup
+{
+  pump?: number;
+  valve?: { id: number; potSize: number; plantType: number; expander: number; relay: number };
+}
+
+export function validPlantWateringSetup(value: unknown): value is PlantWateringSetup
+{
+  if(!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const setup = value as Record<string, unknown>;
+  const uint = (item: unknown): item is number => typeof item === "number" && Number.isSafeInteger(item) && item >= 0;
+  if(Object.keys(setup).some((key) => key !== "pump" && key !== "valve") ||
+    (setup.pump !== undefined && (!uint(setup.pump) || setup.pump === 0))) return false;
+  if(setup.valve === undefined) return true;
+  if(!setup.valve || typeof setup.valve !== "object" || Array.isArray(setup.valve)) return false;
+  const valve = setup.valve as Record<string, unknown>;
+  return Object.keys(valve).length === 5 &&
+    uint(valve.id) && valve.id > 0 && uint(valve.potSize) && uint(valve.plantType) &&
+    uint(valve.expander) && uint(valve.relay);
+}
+
 interface InitializationState
 {
   device: SerialDevice;
@@ -1044,7 +1065,7 @@ export class Collector extends EventEmitter<CollectorEvents>
 
   async addPlant(
     name: string, boardId: string, plant: number, plantId: string, bus: number, expander: number, port: number,
-    dry: number, wet: number, low: number, high: number,
+    dry: number, wet: number, low: number, high: number, setup?: PlantWateringSetup,
   ): Promise<void>
   {
     const config = this.configs.find((item) => item.name === name);
@@ -1053,7 +1074,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     const validValues = Number.isSafeInteger(plant) && plant > 0 && plantId.length > 0 &&
       [bus, expander, port].every((value) => Number.isSafeInteger(value) && value >= 0) &&
       validMoistureCalibration({ dry, wet }) && Number.isFinite(low) && Number.isFinite(high) &&
-      low >= 0 && high <= 100 && low < high;
+      low >= 0 && high <= 100 && low < high && (setup === undefined || validPlantWateringSetup(setup));
     const matches = (): boolean => this.running && config?.boardType === "plant" && validValues &&
       this.devices.get(name) === device && this.initialization.get(name) === state &&
       state?.status === "initialized" && state.device === device && state.boardId === boardId &&
@@ -1080,9 +1101,16 @@ export class Collector extends EventEmitter<CollectorEvents>
         : formatCommand("plant.addPlant", plant, bus, expander, port, dry, wet, low, high);
       state.wateringConfiguration = null;
       sending = true;
+      if(existing && setup !== undefined)
+        await this.initializationExchange(name, state, formatCommand("plant.watering", plant, false), "acknowledged", false, matches);
       await this.initializationExchange(name, state, command, "acknowledged", false, matches);
       if(!existing)
         await this.initializationExchange(name, state, formatCommand("plant.watering", plant, false), "acknowledged", false, matches);
+      if(setup?.pump !== undefined)
+        await this.initializationExchange(name, state, formatCommand("plant.updatePump", plant, setup.pump), "acknowledged", false, matches);
+      if(setup?.valve)
+        await this.initializationExchange(name, state, formatCommand("plant.valve", plant, setup.valve.potSize,
+          setup.valve.plantType, setup.valve.expander, setup.valve.relay, setup.valve.id), "acknowledged", false, matches);
       state.identities.set(plant, plantId);
       state.moistureCalibrations.set(plant, { dry, wet });
       state.moistureLocations.set(plant, { bus, expander, port });

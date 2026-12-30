@@ -2551,6 +2551,357 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
+  it("creates plants with exclusive calibrated sensors and optional watering equipment", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant-create-board", type: "plant", port: 0 }], 0, 100000);
+    await simulator.start();
+    const pool = createPool({ ...settings, database });
+    const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+      VALUES ('plant-create-board', 'plant', 'plant-create-port', 1000000) RETURNING id`)).rows[0].id;
+    const devices = await pool.query(`INSERT INTO devices
+      (name, device_type, board_id, serial_bus, expander_board, port, relay, calibration_low, calibration_high)
+      VALUES ('create-sensor-1', 'moisture_sensor', $1, 1, 2, 1, NULL, 1.25, 3.75),
+        ('create-sensor-2', 'moisture_sensor', $1, 1, 2, 2, NULL, 1, 3),
+        ('create-duplicate', 'moisture_sensor', $1, 1, 2, 2, NULL, 1, 3),
+        ('create-sensor-3', 'moisture_sensor', $1, 1, 2, 3, NULL, 1, 3),
+        ('create-valve', 'valve', $1, 1, 3, NULL, 1, NULL, NULL),
+        ('create-pump', 'water_pump', $1, 1, 3, NULL, 2, NULL, NULL)
+      RETURNING id, name`, [board]);
+    const id = (name: string): string => devices.rows.find((row) => row.name === name).id;
+    const cache = new BoardConfigurationCache(pool, null, () => {}, true);
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "plant-create-board", boardId: board, boardType: "plant",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      loadConfiguration: async () => cache.get(board),
+    });
+    const parserSecret = "p".repeat(32);
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
+      { addPlant: (name, boardId, number, plantId, bus, expander, port, dry, wet, low, high, setup) =>
+        collector.addPlant(name, boardId, number, plantId, bus, expander, port, dry, wet, low, high, setup) });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret, pool,
+      { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret }, null, pool, cache);
+    try
+    {
+      const user: string = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('plant-create-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const role = (await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL")).rows[0]?.id ??
+        (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const create = (payload: object) => app.inject({ method: "POST", url: "/internal/plants", headers, payload });
+      const base = { name: "created plant", sensorId: id("create-sensor-1"), low: 40, high: 70 };
+      const publish = vi.spyOn(app.topicHub, "publish");
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      expect((await app.inject({ method: "POST", url: "/internal/plants", payload: base })).statusCode).toBe(401);
+      for(const payload of [{ ...base, name: " " }, { ...base, low: 70 }, { ...base, sensorId: "0" },
+        { ...base, potSize: -1 }, { ...base, wateringEnabled: true }])
+        expect((await create(payload)).statusCode).toBe(400);
+      const results = await Promise.all([create(base), create({ ...base, name: "competing plant" })]);
+      expect(results.map((result) => result.statusCode).sort()).toEqual([201, 409]);
+      const created = results.find((result) => result.statusCode === 201)?.json();
+      const createdName = results[0].statusCode === 201 ? "created plant" : "competing plant";
+      expect(created).toMatchObject({ status: "created", persisted: true, sensorId: base.sensorId,
+        parser: "confirmed", wateringEnabled: false });
+      expect((await pool.query(`SELECT p.name, p.watering_enabled, d.assigned_plant_id
+        FROM plants p JOIN devices d ON d.id = $2 WHERE p.id = $1`, [created.id, base.sensorId])).rows)
+        .toEqual([{ name: createdName, watering_enabled: false, assigned_plant_id: created.id }]);
+      expect(simulator.boards[0].commandHistory().commands.slice(-2).map((entry) => entry.line))
+        .toEqual([`ap;${base.sensorId};1;2;1;1.25;3.75;40;70`, `pe;${base.sensorId};0`]);
+      expect(publish).toHaveBeenCalledWith(["plant", `plant/${created.id}`, "dashboard"], created.id);
+      const withEquipment = { ...base, name: "equipment plant", sensorId: id("create-sensor-2"),
+        valveId: id("create-valve"), pumpId: id("create-pump"), potSize: 2, plantType: 3 };
+      expect((await create(withEquipment)).statusCode).toBe(409);
+      await pool.query("UPDATE devices SET port = 9 WHERE id = $1", [id("create-duplicate")]);
+      const equipment = await create(withEquipment);
+      expect(equipment.statusCode).toBe(201);
+      expect(equipment.json()).toMatchObject({ status: "created", persisted: true, parser: "confirmed",
+        wateringEnabled: false });
+      const equipmentPlant = equipment.json().id;
+      expect(simulator.boards[0].commandHistory().commands.slice(-4).map((entry) => entry.line))
+        .toEqual([`ap;${id("create-sensor-2")};1;2;2;1;3;40;70`, `pe;${id("create-sensor-2")};0`,
+          `up;${id("create-sensor-2")};w;${id("create-pump")}`,
+          `pv;${id("create-sensor-2")};2;3;3;1;${id("create-valve")}`]);
+      expect((await pool.query(`SELECT p.pot_size, p.plant_type, p.watering_enabled, v.assigned_plant_id,
+        pw.pump_device_id FROM plants p JOIN devices v ON v.id = $2
+        JOIN plant_water_pumps pw ON pw.plant_id = p.id WHERE p.id = $1`, [equipmentPlant, id("create-valve")])).rows)
+        .toEqual([{ pot_size: 2, plant_type: 3, watering_enabled: false, assigned_plant_id: equipmentPlant,
+          pump_device_id: id("create-pump") }]);
+      await pool.query(`ALTER TABLE plants ADD CONSTRAINT create_plant_test_reject
+        CHECK (name <> 'will-fail') NOT VALID`);
+      try
+      {
+        const before = simulator.boards[0].commandHistory().commands.length;
+        const rejected = await create({ ...base, name: "will-fail", sensorId: id("create-sensor-3") });
+        expect(rejected.statusCode).toBe(503);
+        expect(rejected.json()).toMatchObject({ status: "partial_failure", persisted: null });
+        expect((await pool.query("SELECT assigned_plant_id FROM devices WHERE id = $1", [id("create-sensor-3")])).rows)
+          .toEqual([{ assigned_plant_id: null }]);
+        expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
+      }
+      finally { await pool.query("ALTER TABLE plants DROP CONSTRAINT create_plant_test_reject"); }
+      await collector.stop();
+      const disconnected = await create({ ...base, name: "offline plant", sensorId: id("create-sensor-3") });
+      expect(disconnected.statusCode).toBe(502);
+      expect(disconnected.json()).toMatchObject({ status: "partial_failure", persisted: true, wateringEnabled: false });
+      expect((await pool.query("SELECT assigned_plant_id FROM devices WHERE id = $1", [id("create-sensor-3")])).rows)
+        .toEqual([{ assigned_plant_id: disconnected.json().id }]);
+    }
+    finally
+    {
+      await app.close();
+      parser.closeAllConnections();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      await collector.stop();
+      await simulator.stop();
+    }
+  }, 30000);
+
+  it("changes plant sensors across boards without changing captured history", async () =>
+  {
+    const simulator = new Simulator([
+      { name: "sensor-change-old", type: "plant", port: 0 },
+      { name: "sensor-change-new", type: "plant", port: 0 },
+    ], 0, 100000);
+    await simulator.start();
+    const pool = createPool({ ...settings, database });
+    const boards = await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+      VALUES ('sensor-change-old', 'plant', 'sensor-change-old-port', 1000000),
+        ('sensor-change-new', 'plant', 'sensor-change-new-port', 1000000) RETURNING id, name`);
+    const oldBoard: string = boards.rows.find((row) => row.name === "sensor-change-old").id;
+    const newBoard: string = boards.rows.find((row) => row.name === "sensor-change-new").id;
+    const plants = await pool.query(`INSERT INTO plants
+      (name, device, plant, board_id, moisture_low, moisture_high, watering_enabled)
+      VALUES ('change-plant', 'sensor-change-old', 1, $1, 40, 70, false),
+        ('change-other', 'sensor-change-new', 1, $2, 40, 70, false),
+        ('change-sensorless', 'sensor-change-old', 2, $1, 30, 60, true) RETURNING id, name`, [oldBoard, newBoard]);
+    const plant = (name: string): string => plants.rows.find((row) => row.name === name).id;
+    const sensors = await pool.query(`INSERT INTO devices
+      (name, device_type, board_id, assigned_plant_id, serial_bus, expander_board, port, calibration_low, calibration_high)
+      VALUES ('change-old-sensor', 'moisture_sensor', $1, $3, 1, 2, 1, 1, 3),
+        ('change-other-sensor', 'moisture_sensor', $2, $4, 1, 2, 2, 1, 3),
+        ('change-new-sensor', 'moisture_sensor', $2, NULL, 1, 2, 3, 1, 3),
+        ('change-duplicate', 'moisture_sensor', $2, NULL, 1, 2, 3, 1, 3),
+        ('change-sensorless-sensor', 'moisture_sensor', $2, NULL, 1, 2, 4, 1, 3)
+      RETURNING id, name`, [oldBoard, newBoard, plant("change-plant"), plant("change-other")]);
+    const sensor = (name: string): string => sensors.rows.find((row) => row.name === name).id;
+    const equipment = await pool.query(`INSERT INTO devices
+      (name, device_type, board_id, assigned_plant_id, serial_bus, expander_board, relay)
+      VALUES ('change-valve', 'valve', $1, $2, 1, 3, 1),
+        ('change-pump', 'water_pump', $1, NULL, 1, 3, 2) RETURNING id, name`,
+      [newBoard, plant("change-plant")]);
+    const equipmentId = (name: string): string => equipment.rows.find((row) => row.name === name).id;
+    await pool.query("UPDATE plants SET pot_size = 2, plant_type = 3 WHERE id = $1", [plant("change-plant")]);
+    await pool.query("INSERT INTO plant_water_pumps (plant_id, pump_device_id) VALUES ($1, $2)",
+      [plant("change-plant"), equipmentId("change-pump")]);
+    await pool.query(`INSERT INTO plant_moisture (device, plant, sensor_id, value, watering_attempt, device_time, plant_id)
+      VALUES ('sensor-change-old', 1, $1, 2, 0, 1, $2)`, [sensor("change-old-sensor"), plant("change-plant")]);
+    const cache = new BoardConfigurationCache(pool, null, () => {}, true);
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [
+        { name: "sensor-change-old", boardId: oldBoard, boardType: "plant",
+          port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 },
+        { name: "sensor-change-new", boardId: newBoard, boardType: "plant",
+          port: `sim://127.0.0.1:${simulator.boards[1].port}`, baudRate: 1000000 },
+      ],
+      loadConfiguration: async (id) => cache.get(id),
+    });
+    const parserSecret = "p".repeat(32);
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
+      {
+        removePlant: (name, boardId, number, plantId) => collector.removePlant(name, boardId, number, plantId),
+        addPlant: (name, boardId, number, plantId, bus, expander, port, dry, wet, low, high, setup) =>
+          collector.addPlant(name, boardId, number, plantId, bus, expander, port, dry, wet, low, high, setup),
+      });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret, pool,
+      { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret }, null, pool, cache);
+    try
+    {
+      const user: string = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('sensor-change-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const role = (await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL")).rows[0]?.id ??
+        (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const change = (plantId: string, sensorId: string) => app.inject({
+        method: "PUT", url: `/internal/plants/${plantId}/sensor`, headers, payload: { sensorId },
+      });
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot().map((board) => board.initialization))
+        .toEqual(["initialized", "initialized"]));
+      expect((await app.inject({ method: "PUT", url: `/internal/plants/${plant("change-plant")}/sensor`,
+        payload: { sensorId: sensor("change-new-sensor") } })).statusCode).toBe(401);
+      expect((await change(plant("change-plant"), "0")).statusCode).toBe(400);
+      expect((await change(plant("change-plant"), sensor("change-old-sensor"))).json())
+        .toMatchObject({ status: "unchanged", persisted: true });
+      expect((await change(plant("change-plant"), sensor("change-other-sensor"))).statusCode).toBe(409);
+      expect((await change(plant("change-plant"), sensor("change-new-sensor"))).statusCode).toBe(409);
+      await pool.query("UPDATE devices SET port = 9 WHERE id = $1", [sensor("change-duplicate")]);
+      const changed = await change(plant("change-plant"), sensor("change-new-sensor"));
+      expect(changed.statusCode).toBe(200);
+      expect(changed.json()).toMatchObject({ status: "confirmed", persisted: true,
+        previousSensor: "confirmed", sensor: "confirmed" });
+      expect((await pool.query(`SELECT id, assigned_plant_id FROM devices WHERE id = ANY($1::bigint[]) ORDER BY id`,
+        [[sensor("change-old-sensor"), sensor("change-new-sensor")]])).rows).toEqual([
+        { id: sensor("change-old-sensor"), assigned_plant_id: null },
+        { id: sensor("change-new-sensor"), assigned_plant_id: plant("change-plant") },
+      ]);
+      expect((await pool.query("SELECT board_id, device, plant FROM plants WHERE id = $1", [plant("change-plant")])).rows)
+        .toEqual([{ board_id: newBoard, device: "sensor-change-new", plant: 2 }]);
+      expect((await pool.query("SELECT plant_id, sensor_id FROM plant_moisture WHERE plant_id = $1", [plant("change-plant")])).rows)
+        .toEqual([{ plant_id: plant("change-plant"), sensor_id: sensor("change-old-sensor") }]);
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`rd;p;${sensor("change-old-sensor")}`);
+      expect(simulator.boards[1].commandHistory().commands.slice(-4).map((entry) => entry.line))
+        .toEqual([`ap;${sensor("change-new-sensor")};1;2;3;1;3;40;70`, `pe;${sensor("change-new-sensor")};0`,
+          `up;${sensor("change-new-sensor")};w;${equipmentId("change-pump")}`,
+          `pv;${sensor("change-new-sensor")};2;3;3;1;${equipmentId("change-valve")}`]);
+      const added = await change(plant("change-sensorless"), sensor("change-sensorless-sensor"));
+      expect(added.statusCode).toBe(502);
+      expect(added.json()).toMatchObject({ status: "partial_failure", persisted: true,
+        previousSensor: "unconfigured", sensor: "confirmed", wateringSyncPending: true });
+      expect((await pool.query("SELECT watering_enabled, watering_sync_pending FROM plants WHERE id = $1",
+        [plant("change-sensorless")])).rows).toEqual([{ watering_enabled: true, watering_sync_pending: true }]);
+      const sameBoard = await change(plant("change-plant"), sensor("change-duplicate"));
+      expect(sameBoard.statusCode).toBe(200);
+      expect(simulator.boards[1].commandHistory().commands.slice(-5).map((entry) => entry.line))
+        .toEqual([`rd;p;${sensor("change-new-sensor")}`,
+          `ap;${sensor("change-duplicate")};1;2;9;1;3;40;70`, `pe;${sensor("change-duplicate")};0`,
+          `up;${sensor("change-duplicate")};w;${equipmentId("change-pump")}`,
+          `pv;${sensor("change-duplicate")};2;3;3;1;${equipmentId("change-valve")}`]);
+      await collector.stop();
+      const offline = await change(plant("change-plant"), sensor("change-old-sensor"));
+      expect(offline.statusCode).toBe(502);
+      expect(offline.json()).toMatchObject({ status: "partial_failure", persisted: true,
+        previousSensor: "unconfirmed", sensor: "unconfirmed" });
+      expect((await pool.query("SELECT assigned_plant_id FROM devices WHERE id = $1", [sensor("change-old-sensor")])).rows)
+        .toEqual([{ assigned_plant_id: plant("change-plant") }]);
+    }
+    finally
+    {
+      await app.close();
+      parser.closeAllConnections();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      await collector.stop();
+      await simulator.stop();
+    }
+  }, 30000);
+
+  it("releases a plant sensor while preserving the plant and reporting board failures", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant-sensor-board", type: "plant", port: 0 }], 0, 100000);
+    await simulator.start();
+    const pool = createPool({ ...settings, database });
+    const boards = await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+      VALUES ('plant-sensor-board', 'plant', 'plant-sensor-port', 1000000),
+        ('plant-sensor-other', 'plant', 'plant-sensor-other-port', 1000000) RETURNING id, name`);
+    const board: string = boards.rows.find((row) => row.name === "plant-sensor-board").id;
+    const otherBoard: string = boards.rows.find((row) => row.name === "plant-sensor-other").id;
+    const plants = await pool.query(`INSERT INTO plants (name, device, plant, board_id, moisture_low, moisture_high, watering_enabled)
+      VALUES ('sensor-first', 'plant-sensor-board', 1, $1, 40, 70, true),
+        ('sensor-second', 'plant-sensor-board', 2, $1, 30, 60, false) RETURNING id, name`, [board]);
+    const first: string = plants.rows.find((row) => row.name === "sensor-first").id;
+    const second: string = plants.rows.find((row) => row.name === "sensor-second").id;
+    const sensors = await pool.query(`INSERT INTO devices
+      (name, device_type, board_id, assigned_plant_id, serial_bus, expander_board, port, calibration_low, calibration_high)
+      VALUES ('sensor-first', 'moisture_sensor', $1, $2, 1, 2, 3, 1, 3),
+        ('sensor-second', 'moisture_sensor', $1, $3, 1, 2, 4, 1, 3) RETURNING id, name`, [board, first, second]);
+    const firstSensor: string = sensors.rows.find((row) => row.name === "sensor-first").id;
+    const secondSensor: string = sensors.rows.find((row) => row.name === "sensor-second").id;
+    await pool.query(`INSERT INTO plant_moisture
+      (device, plant, sensor_id, value, watering_attempt, device_time, plant_id)
+      VALUES ('plant-sensor-board', 1, $1, 2, 0, 1, $2)`, [firstSensor, first]);
+    const cache = new BoardConfigurationCache(pool, null, () => {});
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "plant-sensor-board", boardId: board, boardType: "plant",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      loadConfiguration: async () => cache.get(board),
+    });
+    const parserSecret = "p".repeat(32);
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
+      { removePlant: (name, boardId, number, plantId) => collector.removePlant(name, boardId, number, plantId) });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret, pool,
+      { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret }, null, pool, cache);
+    try
+    {
+      const user: string = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('sensor-removal-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const role = (await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL")).rows[0]?.id ??
+        (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const remove = (id: string) => app.inject({ method: "DELETE", url: `/internal/plants/${id}/sensor`, headers });
+      const publish = vi.spyOn(app.topicHub, "publish");
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      expect((await app.inject({ method: "DELETE", url: `/internal/plants/${first}/sensor` })).statusCode).toBe(401);
+      expect((await remove("0")).statusCode).toBe(400);
+      expect((await remove("9223372036854775807")).statusCode).toBe(404);
+      await pool.query("UPDATE devices SET board_id = $2 WHERE id = $1", [firstSensor, otherBoard]);
+      expect((await remove(first)).statusCode).toBe(409);
+      expect((await pool.query("SELECT assigned_plant_id FROM devices WHERE id = $1", [firstSensor])).rows)
+        .toEqual([{ assigned_plant_id: first }]);
+      await pool.query("UPDATE devices SET board_id = $2 WHERE id = $1", [firstSensor, board]);
+      await pool.query(`ALTER TABLE devices ADD CONSTRAINT sensor_removal_test_reject
+        CHECK (name <> 'sensor-first' OR assigned_plant_id IS NOT NULL) NOT VALID`);
+      try
+      {
+        const before = simulator.boards[0].commandHistory().commands.length;
+        const rejected = await remove(first);
+        expect(rejected.statusCode).toBe(503);
+        expect(rejected.json()).toMatchObject({ status: "partial_failure", persisted: null });
+        expect((await pool.query("SELECT assigned_plant_id FROM devices WHERE id = $1", [firstSensor])).rows)
+          .toEqual([{ assigned_plant_id: first }]);
+        expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
+      }
+      finally { await pool.query("ALTER TABLE devices DROP CONSTRAINT sensor_removal_test_reject"); }
+      const removed = await remove(first);
+      expect(removed.json()).toEqual({ id: first, status: "confirmed", persisted: true, sensorId: null });
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`rd;p;${firstSensor}`);
+      expect((await pool.query("SELECT assigned_plant_id FROM devices WHERE id = $1", [firstSensor])).rows)
+        .toEqual([{ assigned_plant_id: null }]);
+      expect((await pool.query(`SELECT deleted_at, moisture_low, moisture_high, watering_enabled, watering_sync_pending
+        FROM plants WHERE id = $1`, [first])).rows)
+        .toEqual([{ deleted_at: null, moisture_low: 40, moisture_high: 70, watering_enabled: true, watering_sync_pending: true }]);
+      expect((await pool.query("SELECT plant_id, sensor_id FROM plant_moisture WHERE plant_id = $1", [first])).rows)
+        .toEqual([{ plant_id: first, sensor_id: firstSensor }]);
+      expect((await cache.get(board)).moistureIdentities).not.toContainEqual({ plant: Number(firstSensor), plantId: first });
+      expect(publish).toHaveBeenCalledWith(["plant", `plant/${first}`, "dashboard"], first);
+      expect((await remove(first)).json()).toMatchObject({ status: "unconfigured", persisted: true });
+      await collector.stop();
+      const failed = await remove(second);
+      expect(failed.statusCode).toBe(502);
+      expect(failed.json()).toMatchObject({ status: "partial_failure", persisted: true, sensorId: null });
+      expect((await pool.query("SELECT assigned_plant_id FROM devices WHERE id = $1", [secondSensor])).rows)
+        .toEqual([{ assigned_plant_id: null }]);
+    }
+    finally
+    {
+      await app.close();
+      parser.closeAllConnections();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      await collector.stop();
+      await simulator.stop();
+    }
+  }, 30000);
+
   it("soft-deletes a plant, releases its sensor, and waits for board removal", async () =>
   {
     const simulator = new Simulator([{ name: "plant-remove-board", type: "plant", port: 0 }], 0, 100000);
@@ -2576,7 +2927,11 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     });
     const parserSecret = "p".repeat(32);
     const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
-      { removePlant: (name, boardId, number, plantId) => collector.removePlant(name, boardId, number, plantId) });
+      {
+        removePlant: (name, boardId, number, plantId) => collector.removePlant(name, boardId, number, plantId),
+        addPlant: (name, boardId, number, plantId, bus, expander, port, dry, wet, low, high, setup) =>
+          collector.addPlant(name, boardId, number, plantId, bus, expander, port, dry, wet, low, high, setup),
+      });
     parser.listen(0, "127.0.0.1");
     await once(parser, "listening");
     const address = parser.address();
@@ -2618,6 +2973,155 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(publish).toHaveBeenCalledWith(["plant", "dashboard", "alert"]);
       expect(publish).toHaveBeenCalledWith([`plant/${plant}`], plant);
       expect((await app.inject({ method: "DELETE", url: `/internal/plants/${plant}`, headers })).statusCode).toBe(404);
+      const restore = (payload: unknown) => app.inject({
+        method: "POST", url: `/internal/plants/${plant}/restore`, headers, payload,
+      });
+      expect((await app.inject({
+        method: "POST", url: `/internal/plants/${plant}/restore`, payload: { sensorId: null },
+      })).statusCode).toBe(401);
+      expect((await restore({})).statusCode).toBe(400);
+      expect((await restore({ sensorId: "0" })).statusCode).toBe(400);
+      const replacement: string = (await pool.query(`INSERT INTO plants (name, device, plant, board_id)
+        VALUES ('plant-remove-replacement', 'plant-remove-board', 1, $1) RETURNING id`, [board])).rows[0].id;
+      const commandsBeforeRestore = simulator.boards[0].commandHistory().commands.length;
+      const restored = await restore({ sensorId: null });
+      expect(restored.statusCode).toBe(200);
+      expect(restored.json()).toEqual({ id: plant, status: "restored", persisted: true, sensorId: null });
+      expect((await pool.query(`SELECT deleted_at, moisture_low, moisture_high FROM plants WHERE id = $1`, [plant])).rows)
+        .toEqual([{ deleted_at: null, moisture_low: 40, moisture_high: 70 }]);
+      expect((await pool.query("SELECT plant FROM plants WHERE id = $1", [plant])).rows).toEqual([{ plant: 2 }]);
+      expect((await pool.query("SELECT assigned_plant_id FROM devices WHERE id = $1", [sensor])).rows)
+        .toEqual([{ assigned_plant_id: null }]);
+      expect(simulator.boards[0].commandHistory().commands).toHaveLength(commandsBeforeRestore);
+      expect((await restore({ sensorId: null })).statusCode).toBe(404);
+      expect((await app.inject({ method: "DELETE", url: `/internal/plants/${plant}`, headers })).statusCode).toBe(200);
+      await pool.query("UPDATE plants SET deleted_at = NULL WHERE id = $1", [replacement]);
+      await pool.query("UPDATE devices SET assigned_plant_id = $1 WHERE id = $2", [replacement, sensor]);
+      expect((await restore({ sensorId: sensor })).statusCode).toBe(409);
+      expect((await pool.query("SELECT assigned_plant_id FROM devices WHERE id = $1", [sensor])).rows)
+        .toEqual([{ assigned_plant_id: replacement }]);
+      await pool.query("UPDATE devices SET assigned_plant_id = NULL WHERE id = $1", [sensor]);
+      const selected = await restore({ sensorId: sensor });
+      expect(selected.statusCode).toBe(200);
+      expect(selected.json()).toMatchObject({ status: "restored", persisted: true, sensorId: sensor, parser: "confirmed" });
+      expect((await pool.query("SELECT assigned_plant_id FROM devices WHERE id = $1", [sensor])).rows)
+        .toEqual([{ assigned_plant_id: plant }]);
+      expect((await pool.query("SELECT plant FROM plants WHERE id = $1", [plant])).rows).toEqual([{ plant: 2 }]);
+      expect(simulator.boards[0].commandHistory().commands.slice(-2).map((entry) => entry.line))
+        .toEqual([`ap;${sensor};1;2;3;1;3;40;70`, `pe;${sensor};0`]);
+      expect((await app.inject({ method: "DELETE", url: `/internal/plants/${plant}`, headers })).statusCode).toBe(200);
+      await collector.stop();
+      const failedRestore = await restore({ sensorId: sensor });
+      expect(failedRestore.statusCode).toBe(502);
+      expect(failedRestore.json()).toMatchObject({ status: "partial_failure", persisted: true, sensorId: sensor });
+      expect((await pool.query("SELECT assigned_plant_id FROM devices WHERE id = $1", [sensor])).rows)
+        .toEqual([{ assigned_plant_id: plant }]);
+    }
+    finally
+    {
+      await app.close();
+      parser.closeAllConnections();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      await collector.stop();
+      await simulator.stop();
+    }
+  }, 30000);
+
+  it("restores only one plant when two requests select a sensor on another board", async () =>
+  {
+    const simulator = new Simulator([{ name: "restore-target-board", type: "plant", port: 0 }], 0, 100000);
+    await simulator.start();
+    const pool = createPool({ ...settings, database });
+    const boards = await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+      VALUES ('restore-original-board', 'plant', 'restore-original-port', 1000000),
+        ('restore-target-board', 'plant', 'restore-target-port', 1000000) RETURNING id, name`);
+    const original: string = boards.rows.find((row) => row.name === "restore-original-board").id;
+    const target: string = boards.rows.find((row) => row.name === "restore-target-board").id;
+    const plants = await pool.query(`INSERT INTO plants
+      (name, device, plant, board_id, moisture_low, moisture_high, watering_enabled, deleted_at)
+      VALUES ('restore-first', 'restore-original-board', 1, $1, 40, 70, true, now()),
+        ('restore-second', 'restore-original-board', 2, $1, 40, 70, true, now()) RETURNING id`, [original]);
+    const sensor: string = (await pool.query(`INSERT INTO devices
+      (name, device_type, board_id, serial_bus, expander_board, port, calibration_low, calibration_high)
+      VALUES ('restore-target-sensor', 'moisture_sensor', $1, 1, 2, 3, 1, 3) RETURNING id`, [target])).rows[0].id;
+    const equipment = await pool.query(`INSERT INTO devices
+      (name, device_type, board_id, assigned_plant_id, serial_bus, expander_board, relay)
+      VALUES ('restore-pump', 'water_pump', $1, NULL, 1, 3, 1),
+        ('restore-valve-first', 'valve', $1, $2, 1, 3, 2),
+        ('restore-valve-second', 'valve', $1, $3, 1, 3, 3) RETURNING id, name`,
+      [target, plants.rows[0].id, plants.rows[1].id]);
+    const equipmentId = (name: string): string => equipment.rows.find((row) => row.name === name).id;
+    await pool.query("UPDATE plants SET pot_size = 2, plant_type = 3 WHERE id = ANY($1::bigint[])",
+      [plants.rows.map((plant) => plant.id)]);
+    await pool.query(`INSERT INTO plant_water_pumps (plant_id, pump_device_id)
+      SELECT id, $2::bigint FROM plants WHERE id = ANY($1::bigint[])`,
+      [plants.rows.map((plant) => plant.id), equipmentId("restore-pump")]);
+    await pool.query(`INSERT INTO plant_moisture (device, plant, sensor_id, value, watering_attempt, device_time, plant_id)
+      VALUES ('restore-original-board', 1, $1, 2, 0, 1, $2)`, [sensor, plants.rows[0].id]);
+    const cache = new BoardConfigurationCache(pool, null, () => {}, true);
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "restore-target-board", boardId: target, boardType: "plant",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      loadConfiguration: async () => cache.get(target),
+    });
+    const parserSecret = "p".repeat(32);
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
+      { addPlant: (name, boardId, number, plantId, bus, expander, port, dry, wet, low, high, setup) =>
+        collector.addPlant(name, boardId, number, plantId, bus, expander, port, dry, wet, low, high, setup) });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret, pool,
+      { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret }, null, pool, cache);
+    try
+    {
+      const user: string = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('sensor-restore-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const role = (await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL")).rows[0]?.id ??
+        (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      await pool.query("UPDATE devices SET calibration_high = calibration_low WHERE id = $1", [sensor]);
+      expect((await app.inject({ method: "POST", url: `/internal/plants/${plants.rows[0].id}/restore`,
+        headers, payload: { sensorId: sensor } })).statusCode).toBe(409);
+      await pool.query("UPDATE devices SET calibration_high = 3 WHERE id = $1", [sensor]);
+      const results = await Promise.all(plants.rows.map((plant) => app.inject({
+        method: "POST", url: `/internal/plants/${plant.id}/restore`, headers, payload: { sensorId: sensor },
+      })));
+      expect(results.map((result) => result.statusCode).sort()).toEqual([409, 502]);
+      const restored = results.find((result) => result.statusCode === 502);
+      expect(restored?.json()).toMatchObject({ status: "partial_failure", persisted: true, parser: "confirmed", wateringSyncPending: true });
+      const winner = restored?.json().id;
+      expect(winner).toBeDefined();
+      expect((await pool.query(`SELECT p.id, p.device, p.board_id, p.watering_enabled, p.watering_sync_pending
+        FROM plants p WHERE p.id = $1 AND p.deleted_at IS NULL`, [winner])).rows).toEqual([{
+        id: winner, device: "restore-target-board", board_id: target, watering_enabled: true, watering_sync_pending: true,
+      }]);
+      expect((await pool.query("SELECT assigned_plant_id FROM devices WHERE id = $1", [sensor])).rows)
+        .toEqual([{ assigned_plant_id: winner }]);
+      expect((await pool.query("SELECT plant_id FROM plant_moisture WHERE device = 'restore-original-board'")).rows)
+        .toEqual([{ plant_id: plants.rows[0].id }]);
+      const winnerValve = winner === plants.rows[0].id ? "restore-valve-first" : "restore-valve-second";
+      const winnerRelay = winner === plants.rows[0].id ? 2 : 3;
+      expect(simulator.boards[0].commandHistory().commands.slice(-4).map((entry) => entry.line))
+        .toEqual([`ap;${sensor};1;2;3;1;3;40;70`, `pe;${sensor};0`,
+          `up;${sensor};w;${equipmentId("restore-pump")}`, `pv;${sensor};2;3;3;${winnerRelay};${equipmentId(winnerValve)}`]);
+      const loser: string = plants.rows.find((plant) => plant.id !== winner).id;
+      const secondSensor: string = (await pool.query(`INSERT INTO devices
+        (name, device_type, board_id, serial_bus, expander_board, port, calibration_low, calibration_high)
+        VALUES ('restore-second-sensor', 'moisture_sensor', $1, 1, 2, 4, 1, 3) RETURNING id`, [target])).rows[0].id;
+      await pool.query("UPDATE devices SET enabled = false WHERE assigned_plant_id = $1 AND device_type = 'valve'", [loser]);
+      await pool.query("UPDATE plants SET watering_enabled = false WHERE id = $1", [loser]);
+      const withValve = await app.inject({ method: "POST", url: `/internal/plants/${loser}/restore`,
+        headers, payload: { sensorId: secondSensor } });
+      expect(withValve.statusCode).toBe(502);
+      expect(withValve.json()).toMatchObject({ status: "partial_failure", persisted: true,
+        parser: "confirmed", wateringSyncPending: false });
     }
     finally
     {
@@ -3407,6 +3911,208 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
+  it("manages zones and registered equipment through committed board configurations", async () =>
+  {
+    const simulator = new Simulator([
+      { name: "zone-management", type: "environment", port: 0 },
+      { name: "zone-window", type: "window", port: 0 },
+    ], 0, 100000);
+    await simulator.start();
+    const pool = createPool({ ...settings, database });
+    const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+      VALUES ('zone-management', 'environment', 'zone-management-port', 1000000) RETURNING id`)).rows[0].id;
+    const devices = await pool.query(`INSERT INTO devices
+      (name, device_type, board_id, serial_bus, expander_board, port, relay, sensor_model)
+      VALUES ('zone-fan', 'fan', $1, 1, 2, NULL, 1, NULL),
+        ('zone-temperature', 'humidity_temperature_sensor', $1, 1, 2, 3, NULL, 'dht22'),
+        ('zone-light', 'light', $1, 1, 2, NULL, 2, NULL),
+        ('zone-conflict', 'fan', $1, 1, 2, NULL, 2, NULL) RETURNING id, name`, [board]);
+    const device = (name: string): string => devices.rows.find((row) => row.name === name).id;
+    const cache = new BoardConfigurationCache(pool, null, () => {});
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "zone-management", boardId: board, boardType: "environment",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      loadConfiguration: async () => cache.get(board),
+    });
+    const parserSecret = "p".repeat(32);
+    let windowCollector: Collector | undefined;
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
+      { resync: (name, boardId) => collector.reinitialize(name, boardId),
+        command: (name, command, boardId, zoneId) => {
+          if(name === "zone-management") return collector.command(name, command, boardId, zoneId);
+          if(!windowCollector) throw new Error("Window collector is unavailable");
+          return windowCollector.command(name, command, boardId, zoneId);
+        } });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret, pool,
+      { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret }, null, pool, cache);
+    try
+    {
+      const user: string = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('zone-management-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const role = (await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL")).rows[0]?.id ??
+        (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const payload = {
+        name: "Zone", boardId: board, deviceIds: [device("zone-fan"), device("zone-temperature")],
+        settings: [
+          { target: "cooling", dayOn: 85, dayOff: 80, nightOn: 80, nightOff: 75 },
+          { target: "heating", dayOn: 60, dayOff: 65, nightOn: 55, nightOff: 60, stage2Differential: 5, stage2DelaySeconds: 30 },
+          { target: "humidity", day: 50, night: 60 }, { target: "lightThreshold", value: 100 },
+          { target: "lightInterval", milliseconds: 30000 }, { target: "climateInterval", milliseconds: 30000 },
+        ],
+        schedules: ["temperature", "humidity", "light"].map((type) =>
+          ({ type, mode: "manual", dayStart: "07:00", nightStart: "20:00" })),
+      };
+      const create = (body: object) => app.inject({ method: "POST", url: "/internal/zones", headers, payload: body });
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      expect((await app.inject({ method: "POST", url: "/internal/zones", payload })).statusCode).toBe(401);
+      expect((await create({ ...payload, settings: payload.settings.slice(1) })).statusCode).toBe(400);
+      expect((await create({ ...payload, deviceIds: [device("zone-light")] })).statusCode).toBe(409);
+      const heater: string = (await pool.query(`INSERT INTO devices
+        (name, device_type, board_id, serial_bus, expander_board, relay,
+          heater_stage_count, stage2_serial_bus, stage2_expander_board, stage2_relay)
+        VALUES ('zone-two-stage', 'heater', $1, 1, 2, 4, 2, 1, 2, 5) RETURNING id`, [board])).rows[0].id;
+      await pool.query(`INSERT INTO devices (name, device_type, board_id, serial_bus, expander_board, relay)
+        VALUES ('zone-heater-conflict', 'fan', $1, 1, 2, 5)`, [board]);
+      expect((await create({ ...payload, deviceIds: [heater] })).statusCode).toBe(409);
+      expect((await create({ ...payload, deviceIds: [], schedules: payload.schedules.map((schedule) =>
+        ({ type: schedule.type, mode: "automatic" })) })).statusCode).toBe(409);
+      expect((await pool.query("SELECT id FROM zones WHERE name = 'Zone'")).rowCount).toBe(0);
+      await pool.query("ALTER TABLE zones ADD CONSTRAINT zone_management_test_reject CHECK (name <> 'will-fail') NOT VALID");
+      try
+      {
+        const before = simulator.boards[0].commandHistory().commands.length;
+        const rejected = await create({ ...payload, name: "will-fail" });
+        expect(rejected.statusCode).toBe(503);
+        expect(rejected.json()).toMatchObject({ status: "partial_failure", persisted: null });
+        expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
+        expect((await pool.query("SELECT assigned_zone_id FROM devices WHERE id = $1", [device("zone-fan")])).rows)
+          .toEqual([{ assigned_zone_id: null }]);
+      }
+      finally { await pool.query("ALTER TABLE zones DROP CONSTRAINT zone_management_test_reject"); }
+      const created = await create(payload);
+      expect(created.statusCode).toBe(201);
+      const zone: string = created.json().id;
+      expect(created.json()).toMatchObject({ status: "accepted", persisted: true, parser: "reinitializing" });
+      await vi.waitFor(() => {
+        expect(collector.snapshot()[0]?.initialization).toBe("initialized");
+        const commands = simulator.boards[0].commandHistory().commands.map((item) => item.line);
+        expect(commands).toContain(`az;${zone}`);
+        expect(commands).toContain(`aF;${device("zone-fan")};${zone};1;2;1`);
+        expect(commands).toContain(`ah;${device("zone-temperature")};d;${zone};1;2;3`);
+        expect(commands).toContain(`ec;${zone};0`);
+      }, { timeout: 10000 });
+      expect((await pool.query("SELECT assigned_zone_id FROM devices WHERE id = $1", [device("zone-fan")])).rows)
+        .toEqual([{ assigned_zone_id: zone }]);
+      const automatic = await app.inject({ method: "POST", url: `/internal/zones/${zone}/automatic`,
+        headers, payload: { target: "cooling", enabled: true } });
+      expect(automatic.json()).toMatchObject({ status: "written", persisted: true });
+      await vi.waitFor(() => expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`ec;${zone};1`));
+      await pool.query("UPDATE devices SET relay = 3 WHERE id = $1", [device("zone-conflict")]);
+      const assign = await app.inject({ method: "PUT", url: `/internal/zones/${zone}/devices/${device("zone-light")}`, headers });
+      expect(assign.statusCode).toBe(202);
+      await vi.waitFor(() => {
+        expect(collector.snapshot()[0]?.initialization).toBe("initialized");
+        expect(simulator.boards[0].commandHistory().commands.map((item) => item.line))
+          .toContain(`aL;${device("zone-light")};${zone};1;2;2`);
+      }, { timeout: 10000 });
+      const beforeRelease = simulator.boards[0].commandHistory().commands.length;
+      const release = await app.inject({ method: "DELETE", url: `/internal/zones/${zone}/devices/${device("zone-fan")}`, headers });
+      expect(release.statusCode).toBe(202);
+      await vi.waitFor(() => {
+        expect(collector.snapshot()[0]?.initialization).toBe("initialized");
+        const commands = simulator.boards[0].commandHistory().commands.slice(beforeRelease).map((item) => item.line);
+        expect(commands).toContain("dn");
+        expect(commands).not.toContain(`aF;${device("zone-fan")};${zone};1;2;1`);
+      }, { timeout: 10000 });
+      expect((await pool.query("SELECT assigned_zone_id FROM devices WHERE id = $1", [device("zone-fan")])).rows)
+        .toEqual([{ assigned_zone_id: null }]);
+      const alert: string = (await pool.query(`INSERT INTO alerts (kind, message, zone_id)
+        VALUES ('zone-test', 'zone-test', $1) RETURNING id`, [zone])).rows[0].id;
+      const replacementResult = await create({ ...payload, name: "replacement", deviceIds: [] });
+      expect(replacementResult.statusCode).toBe(201);
+      const replacement: string = replacementResult.json().id;
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"), { timeout: 10000 });
+      const windowBoard: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ('zone-window', 'window', 'zone-window-port', 1000000) RETURNING id`)).rows[0].id;
+      await pool.query("INSERT INTO window_boards (board_id, zone_id, return_to_automatic) VALUES ($1, $2, false)",
+        [windowBoard, zone]);
+      await pool.query(`INSERT INTO window_settings (board_id, position, automatic_open, automatic_close, open_temperature, close_temperature)
+        VALUES ($1, 'front', false, false, 80, 70)`, [windowBoard]);
+      windowCollector = new Collector({
+        simulatorEnabled: true, discoveryIntervalMs: 100000,
+        configs: [{ name: "zone-window", boardId: windowBoard, boardType: "window",
+          port: `sim://127.0.0.1:${simulator.boards[1].port}`, baudRate: 1000000 }],
+        loadConfiguration: async () => cache.get(windowBoard),
+      });
+      await windowCollector.start();
+      await vi.waitFor(() => expect(windowCollector?.snapshot()[0]?.initialization).toBe("initialized"));
+      expect((await app.inject({ method: "DELETE", url: `/internal/zones/${zone}`, headers })).statusCode).toBe(409);
+      const windowChange = await app.inject({ method: "PUT", url: `/internal/windows/boards/${windowBoard}/zone`,
+        headers, payload: { zoneId: replacement } });
+      expect(windowChange.json()).toMatchObject({ status: "written", persisted: true, zoneId: replacement });
+      await vi.waitFor(() => expect(simulator.boards[1].commandHistory().commands.at(-1)?.line).toBe(`sz;${replacement}`));
+      expect((await app.inject({ method: "PUT", url: `/internal/windows/boards/${windowBoard}/zone`,
+        headers, payload: { zoneId: "999999999" } })).statusCode).toBe(409);
+      const beforeDelete = simulator.boards[0].commandHistory().commands.length;
+      const removed = await app.inject({ method: "DELETE", url: `/internal/zones/${zone}`, headers });
+      expect(removed.statusCode).toBe(202);
+      await vi.waitFor(() => {
+        expect(collector.snapshot()[0]?.initialization).toBe("initialized");
+        const commands = simulator.boards[0].commandHistory().commands.slice(beforeDelete).map((item) => item.line);
+        expect(commands).toContain("dn");
+        expect(commands).not.toContain(`az;${zone}`);
+      }, { timeout: 10000 });
+      expect((await pool.query("SELECT deleted_at IS NOT NULL AS deleted FROM zones WHERE id = $1", [zone])).rows)
+        .toEqual([{ deleted: true }]);
+      expect((await pool.query("SELECT closing_reason FROM alerts WHERE id = $1", [alert])).rows)
+        .toEqual([{ closing_reason: "zone_removed" }]);
+      expect((await pool.query("SELECT assigned_zone_id FROM devices WHERE id = $1", [device("zone-light")])).rows)
+        .toEqual([{ assigned_zone_id: null }]);
+      const competing = await Promise.all([
+        create({ ...payload, name: "competing-one", deviceIds: [device("zone-conflict")] }),
+        create({ ...payload, name: "competing-two", deviceIds: [device("zone-conflict")] }),
+      ]);
+      expect(competing.map((result) => result.statusCode).sort()).toEqual([201, 409]);
+      const remaining: string = competing.find((result) => result.statusCode === 201)?.json().id;
+      expect(remaining).toBeDefined();
+      await windowCollector.stop();
+      const offlineWindow = await app.inject({ method: "PUT", url: `/internal/windows/boards/${windowBoard}/zone`,
+        headers, payload: { zoneId: remaining } });
+      expect(offlineWindow.json()).toMatchObject({ status: "partial_failure", persisted: true, zoneId: remaining });
+      await collector.stop();
+      await pool.query("UPDATE window_boards SET zone_id = $2 WHERE board_id = $1", [windowBoard, replacement]);
+      const offline = await app.inject({ method: "DELETE", url: `/internal/zones/${remaining}`, headers });
+      expect(offline.statusCode).toBe(502);
+      expect(offline.json()).toMatchObject({ status: "partial_failure", persisted: true });
+      const detached: string = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
+        VALUES ('detached-zone', NULL, 1) RETURNING id`)).rows[0].id;
+      const detachedDevice: string = (await pool.query(`INSERT INTO devices (name, device_type, assigned_zone_id)
+        VALUES ('detached-fan', 'fan', $1) RETURNING id`, [detached])).rows[0].id;
+      const detachedRemoval = await app.inject({ method: "DELETE", url: `/internal/zones/${detached}`, headers });
+      expect(detachedRemoval.json()).toMatchObject({ status: "unconfigured", persisted: true });
+      expect((await pool.query("SELECT assigned_zone_id FROM devices WHERE id = $1", [detachedDevice])).rows)
+        .toEqual([{ assigned_zone_id: null }]);
+    }
+    finally
+    {
+      await app.close();
+      parser.closeAllConnections();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      await windowCollector?.stop();
+      await collector.stop();
+      await simulator.stop();
+    }
+  }, 30000);
+
   it("sends manual zone controls only to the matching active board", async () =>
   {
     const simulator = new Simulator([{ name: "zone-control-board", type: "environment", port: 0 }], 0, 100000);
@@ -3940,6 +4646,109 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     finally
     {
       await app.close();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      await collector.stop();
+      await simulator.stop();
+    }
+  }, 30000);
+
+  it("persists board settings before writing to the matching initialized board", async () =>
+  {
+    const simulator = new Simulator([
+      { name: "settings-plant", type: "plant", port: 0 },
+      { name: "settings-environment", type: "environment", port: 0 },
+    ], 0, 100000);
+    await simulator.start();
+    const pool = createPool({ ...settings, database });
+    const boards = await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+      VALUES ('settings-plant', 'plant', 'settings-plant-port', 1000000),
+        ('settings-environment', 'environment', 'settings-environment-port', 1000000),
+        ('settings-window', 'window', 'settings-window-port', 1000000) RETURNING id, name`);
+    const board = (name: string): string => boards.rows.find((row) => row.name === name).id;
+    const cache = new BoardConfigurationCache(pool, null, () => {});
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [
+        { name: "settings-plant", boardId: board("settings-plant"), boardType: "plant",
+          port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 },
+        { name: "settings-environment", boardId: board("settings-environment"), boardType: "environment",
+          port: `sim://127.0.0.1:${simulator.boards[1].port}`, baudRate: 1000000 },
+      ],
+      loadConfiguration: async (id) => cache.get(id),
+    });
+    const parserSecret = "p".repeat(32);
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
+      { command: (name, command, boardId, zoneId) => collector.command(name, command, boardId, zoneId) });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const secret = "x".repeat(32);
+    const app = await createServer(pool, secret, pool,
+      { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret }, null, pool, cache);
+    try
+    {
+      const users = await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('settings-admin', true, 'F', false), ('settings-user', true, 'F', false) RETURNING id, display_name`);
+      for(const row of users.rows)
+      {
+        const code = row.display_name === "settings-admin" ? "ADMIN" : "USER";
+        const role = (await pool.query("SELECT id FROM roles WHERE code = $1 AND deleted_at IS NULL", [code])).rows[0]?.id ??
+          (await pool.query("INSERT INTO roles (code) VALUES ($1) RETURNING id", [code])).rows[0].id;
+        await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [row.id, role]);
+      }
+      const admin = users.rows.find((row) => row.display_name === "settings-admin").id;
+      const user = users.rows.find((row) => row.display_name === "settings-user").id;
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": admin };
+      const update = (id: string, payload: object, requestHeaders = headers) =>
+        app.inject({ method: "PUT", url: `/internal/admin/boards/${id}/settings`, headers: requestHeaders, payload });
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot().map((item) => item.initialization))
+        .toEqual(["initialized", "initialized"]));
+      const interval = { target: "plantInterval", seconds: 60 };
+      expect((await update(board("settings-plant"), interval, { ...headers, "x-ezgreen-user-id": user })).statusCode).toBe(403);
+      expect((await update(board("settings-plant"), { ...interval, seconds: -1 })).statusCode).toBe(400);
+      expect((await update(board("settings-environment"), interval)).statusCode).toBe(400);
+      expect((await update(board("settings-window"), { target: "relayExpanders", serialBus: 1, expanderBoard: 2, count: 3 }))
+        .statusCode).toBe(400);
+      expect((await update(board("settings-plant"), interval)).json()).toMatchObject({ status: "written", persisted: true });
+      await vi.waitFor(() => expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("pt;60"));
+      expect((await pool.query("SELECT plant_read_interval_seconds FROM boards WHERE id = $1", [board("settings-plant")])).rows)
+        .toEqual([{ plant_read_interval_seconds: 60 }]);
+      const expander = { target: "relayExpanders", serialBus: 1, expanderBoard: 2, count: 3 };
+      expect((await update(board("settings-environment"), expander)).json()).toMatchObject({ status: "written", persisted: true });
+      await vi.waitFor(() => expect(simulator.boards[1].commandHistory().commands.at(-1)?.line).toBe("re;1;2;3"));
+      expect((await pool.query(`SELECT serial_bus, expander_board, relay_count FROM board_relay_expanders WHERE board_id = $1`,
+        [board("settings-environment")])).rows).toEqual([{ serial_bus: 1, expander_board: 2, relay_count: 3 }]);
+      const inventory = (await app.inject({ method: "GET", url: "/internal/admin/inventory", headers })).json();
+      expect(inventory.boards.find((item: { id: string }) => item.id === board("settings-plant")))
+        .toMatchObject({ plantReadIntervalSeconds: 60 });
+      expect(inventory.boards.find((item: { id: string }) => item.id === board("settings-environment")))
+        .toMatchObject({ relayExpanders: [{ serialBus: 1, expanderBoard: 2, count: 3 }] });
+      await pool.query(`ALTER TABLE boards ADD CONSTRAINT settings_test_reject
+        CHECK (plant_read_interval_seconds IS DISTINCT FROM 77) NOT VALID`);
+      try
+      {
+        const before = simulator.boards[0].commandHistory().commands.length;
+        const rejected = await update(board("settings-plant"), { ...interval, seconds: 77 });
+        expect(rejected.statusCode).toBe(503);
+        expect(rejected.json()).toMatchObject({ status: "partial_failure", persisted: null });
+        expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
+        expect((await pool.query("SELECT plant_read_interval_seconds FROM boards WHERE id = $1", [board("settings-plant")])).rows)
+          .toEqual([{ plant_read_interval_seconds: 60 }]);
+      }
+      finally { await pool.query("ALTER TABLE boards DROP CONSTRAINT settings_test_reject"); }
+      await collector.stop();
+      const offline = await update(board("settings-plant"), { ...interval, seconds: 90 });
+      expect(offline.statusCode).toBe(502);
+      expect(offline.json()).toMatchObject({ status: "partial_failure", persisted: true });
+      expect((await pool.query("SELECT plant_read_interval_seconds FROM boards WHERE id = $1", [board("settings-plant")])).rows)
+        .toEqual([{ plant_read_interval_seconds: 90 }]);
+    }
+    finally
+    {
+      await app.close();
+      parser.closeAllConnections();
       await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
       await collector.stop();
       await simulator.stop();

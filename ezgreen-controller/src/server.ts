@@ -9,14 +9,14 @@ import { databaseConnectionFailure, databaseErrorCode, databaseFailure } from ".
 import { downloadHistory, parseRecentHistoryFilter } from "./history/download.ts";
 import { readParserDiagnostics, type ParserSnapshot } from "./parserDiagnostics.ts";
 import { ParserRequestError, requestParserTest, sendParserCommand, sendParserSchedule, clearParserBoardError,
-  removeParserPlant, setParserMaintenance, setParserWindowMode, moveParserWindow, setParserWatering, resyncParserBoard,
-  type ParserTestResult } from "./parserClient.ts";
+  addParserPlant, removeParserPlant, setParserMaintenance, setParserWindowMode, moveParserWindow, setParserWatering, resyncParserBoard,
+  type ParserTestResult, type PlantWateringSetup } from "./parserClient.ts";
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
 import { InitializationBoardNotFound, initializationNotification } from "./parserInitialization.ts";
 import { DailyScheduleBoardNotFound, dailyScheduleNotification } from "./parserDailySchedule.ts";
 import { reconcileConfigurationAlerts } from "./configurationAlerts.ts";
-import { decodeRecoveryEvent, type RecoveryJournal } from "ezgreen-parser/events";
+import { decodeRecoveryEvent, validMoistureCalibration, type RecoveryJournal } from "ezgreen-parser/events";
 import { formatCommand, parseCommand, wateringConfigurationFingerprint } from "ezgreen-parser/protocol";
 import { ParserEventStore } from "./parser/eventStore.ts";
 import { checkReadingAlarms, lockAlarmReading, type AlarmReading } from "./parser/readingAlarms.ts";
@@ -27,6 +27,8 @@ import { ParserPersistenceAlerts } from "./parser/persistenceAlerts.ts";
 import { loadBoardRegistry } from "./parser/boardRegistry.ts";
 import { PlantAssignmentChanged, savePlantMoistureRange } from "./parser/plantRange.ts";
 import { parseZoneSettings, type ZoneSettingChange } from "./parser/zoneSettings.ts";
+import { assignZoneDevice, parseNewZone, type NewZone } from "./parser/zoneManagement.ts";
+import { planEnvironmentConfiguration } from "./parser/environmentHardware.ts";
 import {
   saveZoneSchedule, ZoneScheduleAssignmentChanged, ZoneScheduleProtocolIdInvalid, ZoneScheduleTimesRequired,
 } from "./parser/zoneSchedule.ts";
@@ -78,6 +80,8 @@ interface ZoneCurrentReading
   receivedAt: string;
   deviceTime: string;
 }
+
+class ZoneManagementConflict extends Error {}
 
 interface ZoneCurrentRow
 {
@@ -208,6 +212,130 @@ function validUtcTimestamp(value: unknown): value is string
 function isRecord(value: unknown): value is Record<string, unknown>
 {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+interface AvailableMoistureSensor
+{
+  boardId: string;
+  board: string;
+  bus: number;
+  expander: number;
+  port: number;
+  dry: number;
+  wet: number;
+}
+
+interface BoardMutationLock
+{
+  refresh: () => Promise<BoardConfigurationSnapshot>;
+  invalidate: () => void;
+}
+
+async function withPlantBoardLocks<T>(
+  cache: BoardConfigurationCache, boardIds: readonly (string | null)[],
+  operation: (locks: ReadonlyMap<string, BoardMutationLock>) => Promise<T>,
+): Promise<T>
+{
+  const ids = [...new Set(boardIds.filter((id): id is string => id !== null))].sort();
+  const locks = new Map<string, BoardMutationLock>();
+  const acquire = async (index: number): Promise<T> => {
+    const board = ids[index];
+    if(!board) return operation(locks);
+    return cache.withBoardLock(board, async (refresh, invalidate) => {
+      locks.set(board, { refresh, invalidate });
+      return acquire(index + 1);
+    });
+  };
+  return acquire(0);
+}
+
+async function lockAvailableMoistureSensor(
+  client: pg.PoolClient, sensorId: string, boardId: string,
+): Promise<AvailableMoistureSensor | null>
+{
+  const sensor = (await client.query<{
+    boardId: string; board: string; bus: number | null; expander: number | null; port: number | null;
+    dry: number | null; wet: number | null; assigned: string | null; enabled: boolean;
+    boardAvailable: boolean; portConflict: boolean;
+  }>(`
+    SELECT d.board_id::text AS "boardId", b.name AS board, d.serial_bus AS bus, d.expander_board AS expander,
+      d.port, d.calibration_low AS dry, d.calibration_high AS wet, d.assigned_plant_id::text AS assigned,
+      d.enabled, (b.enabled AND NOT b.maintenance_disabled AND b.deleted_at IS NULL AND b.board_type = 'plant')
+        AS "boardAvailable",
+      EXISTS (SELECT 1 FROM devices other WHERE other.id <> d.id AND other.deleted_at IS NULL
+        AND other.board_id = d.board_id AND other.device_type IN ('moisture_sensor', 'water_level_sensor')
+        AND other.serial_bus = d.serial_bus AND other.expander_board = d.expander_board AND other.port = d.port)
+        AS "portConflict"
+    FROM devices d JOIN boards b ON b.id = d.board_id
+    WHERE d.id = $1::bigint AND d.device_type = 'moisture_sensor' AND d.deleted_at IS NULL
+    FOR UPDATE OF d, b
+  `, [sensorId])).rows[0];
+  if(!sensor || sensor.boardId !== boardId || sensor.assigned !== null || !sensor.enabled ||
+    !sensor.boardAvailable || sensor.portConflict || !validMoistureCalibration({ dry: sensor.dry, wet: sensor.wet }) ||
+    ![sensor.bus, sensor.expander, sensor.port].every((value) => Number.isSafeInteger(value) && value !== null && value >= 0) ||
+    sensor.bus === null || sensor.expander === null || sensor.port === null || sensor.dry === null || sensor.wet === null)
+    return null;
+  return { boardId, board: sensor.board, bus: sensor.bus, expander: sensor.expander, port: sensor.port,
+    dry: sensor.dry, wet: sensor.wet };
+}
+
+async function availablePlantNumber(client: pg.PoolClient, boardId: string | null, board: string): Promise<string>
+{
+  const result = await client.query<{ number: string }>(`
+    SELECT candidate::text AS number FROM (
+      SELECT 1::bigint AS candidate
+      UNION
+      SELECT plant::bigint + 1 FROM plants
+      WHERE deleted_at IS NULL AND (board_id = $1::bigint OR device = $2)
+    ) candidates
+    WHERE candidate <= 2147483647 AND NOT EXISTS (
+      SELECT 1 FROM plants p WHERE p.deleted_at IS NULL
+        AND (p.board_id = $1::bigint OR p.device = $2) AND p.plant = candidate
+    )
+    ORDER BY candidate LIMIT 1
+  `, [boardId, board]);
+  if(!result.rows[0]) throw new Error("No available plant number");
+  return result.rows[0].number;
+}
+
+async function configurePlantSensor(
+  refresh: () => Promise<BoardConfigurationSnapshot>, parser: { url: URL; secret: string },
+  plantId: string, sensorId: string, sensor: AvailableMoistureSensor, low: number, high: number,
+): Promise<{ pump: boolean; valve: boolean }>
+{
+  const sensorNumber = Number(sensorId);
+  const snapshot = await refresh();
+  const command = formatCommand("plant.addPlant", sensorNumber, sensor.bus, sensor.expander, sensor.port,
+    sensor.dry, sensor.wet, low, high);
+  if(!snapshot.commands.includes(command) ||
+    !snapshot.moistureIdentities.some((identity) => identity.plant === sensorNumber && identity.plantId === plantId))
+    throw new Error("Plant sensor configuration does not match");
+  const commands = snapshot.commands.map((line) => parseCommand("plant", line));
+  const pumps = commands.filter((item) => item?.name === "plant.updatePump" && item.args[0] === sensorNumber);
+  const valves = commands.filter((item) => item?.name === "plant.valve" && item.args[0] === sensorNumber);
+  if(pumps.length > 1 || valves.length > 1) throw new Error("Duplicate plant watering configuration");
+  const setup: PlantWateringSetup = {};
+  const pump = pumps[0]?.args;
+  if(pump)
+  {
+    if(pump.length !== 2 || typeof pump[1] !== "number" || !Number.isSafeInteger(pump[1]) || pump[1] <= 0)
+      throw new Error("Invalid plant pump configuration");
+    setup.pump = pump[1];
+  }
+  const valve = valves[0]?.args;
+  if(valve)
+  {
+    const [, potSize, plantType, expander, relay, id] = valve;
+    if(valve.length !== 6 || typeof potSize !== "number" || typeof plantType !== "number" ||
+      typeof expander !== "number" || typeof relay !== "number" || typeof id !== "number" ||
+      ![potSize, plantType, expander, relay, id].every((value) => Number.isSafeInteger(value) && value >= 0) || id === 0)
+      throw new Error("Invalid plant valve configuration");
+    setup.valve = { id, potSize, plantType, expander, relay };
+  }
+  await addParserPlant(parser.url, parser.secret, sensor.board, sensor.boardId,
+    sensorNumber, plantId, sensor.bus, sensor.expander, sensor.port, sensor.dry, sensor.wet, low, high,
+    setup.pump !== undefined || setup.valve !== undefined ? setup : undefined);
+  return { pump: setup.pump !== undefined, valve: setup.valve !== undefined };
 }
 
 interface AlarmInput
@@ -1075,6 +1203,105 @@ export async function createServer(
       return reply;
     }
   });
+  app.put<{ Params: { id: string } }>("/internal/admin/boards/:id/settings", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
+    if(userId === null) return reply;
+    const body = request.body;
+    const integer = (value: unknown): value is number =>
+      typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 2147483647;
+    if(!validDatabaseId(request.params.id) || !isRecord(body) ||
+      !((body.target === "plantInterval" && Object.keys(body).length === 2 && integer(body.seconds)) ||
+        (body.target === "relayExpanders" && Object.keys(body).length === 4 &&
+          integer(body.serialBus) && integer(body.expanderBoard) && integer(body.count))))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid board settings" } });
+    const setting = body.target === "plantInterval" && integer(body.seconds)
+      ? { target: "plantInterval" as const, seconds: body.seconds }
+      : body.target === "relayExpanders" && integer(body.serialBus) && integer(body.expanderBoard) && integer(body.count)
+        ? { target: "relayExpanders" as const, serialBus: body.serialBus, expanderBoard: body.expanderBoard, count: body.count }
+        : null;
+    if(!setting) throw new Error("Missing validated board setting");
+    if(!configurationCache)
+      return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
+    return configurationCache.withBoardLock(request.params.id, async (refresh, invalidate) => {
+      let client: pg.PoolClient | undefined;
+      let transaction = false;
+      let discard = false;
+      let board: { name: string; type: "plant" | "environment" | "window" } | undefined;
+      let command: string;
+      try
+      {
+        client = await pool.connect();
+        await client.query("BEGIN");
+        transaction = true;
+        board = (await client.query<{ name: string; type: "plant" | "environment" | "window" }>(`
+          SELECT name, board_type AS type FROM boards WHERE id = $1::bigint AND deleted_at IS NULL FOR UPDATE
+        `, [request.params.id])).rows[0];
+        if(!board)
+        {
+          await client.query("ROLLBACK");
+          transaction = false;
+          return reply.code(404).send({ error: { code: "not_found", message: "Active board not found" } });
+        }
+        if(board.type === "window" || (setting.target === "plantInterval" && board.type !== "plant"))
+        {
+          await client.query("ROLLBACK");
+          transaction = false;
+          return reply.code(400).send({ error: { code: "validation", message: "Setting is not supported by this board" } });
+        }
+        if(setting.target === "plantInterval")
+        {
+          await client.query("UPDATE boards SET plant_read_interval_seconds = $2, updated_at = now() WHERE id = $1::bigint",
+            [request.params.id, setting.seconds]);
+          command = formatCommand("plant.interval", setting.seconds);
+        }
+        else
+        {
+          await client.query(`INSERT INTO board_relay_expanders (board_id, serial_bus, expander_board, relay_count)
+            VALUES ($1::bigint, $2, $3, $4) ON CONFLICT (board_id, serial_bus, expander_board)
+            DO UPDATE SET relay_count = EXCLUDED.relay_count, updated_at = now()`,
+            [request.params.id, setting.serialBus, setting.expanderBoard, setting.count]);
+          command = board.type === "plant"
+            ? formatCommand("plant.relayExpanders", setting.serialBus, setting.expanderBoard, setting.count)
+            : formatCommand("environment.relayExpanders", setting.serialBus, setting.expanderBoard, setting.count);
+        }
+        await client.query("COMMIT");
+        transaction = false;
+      }
+      catch(error)
+      {
+        discard = true;
+        if(transaction && client)
+        {
+          try { await client.query("ROLLBACK"); }
+          catch(rollbackError) { request.log.error({ err: rollbackError }, "Board setting rollback failed"); }
+        }
+        invalidate();
+        request.log.error({ code: databaseErrorCode(error) }, "Board setting database outcome is unknown");
+        return reply.code(503).send({ status: "partial_failure", persisted: null,
+          error: { code: "database_unavailable", message: "Board setting could not be saved or confirmed" } });
+      }
+      finally { client?.release(discard); }
+      void topicHub.publish(["diagnostics", board.type === "plant" ? "plant" : "environment", "dashboard"])
+        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish board settings refresh"));
+      try
+      {
+        const snapshot = await refresh();
+        if(snapshot.boardType !== board.type || !snapshot.commands.includes(command))
+          throw new Error("Saved board setting is absent from the configuration");
+        if(!parserDiagnostics) throw new Error("Parser command API is unavailable");
+        await sendParserCommand(parserDiagnostics.url, parserDiagnostics.secret, board.name,
+          command.slice(0, -1), request.params.id);
+        return reply.send({ status: "written", persisted: true, ...setting });
+      }
+      catch(error)
+      {
+        request.log.warn({ code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
+          "Saved board setting was not written");
+        return reply.code(502).send({ status: "partial_failure", persisted: true, ...setting,
+          error: { code: "parser", message: "Board setting was saved, but its board write is unavailable or uncertain" } });
+      }
+    });
+  });
   app.delete<{ Params: { id: string } }>("/internal/admin/boards/:id", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
     if(userId === null) return reply;
@@ -1408,6 +1635,10 @@ export async function createServer(
         SELECT 'board' AS kind, b.id AS sort_id,
           json_build_object('id', b.id::text, 'name', b.name, 'type', b.board_type, 'portPath', b.port_path,
             'baudRate', b.baud_rate, 'enabled', b.enabled, 'maintenanceDisabled', b.maintenance_disabled,
+            'plantReadIntervalSeconds', b.plant_read_interval_seconds,
+            'relayExpanders', COALESCE((SELECT json_agg(json_build_object(
+              'serialBus', e.serial_bus, 'expanderBoard', e.expander_board, 'count', e.relay_count)
+              ORDER BY e.serial_bus, e.expander_board) FROM board_relay_expanders e WHERE e.board_id = b.id), '[]'::json),
             'connectionState', NULL,
             'lastConfigurationState', (SELECT state FROM board_configuration_events
               WHERE device = b.name ORDER BY id DESC LIMIT 1),
@@ -1862,6 +2093,249 @@ export async function createServer(
       return { status: "saved", enabled, scheduling: windowScheduling ? "running" : "unavailable" };
     });
   });
+  app.put<{ Params: { id: string } }>("/internal/windows/boards/:id/zone", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const body = request.body;
+    if(!validDatabaseId(request.params.id) || !isRecord(body) || Object.keys(body).length !== 1 ||
+      !validDatabaseId(body.zoneId) || !Number.isSafeInteger(Number(body.zoneId)))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid window board or zone" } });
+    if(!configurationCache)
+      return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
+    const zoneId = body.zoneId;
+    return configurationCache.withBoardLock(request.params.id, async (refresh, invalidate) => {
+      let client: pg.PoolClient | undefined;
+      let transaction = false;
+      let discard = false;
+      let board: { name: string } | undefined;
+      try
+      {
+        client = await pool.connect();
+        await client.query("BEGIN");
+        transaction = true;
+        const zone = await client.query("SELECT id FROM zones WHERE id = $1::bigint AND deleted_at IS NULL FOR KEY SHARE", [zoneId]);
+        if(!zone.rowCount) throw new ZoneManagementConflict("Active zone not found");
+        board = (await client.query<{ name: string }>(`
+          SELECT b.name FROM boards b JOIN window_boards w ON w.board_id = b.id
+          WHERE b.id = $1::bigint AND b.board_type = 'window' AND b.deleted_at IS NULL FOR UPDATE OF b, w
+        `, [request.params.id])).rows[0];
+        if(!board) throw new ZoneManagementConflict("Configured window board not found");
+        await client.query("UPDATE window_boards SET zone_id = $2::bigint, updated_at = now() WHERE board_id = $1::bigint",
+          [request.params.id, zoneId]);
+        await client.query("COMMIT");
+        transaction = false;
+      }
+      catch(error)
+      {
+        discard = true;
+        let rolledBack = !transaction;
+        if(transaction && client)
+        {
+          try { await client.query("ROLLBACK"); rolledBack = true; }
+          catch(rollbackError) { request.log.error({ err: rollbackError }, "Window zone rollback failed"); }
+        }
+        if(error instanceof ZoneManagementConflict && rolledBack)
+          return reply.code(409).send({ error: { code: "conflict", message: error.message } });
+        invalidate();
+        request.log.error({ code: databaseErrorCode(error) }, "Window zone database outcome is unknown");
+        return reply.code(503).send({ status: "partial_failure", persisted: null,
+          error: { code: "database_unavailable", message: "Window zone could not be saved or confirmed" } });
+      }
+      finally { client?.release(discard); }
+      if(!board) throw new Error("Missing changed window board");
+      void topicHub.publish(["environment"]).catch((error: unknown) =>
+        request.log.error({ err: error }, "Failed to publish window zone refresh"));
+      try
+      {
+        const snapshot = await refresh();
+        const command = formatCommand("window.zone", Number(zoneId));
+        if(snapshot.boardType !== "window" || !snapshot.commands.includes(command))
+          throw new Error("Window zone is absent from the board configuration");
+        if(!parserDiagnostics) throw new Error("Parser command API is unavailable");
+        await sendParserCommand(parserDiagnostics.url, parserDiagnostics.secret, board.name, command.slice(0, -1), request.params.id);
+        return reply.send({ status: "written", persisted: true, zoneId });
+      }
+      catch(error)
+      {
+        request.log.warn({ code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
+          "Window zone was saved but board write was not confirmed");
+        return reply.code(502).send({ status: "partial_failure", persisted: true, zoneId,
+          error: { code: "parser", message: "Window zone was saved, but its board write is unavailable or uncertain" } });
+      }
+    });
+  });
+  const manageZone = async (
+    request: FastifyRequest, reply: FastifyReply, boardId: string | null,
+    action: { kind: "create"; zone: NewZone } | { kind: "delete"; zoneId: string } |
+      { kind: "assign" | "release"; zoneId: string; deviceId: string },
+  ): Promise<FastifyReply> => {
+    if(boardId && !configurationCache)
+      return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
+    const operation = async (refresh?: () => Promise<BoardConfigurationSnapshot>, invalidate?: () => void): Promise<FastifyReply> => {
+      let client: pg.PoolClient | undefined;
+      let transaction = false;
+      let discard = false;
+      let zoneId = action.kind === "create" ? "" : action.zoneId;
+      let alertChanged = false;
+      let board: { name: string; available: boolean; deleted: boolean } | undefined;
+      try
+      {
+        client = await pool.connect();
+        await client.query("BEGIN");
+        transaction = true;
+        if(boardId)
+          board = (await client.query<{ name: string; available: boolean; deleted: boolean }>(`
+            SELECT name, enabled AND NOT maintenance_disabled AND deleted_at IS NULL AS available,
+              deleted_at IS NOT NULL AS deleted FROM boards
+            WHERE id = $1::bigint AND board_type = 'environment' FOR UPDATE
+          `, [boardId])).rows[0];
+        if((action.kind === "create" || action.kind === "assign") && (!board || !board.available || !boardId))
+          throw new ZoneManagementConflict("Environmental board is unavailable");
+        if(action.kind === "create")
+        {
+          if(!boardId) throw new ZoneManagementConflict("Zone has no board");
+          const number = (await client.query<{ number: string }>(`
+            SELECT COALESCE(max(zone_number), 0)::bigint + 1 AS number FROM zones
+            WHERE board_id = $1::bigint AND deleted_at IS NULL
+          `, [boardId])).rows[0]?.number;
+          if(number === undefined || Number(number) > 2147483647) throw new ZoneManagementConflict("No zone number is available");
+          const inserted = (await client.query<{ id: string }>(`
+            INSERT INTO zones (name, board_id, zone_number, automatic_cooling, automatic_heating, automatic_humidity, automatic_lighting)
+            VALUES ($1, $2::bigint, $3, false, false, false, false) RETURNING id::text AS id
+          `, [action.zone.name, boardId, number])).rows[0];
+          if(!inserted || !Number.isSafeInteger(Number(inserted.id))) throw new ZoneManagementConflict("Zone ID cannot be sent to the board");
+          zoneId = inserted.id;
+          const updates = action.zone.settings.flatMap((setting) => setting.updates);
+          await client.query(`UPDATE zones SET ${updates.map(([column], index) => `${column} = $${index + 2}`).join(", ")}
+            WHERE id = $1::bigint`, [zoneId, ...updates.map(([, value]) => value)]);
+          for(const schedule of action.zone.schedules)
+            await client.query(`INSERT INTO zone_schedules
+              (zone_id, schedule_type, mode, manual_day_start, manual_night_start)
+              VALUES ($1::bigint, $2, $3, $4::time, $5::time)`,
+              [zoneId, schedule.type, schedule.mode, schedule.dayStart, schedule.nightStart]);
+          for(const deviceId of [...action.zone.deviceIds].sort())
+            if(!await assignZoneDevice(client, zoneId, boardId, deviceId))
+              throw new ZoneManagementConflict("Zone equipment is unavailable or conflicts");
+        }
+        else
+        {
+          const zone = (await client.query<{ id: string }>(`
+            SELECT id::text AS id FROM zones WHERE id = $1::bigint AND board_id IS NOT DISTINCT FROM $2::bigint
+              AND deleted_at IS NULL FOR UPDATE
+          `, [zoneId, boardId])).rows[0];
+          if(!zone) throw new ZoneManagementConflict("Zone or board assignment changed");
+          if(action.kind === "assign")
+          {
+            if(!boardId) throw new ZoneManagementConflict("Zone has no board");
+            if(!await assignZoneDevice(client, zoneId, boardId, action.deviceId))
+              throw new ZoneManagementConflict("Zone equipment is unavailable or conflicts");
+          }
+          else if(action.kind === "release")
+          {
+            const released = await client.query(`UPDATE devices SET assigned_zone_id = NULL, updated_at = now()
+              WHERE id = $1::bigint AND assigned_zone_id = $2::bigint AND deleted_at IS NULL RETURNING id`,
+              [action.deviceId, zoneId]);
+            if(!released.rowCount) throw new ZoneManagementConflict("Device is not assigned to this zone");
+          }
+          else
+          {
+            const windows = await client.query("SELECT board_id FROM window_boards WHERE zone_id = $1::bigint", [zoneId]);
+            if(windows.rowCount) throw new ZoneManagementConflict("A window board still uses this zone");
+            await client.query("UPDATE devices SET assigned_zone_id = NULL, updated_at = now() WHERE assigned_zone_id = $1::bigint AND deleted_at IS NULL", [zoneId]);
+            const closed = await client.query(`UPDATE alerts SET closed_at = GREATEST(opened_at, now()), closing_reason = 'zone_removed'
+              WHERE zone_id = $1::bigint AND closed_at IS NULL`, [zoneId]);
+            alertChanged = Boolean(closed.rowCount);
+            await client.query("UPDATE alarms SET enabled = false, updated_at = now() WHERE zone_id = $1::bigint AND deleted_at IS NULL", [zoneId]);
+            await client.query("UPDATE zones SET deleted_at = now(), updated_at = now() WHERE id = $1::bigint", [zoneId]);
+          }
+        }
+        if(board?.available && boardId && (action.kind === "create" || action.kind === "assign"))
+        {
+          try { await planEnvironmentConfiguration(client, boardId, sunTimesSettings, new Date()); }
+          catch(error)
+          {
+            if(databaseErrorCode(error) !== "UNKNOWN" || databaseConnectionFailure(error) ||
+              (error instanceof Error && error.message === "timeout exceeded when trying to connect")) throw error;
+            request.log.warn({ err: error }, "Zone configuration cannot be initialized");
+            throw new ZoneManagementConflict("Resulting board configuration cannot be initialized");
+          }
+        }
+        await client.query("COMMIT");
+        transaction = false;
+      }
+      catch(error)
+      {
+        discard = true;
+        let rolledBack = !transaction;
+        if(transaction && client)
+        {
+          try { await client.query("ROLLBACK"); rolledBack = true; }
+          catch(rollbackError) { request.log.error({ err: rollbackError }, "Zone management rollback failed"); }
+        }
+        if(error instanceof ZoneManagementConflict && rolledBack)
+          return reply.code(409).send({ error: { code: "conflict", message: error.message } });
+        invalidate?.();
+        request.log.error({ code: databaseErrorCode(error) }, "Zone management database outcome is unknown");
+        return reply.code(503).send({ status: "partial_failure", persisted: null,
+          error: { code: "database_unavailable", message: "Zone change could not be saved or confirmed" } });
+      }
+      finally { client?.release(discard); }
+      void topicHub.publish(["environment", "dashboard", ...(alertChanged ? ["alert"] : [])])
+        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish zone management refresh"));
+      if(!boardId) return reply.send({ status: "unconfigured", persisted: true, id: zoneId });
+      try
+      {
+        if(!board || board.deleted || !refresh) throw new Error("Board is unavailable");
+        await refresh();
+        if(!parserDiagnostics) throw new Error("Parser command API is unavailable");
+        await resyncParserBoard(parserDiagnostics.url, parserDiagnostics.secret, board.name, boardId);
+        return reply.code(action.kind === "create" ? 201 : 202).send({
+          status: "accepted", persisted: true, id: zoneId, parser: "reinitializing",
+        });
+      }
+      catch(error)
+      {
+        request.log.warn({ code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
+          "Zone change was saved but board reinitialization was not accepted");
+        return reply.code(502).send({ status: "partial_failure", persisted: true, id: zoneId,
+          error: { code: "parser", message: "Zone change was saved, but board reinitialization was not accepted" } });
+      }
+    };
+    return boardId && configurationCache ? configurationCache.withBoardLock(boardId, operation) : operation();
+  };
+  app.post("/internal/zones", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const zone = parseNewZone(request.body);
+    if(!zone) return reply.code(400).send({ error: { code: "validation", message: "Invalid zone configuration" } });
+    return manageZone(request, reply, zone.boardId, { kind: "create", zone });
+  });
+  const changeZoneMembership = async (
+    request: FastifyRequest<{ Params: { id: string; deviceId?: string } }>, reply: FastifyReply,
+    kind: "delete" | "assign" | "release",
+  ): Promise<FastifyReply> => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const { id, deviceId } = request.params;
+    if(!validDatabaseId(id) || (kind !== "delete" && !validDatabaseId(deviceId)))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid zone or device ID" } });
+    let zone: { boardId: string | null } | undefined;
+    try { zone = (await pool.query<{ boardId: string | null }>(
+      "SELECT board_id::text AS \"boardId\" FROM zones WHERE id = $1::bigint AND deleted_at IS NULL", [id])).rows[0]; }
+    catch(error) { await databaseFailure(request, reply, error); return reply; }
+    if(!zone) return reply.code(404).send({ error: { code: "not_found", message: "Active zone not found" } });
+    if(!zone.boardId && kind === "assign")
+      return reply.code(409).send({ error: { code: "conflict", message: "Zone has no board" } });
+    if(kind === "delete") return manageZone(request, reply, zone.boardId, { kind, zoneId: id });
+    if(!deviceId) throw new Error("Missing validated device ID");
+    return manageZone(request, reply, zone.boardId, { kind, zoneId: id, deviceId });
+  };
+  app.delete<{ Params: { id: string; deviceId?: string } }>("/internal/zones/:id",
+    (request, reply) => changeZoneMembership(request, reply, "delete"));
+  app.put<{ Params: { id: string; deviceId: string } }>("/internal/zones/:id/devices/:deviceId",
+    (request, reply) => changeZoneMembership(request, reply, "assign"));
+  app.delete<{ Params: { id: string; deviceId: string } }>("/internal/zones/:id/devices/:deviceId",
+    (request, reply) => changeZoneMembership(request, reply, "release"));
   app.post<{ Params: { id: string } }>("/internal/zones/:id/control", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;
@@ -2767,6 +3241,144 @@ export async function createServer(
       return reply;
     }
   });
+  app.post("/internal/plants", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const body = request.body;
+    const optionalId = (value: unknown): boolean => value === undefined || value === null ||
+      (validDatabaseId(value) && Number.isSafeInteger(Number(value)));
+    const optionalInteger = (value: unknown): boolean => value === undefined || value === null ||
+      (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 2147483647);
+    if(!isRecord(body) || Object.keys(body).some((key) =>
+      !["name", "sensorId", "low", "high", "valveId", "pumpId", "potSize", "plantType"].includes(key)) ||
+      typeof body.name !== "string" || !body.name.trim() || body.name.includes("\0") ||
+      !validDatabaseId(body.sensorId) || !Number.isSafeInteger(Number(body.sensorId)) ||
+      typeof body.low !== "number" || typeof body.high !== "number" ||
+      !Number.isFinite(body.low) || !Number.isFinite(body.high) || body.low < 0 || body.high > 100 ||
+      Math.fround(body.low) >= Math.fround(body.high) ||
+      !optionalId(body.valveId) || !optionalId(body.pumpId) ||
+      !optionalInteger(body.potSize) || !optionalInteger(body.plantType))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid plant configuration" } });
+    if(!configurationCache)
+      return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
+    const name = body.name.trim();
+    const sensorId = body.sensorId;
+    const low = Math.fround(body.low);
+    const high = Math.fround(body.high);
+    const valveId = typeof body.valveId === "string" ? body.valveId : null;
+    const pumpId = typeof body.pumpId === "string" ? body.pumpId : null;
+    const potSize = typeof body.potSize === "number" ? body.potSize : null;
+    const plantType = typeof body.plantType === "number" ? body.plantType : null;
+    let boardId: string;
+    try
+    {
+      const sensor = (await pool.query<{ boardId: string | null }>(`
+        SELECT board_id::text AS "boardId" FROM devices
+        WHERE id = $1::bigint AND device_type = 'moisture_sensor' AND deleted_at IS NULL
+      `, [sensorId])).rows[0];
+      if(!sensor?.boardId)
+        return reply.code(409).send({ error: { code: "conflict", message: "Moisture sensor is unavailable" } });
+      boardId = sensor.boardId;
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    return configurationCache.withBoardLock(boardId, async (refresh, invalidate) => {
+      let client: pg.PoolClient | undefined;
+      let transaction = false;
+      let discard = false;
+      let saved: { id: string; sensor: AvailableMoistureSensor } | undefined;
+      try
+      {
+        client = await pool.connect();
+        await client.query("BEGIN");
+        transaction = true;
+        const sensor = await lockAvailableMoistureSensor(client, sensorId, boardId);
+        const equipment = await client.query<{
+          id: string; type: string; boardId: string | null; enabled: boolean; assigned: string | null;
+          serialBus: number | null; expander: number | null; relay: number | null; relayConflict: boolean;
+        }>(`
+          SELECT d.id::text, d.device_type AS type, d.board_id::text AS "boardId", d.enabled,
+            d.assigned_plant_id::text AS assigned, d.serial_bus AS "serialBus", d.expander_board AS expander, d.relay,
+            EXISTS (SELECT 1 FROM devices other WHERE other.id <> d.id AND other.deleted_at IS NULL
+              AND other.board_id = d.board_id AND other.expander_board = d.expander_board AND other.relay = d.relay
+              AND (other.serial_bus = d.serial_bus OR other.serial_bus IS NULL OR d.serial_bus IS NULL)) AS "relayConflict"
+          FROM devices d WHERE d.id = ANY($1::bigint[]) AND d.deleted_at IS NULL ORDER BY d.id FOR UPDATE
+        `, [[valveId, pumpId].filter((id): id is string => id !== null)]);
+        const valve = equipment.rows.find((row) => row.id === valveId);
+        const pump = equipment.rows.find((row) => row.id === pumpId);
+        const validLocation = (value: number | null): boolean => value !== null && Number.isSafeInteger(value) && value >= 0;
+        if(!sensor ||
+          (valveId !== null && (!valve || valve.type !== "valve" || valve.boardId !== boardId || !valve.enabled ||
+            valve.assigned !== null || !validLocation(valve.expander) || !validLocation(valve.relay) || valve.relayConflict)) ||
+          (pumpId !== null && (!pump || pump.type !== "water_pump" || pump.boardId !== boardId || !pump.enabled ||
+            !validLocation(pump.serialBus) || !validLocation(pump.expander) || !validLocation(pump.relay) || pump.relayConflict)))
+        {
+          await client.query("ROLLBACK");
+          transaction = false;
+          return reply.code(409).send({ error: { code: "conflict", message: "Plant hardware is unavailable or conflicts" } });
+        }
+        const number = await availablePlantNumber(client, boardId, sensor.board);
+        const inserted = await client.query<{ id: string }>(`
+          INSERT INTO plants (name, device, plant, board_id, moisture_low, moisture_high,
+            watering_enabled, pot_size, plant_type)
+          VALUES ($1, $2, $3::integer, $4::bigint, $5, $6, false, $7::integer, $8::integer)
+          RETURNING id::text
+        `, [name, sensor.board, number, boardId, low, high, potSize, plantType]);
+        const id = inserted.rows[0]?.id;
+        if(!id) throw new Error("Missing created plant ID");
+        await client.query("UPDATE devices SET assigned_plant_id = $2::bigint, updated_at = now() WHERE id = $1::bigint",
+          [sensorId, id]);
+        if(valveId) await client.query(
+          "UPDATE devices SET assigned_plant_id = $2::bigint, updated_at = now() WHERE id = $1::bigint", [valveId, id]);
+        if(pumpId) await client.query(
+          "INSERT INTO plant_water_pumps (plant_id, pump_device_id) VALUES ($1::bigint, $2::bigint)", [id, pumpId]);
+        await client.query("COMMIT");
+        transaction = false;
+        saved = { id, sensor };
+      }
+      catch(error)
+      {
+        discard = true;
+        if(transaction && client)
+        {
+          try { await client.query("ROLLBACK"); }
+          catch(rollbackError) { request.log.error({ err: rollbackError }, "Plant creation rollback failed"); }
+        }
+        invalidate();
+        if(databaseErrorCode(error) === "23505")
+          return reply.code(409).send({ error: { code: "conflict", message: "Plant or hardware conflicts with an active record" } });
+        request.log.error({ code: databaseErrorCode(error) }, "Plant creation database outcome is unknown");
+        return reply.code(503).send({ status: "partial_failure", persisted: null,
+          error: { code: "database_unavailable", message: "Plant creation could not be saved or confirmed" } });
+      }
+      finally { client?.release(discard); }
+      if(!saved) throw new Error("Missing created plant");
+      invalidate();
+      void topicHub.publish(["plant", `plant/${saved.id}`, "dashboard"], saved.id)
+        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish plant creation refresh"));
+      try
+      {
+        if(!parserDiagnostics) throw new Error("Parser is unavailable");
+        const configured = await configurePlantSensor(refresh, parserDiagnostics, saved.id, sensorId, saved.sensor, low, high);
+        if((valveId && !configured.valve) || (pumpId && !configured.pump))
+          return reply.code(502).send({ id: saved.id, status: "partial_failure", persisted: true,
+            sensorId, parser: "confirmed", wateringEnabled: false,
+            error: { code: "configuration", message: "Plant was created, but watering equipment requires synchronization" } });
+        return reply.code(201).send({ id: saved.id, status: "created", persisted: true,
+          sensorId, parser: "confirmed", wateringEnabled: false });
+      }
+      catch(error)
+      {
+        request.log.warn({ boardId, code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
+          "Plant was created but sensor configuration was not confirmed");
+        return reply.code(502).send({ id: saved.id, status: "partial_failure", persisted: true, sensorId,
+          wateringEnabled: false, error: { code: "parser", message: "Plant was created, but its sensor configuration was not confirmed" } });
+      }
+    });
+  });
   app.put<{ Params: { id: string } }>("/internal/plants/:id/name", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;
@@ -2903,6 +3515,479 @@ export async function createServer(
       }
     };
     return boardId && configurationCache ? configurationCache.withBoardLock(boardId, change) : change();
+  });
+  app.put<{ Params: { id: string } }>("/internal/plants/:id/sensor", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id) || !isRecord(request.body) || Object.keys(request.body).length !== 1 ||
+      !validDatabaseId(request.body.sensorId) || !Number.isSafeInteger(Number(request.body.sensorId)))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid plant or sensor ID" } });
+    if(!configurationCache)
+      return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
+    const plantId = request.params.id;
+    const sensorId = request.body.sensorId;
+    let originalBoard: string | null;
+    let targetBoard: string;
+    try
+    {
+      const plant = (await pool.query<{ boardId: string | null }>(`
+        SELECT board_id::text AS "boardId" FROM plants WHERE id = $1::bigint AND deleted_at IS NULL
+      `, [plantId])).rows[0];
+      if(!plant) return reply.code(404).send({ error: { code: "not_found", message: "Active plant not found" } });
+      const sensor = (await pool.query<{ boardId: string | null }>(`
+        SELECT board_id::text AS "boardId" FROM devices
+        WHERE id = $1::bigint AND device_type = 'moisture_sensor' AND deleted_at IS NULL
+      `, [sensorId])).rows[0];
+      if(!sensor?.boardId)
+        return reply.code(409).send({ error: { code: "conflict", message: "Moisture sensor is unavailable" } });
+      originalBoard = plant.boardId;
+      targetBoard = sensor.boardId;
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    return withPlantBoardLocks(configurationCache, [originalBoard, targetBoard], async (locks) => {
+      let client: pg.PoolClient | undefined;
+      let transaction = false;
+      let discard = false;
+      let saved: {
+        sensor: AvailableMoistureSensor; low: number; high: number; wateringPending: boolean;
+        hasValve: boolean; hasPump: boolean; previous: { id: string; boardId: string | null; board: string | null } | null;
+      } | undefined;
+      try
+      {
+        client = await pool.connect();
+        await client.query("BEGIN");
+        transaction = true;
+        const plant = (await client.query<{
+          boardId: string | null; low: number | null; high: number | null; watering: boolean;
+          wateringPending: boolean; hasValve: boolean; hasPump: boolean;
+        }>(`
+          SELECT p.board_id::text AS "boardId", p.moisture_low AS low, p.moisture_high AS high,
+            p.watering_enabled AS watering, p.watering_sync_pending AS "wateringPending",
+            EXISTS (SELECT 1 FROM devices d WHERE d.assigned_plant_id = p.id AND d.device_type = 'valve'
+              AND d.deleted_at IS NULL) AS "hasValve",
+            EXISTS (SELECT 1 FROM plant_water_pumps pw WHERE pw.plant_id = p.id AND pw.deleted_at IS NULL) AS "hasPump"
+          FROM plants p WHERE p.id = $1::bigint AND p.deleted_at IS NULL FOR UPDATE OF p
+        `, [plantId])).rows[0];
+        const previous = (await client.query<{ id: string; boardId: string | null; board: string | null }>(`
+          SELECT d.id::text, d.board_id::text AS "boardId", b.name AS board
+          FROM devices d LEFT JOIN boards b ON b.id = d.board_id AND b.deleted_at IS NULL
+          WHERE d.assigned_plant_id = $1::bigint AND d.device_type = 'moisture_sensor' AND d.deleted_at IS NULL
+          FOR UPDATE OF d
+        `, [plantId])).rows[0] ?? null;
+        if(!plant || plant.boardId !== originalBoard ||
+          (previous?.boardId !== null && previous?.boardId !== undefined && previous.boardId !== originalBoard))
+        {
+          await client.query("ROLLBACK");
+          transaction = false;
+          return reply.code(409).send({ error: { code: "assignment_changed", message: "Plant or sensor assignment changed" } });
+        }
+        if(previous?.id === sensorId)
+        {
+          await client.query("ROLLBACK");
+          transaction = false;
+          return reply.send({ id: plantId, status: "unchanged", sensorId, persisted: true });
+        }
+        const sensor = await lockAvailableMoistureSensor(client, sensorId, targetBoard);
+        if(!sensor || plant.low === null || plant.high === null ||
+          !Number.isFinite(plant.low) || !Number.isFinite(plant.high) ||
+          plant.low < 0 || plant.high > 100 || Math.fround(plant.low) >= Math.fround(plant.high))
+        {
+          await client.query("ROLLBACK");
+          transaction = false;
+          return reply.code(409).send({ error: { code: "conflict", message: "Plant or calibrated sensor is unavailable" } });
+        }
+        const number = originalBoard === targetBoard ? null : await availablePlantNumber(client, targetBoard, sensor.board);
+        if(previous) await client.query("UPDATE devices SET assigned_plant_id = NULL, updated_at = now() WHERE id = $1::bigint",
+          [previous.id]);
+        await client.query(`UPDATE plants SET board_id = $2::bigint, device = $3,
+          plant = COALESCE($4::integer, plant), watering_sync_pending = watering_sync_pending OR watering_enabled,
+          updated_at = now() WHERE id = $1::bigint`, [plantId, targetBoard, sensor.board, number]);
+        await client.query("UPDATE devices SET assigned_plant_id = $2::bigint, updated_at = now() WHERE id = $1::bigint",
+          [sensorId, plantId]);
+        await client.query("COMMIT");
+        transaction = false;
+        saved = { sensor, low: plant.low, high: plant.high, previous,
+          wateringPending: plant.wateringPending || plant.watering, hasValve: plant.hasValve, hasPump: plant.hasPump };
+      }
+      catch(error)
+      {
+        discard = true;
+        if(transaction && client)
+        {
+          try { await client.query("ROLLBACK"); }
+          catch(rollbackError) { request.log.error({ err: rollbackError }, "Plant sensor change rollback failed"); }
+        }
+        for(const lock of locks.values()) lock.invalidate();
+        if(databaseErrorCode(error) === "23505")
+          return reply.code(409).send({ error: { code: "conflict", message: "Plant or sensor conflicts with an active record" } });
+        request.log.error({ code: databaseErrorCode(error) }, "Plant sensor change database outcome is unknown");
+        return reply.code(503).send({ status: "partial_failure", persisted: null,
+          error: { code: "database_unavailable", message: "Sensor change could not be saved or confirmed" } });
+      }
+      finally { client?.release(discard); }
+      if(!saved) throw new Error("Missing changed plant sensor");
+      for(const lock of locks.values()) lock.invalidate();
+      void topicHub.publish(["plant", `plant/${plantId}`, "dashboard"], plantId)
+        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish plant sensor change refresh"));
+      let removed: "confirmed" | "unconfigured" | "unconfirmed" = "unconfigured";
+      if(saved.previous?.boardId)
+      {
+        try
+        {
+          const number = Number(saved.previous.id);
+          const refresh = locks.get(saved.previous.boardId)?.refresh;
+          if(!saved.previous.board || !Number.isSafeInteger(number) || !parserDiagnostics || !refresh)
+            throw new Error("Previous board or sensor is unavailable");
+          const previousSnapshot = await refresh();
+          if(previousSnapshot.moistureIdentities.some((identity) => identity.plant === number))
+            throw new Error("Previous sensor remains in the board configuration");
+          await removeParserPlant(parserDiagnostics.url, parserDiagnostics.secret,
+            saved.previous.board, saved.previous.boardId, number, plantId);
+          removed = "confirmed";
+        }
+        catch(error)
+        {
+          removed = "unconfirmed";
+          request.log.warn({ boardId: saved.previous.boardId,
+            code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
+          "Previous plant sensor removal was not confirmed");
+        }
+      }
+      let added: "confirmed" | "unconfirmed" = "unconfirmed";
+      let configured = { pump: false, valve: false };
+      try
+      {
+        const refresh = locks.get(targetBoard)?.refresh;
+        if(!refresh || !parserDiagnostics) throw new Error("Board configuration or parser is unavailable");
+        configured = await configurePlantSensor(refresh, parserDiagnostics, plantId, sensorId, saved.sensor, saved.low, saved.high);
+        added = "confirmed";
+      }
+      catch(error)
+      {
+        request.log.warn({ boardId: targetBoard,
+          code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
+        "New plant sensor configuration was not confirmed");
+      }
+      if(removed === "unconfirmed" || added === "unconfirmed" || saved.wateringPending ||
+        (saved.hasValve && !configured.valve) || (saved.hasPump && !configured.pump))
+        return reply.code(502).send({ id: plantId, status: "partial_failure", persisted: true, sensorId,
+          previousSensor: removed, sensor: added, wateringSyncPending: saved.wateringPending,
+          error: { code: removed === "unconfirmed" || added === "unconfirmed" ? "parser" : "configuration",
+            message: "Sensor assignment was saved, but board synchronization is incomplete" } });
+      return reply.send({ id: plantId, status: "confirmed", persisted: true, sensorId,
+        previousSensor: removed, sensor: added, wateringSyncPending: false });
+    });
+  });
+  app.delete<{ Params: { id: string } }>("/internal/plants/:id/sensor", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid plant ID" } });
+    const plantId = request.params.id;
+    let boardId: string | null;
+    try
+    {
+      const plant = (await pool.query<{ boardId: string | null }>(`
+        SELECT board_id::text AS "boardId" FROM plants WHERE id = $1::bigint AND deleted_at IS NULL
+      `, [plantId])).rows[0];
+      if(!plant) return reply.code(404).send({ error: { code: "not_found", message: "Active plant not found" } });
+      boardId = plant.boardId;
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    if(boardId && !configurationCache)
+      return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
+    const change = async (refresh?: () => Promise<BoardConfigurationSnapshot>, invalidate?: () => void): Promise<FastifyReply> => {
+      let client: pg.PoolClient | undefined;
+      let transaction = false;
+      let discard = false;
+      let sensor: { id: string; boardId: string | null; boardName: string | null } | undefined;
+      try
+      {
+        client = await pool.connect();
+        await client.query("BEGIN");
+        transaction = true;
+        const plant = (await client.query<{ boardId: string | null }>(`
+          SELECT board_id::text AS "boardId" FROM plants
+          WHERE id = $1::bigint AND deleted_at IS NULL FOR UPDATE
+        `, [plantId])).rows[0];
+        if(!plant || plant.boardId !== boardId)
+        {
+          await client.query("ROLLBACK");
+          transaction = false;
+          return reply.code(409).send({ error: { code: "assignment_changed", message: "Plant or board assignment changed" } });
+        }
+        sensor = (await client.query<{ id: string; boardId: string | null; boardName: string | null }>(`
+          SELECT d.id::text, d.board_id::text AS "boardId", b.name AS "boardName"
+          FROM devices d LEFT JOIN boards b ON b.id = d.board_id AND b.deleted_at IS NULL
+          WHERE d.assigned_plant_id = $1::bigint AND d.device_type = 'moisture_sensor' AND d.deleted_at IS NULL
+          FOR UPDATE OF d
+        `, [plantId])).rows[0];
+        if(sensor?.boardId && sensor.boardId !== boardId)
+        {
+          await client.query("ROLLBACK");
+          transaction = false;
+          return reply.code(409).send({ error: { code: "assignment_changed", message: "Sensor is assigned to a different board" } });
+        }
+        if(sensor)
+        {
+          await client.query("UPDATE devices SET assigned_plant_id = NULL, updated_at = now() WHERE id = $1::bigint", [sensor.id]);
+          await client.query(`UPDATE plants SET watering_sync_pending = watering_sync_pending OR watering_enabled,
+            updated_at = now() WHERE id = $1::bigint`, [plantId]);
+        }
+        await client.query("COMMIT");
+        transaction = false;
+      }
+      catch(error)
+      {
+        discard = true;
+        if(transaction && client)
+        {
+          try { await client.query("ROLLBACK"); }
+          catch(rollbackError) { request.log.error({ err: rollbackError }, "Plant sensor removal rollback failed"); }
+        }
+        invalidate?.();
+        request.log.error({ code: databaseErrorCode(error) }, "Plant sensor removal database outcome is unknown");
+        return reply.code(503).send({ status: "partial_failure", persisted: null,
+          error: { code: "database_unavailable", message: "Sensor removal could not be saved or confirmed" } });
+      }
+      finally { client?.release(discard); }
+      if(!sensor) return reply.send({ id: plantId, status: "unconfigured", persisted: true, sensorId: null });
+      invalidate?.();
+      void topicHub.publish(["plant", `plant/${plantId}`, "dashboard"], plantId)
+        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish plant sensor removal refresh"));
+      if(!sensor.boardId || !sensor.boardName)
+        return reply.send({ id: plantId, status: "unconfigured", persisted: true, sensorId: null });
+      try
+      {
+        if(!parserDiagnostics || !refresh) throw new Error("Parser or board configuration is not available");
+        const sensorId = Number(sensor.id);
+        if(!Number.isSafeInteger(sensorId) || sensorId <= 0)
+          throw new Error("Sensor ID cannot be represented by the serial protocol");
+        const snapshot = await refresh();
+        if(snapshot.moistureIdentities.some((identity) => identity.plant === sensorId))
+          throw new Error("Removed sensor remains in the board configuration");
+        await removeParserPlant(parserDiagnostics.url, parserDiagnostics.secret,
+          sensor.boardName, sensor.boardId, sensorId, plantId);
+        return reply.send({ id: plantId, status: "confirmed", persisted: true, sensorId: null });
+      }
+      catch(error)
+      {
+        request.log.warn({ boardId, code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
+          "Plant sensor was released but board removal was not confirmed");
+        return reply.code(502).send({ status: "partial_failure", persisted: true, id: plantId, sensorId: null,
+          error: { code: "parser", message: "Sensor was released, but its board removal was not confirmed" } });
+      }
+    };
+    return boardId && configurationCache ? configurationCache.withBoardLock(boardId, change) : change();
+  });
+  app.post<{ Params: { id: string } }>("/internal/plants/:id/restore", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id) || !isRecord(request.body) ||
+      Object.keys(request.body).length !== 1 ||
+      (request.body.sensorId !== null && !validDatabaseId(request.body.sensorId)))
+      return reply.code(400).send({ error: { code: "validation", message: "Restore requires a plant ID and sensor ID or null" } });
+    const selectedSensor = request.body.sensorId;
+    if(selectedSensor !== null)
+    {
+      if(!configurationCache)
+        return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
+      const sensorNumber = Number(selectedSensor);
+      if(!Number.isSafeInteger(sensorNumber))
+        return reply.code(400).send({ error: { code: "validation", message: "Sensor ID cannot be represented by the serial protocol" } });
+      let originalBoard: string | null;
+      let targetBoard: string;
+      try
+      {
+        const plant = (await pool.query<{ boardId: string | null }>(`
+          SELECT board_id::text AS "boardId" FROM plants WHERE id = $1::bigint AND deleted_at IS NOT NULL
+        `, [request.params.id])).rows[0];
+        if(!plant) return reply.code(404).send({ error: { code: "not_found", message: "Deleted plant not found" } });
+        const sensor = (await pool.query<{ boardId: string | null }>(`
+          SELECT board_id::text AS "boardId" FROM devices
+          WHERE id = $1::bigint AND device_type = 'moisture_sensor' AND deleted_at IS NULL
+        `, [selectedSensor])).rows[0];
+        if(!sensor?.boardId)
+          return reply.code(409).send({ error: { code: "conflict", message: "Moisture sensor is unavailable" } });
+        originalBoard = plant.boardId;
+        targetBoard = sensor.boardId;
+      }
+      catch(error)
+      {
+        await databaseFailure(request, reply, error);
+        return reply;
+      }
+      return withPlantBoardLocks(configurationCache, [originalBoard, targetBoard], async (locks) => {
+        let client: pg.PoolClient | undefined;
+        let transaction = false;
+        let discard = false;
+        let saved: {
+          sensor: AvailableMoistureSensor; low: number; high: number;
+          wateringPending: boolean; hasValve: boolean; hasPump: boolean;
+        } | undefined;
+        try
+        {
+          client = await pool.connect();
+          await client.query("BEGIN");
+          transaction = true;
+          const plant = (await client.query<{
+            boardId: string | null; low: number | null; high: number | null; watering: boolean;
+            wateringPending: boolean; hasValve: boolean; hasPump: boolean;
+          }>(`
+            SELECT p.board_id::text AS "boardId", p.moisture_low AS low, p.moisture_high AS high,
+              p.watering_enabled AS watering, p.watering_sync_pending AS "wateringPending",
+              EXISTS (SELECT 1 FROM devices d WHERE d.assigned_plant_id = p.id AND d.device_type = 'valve'
+                AND d.deleted_at IS NULL) AS "hasValve",
+              EXISTS (SELECT 1 FROM plant_water_pumps pw WHERE pw.plant_id = p.id AND pw.deleted_at IS NULL) AS "hasPump"
+            FROM plants p WHERE p.id = $1::bigint AND p.deleted_at IS NOT NULL FOR UPDATE OF p
+          `, [request.params.id])).rows[0];
+          const sensor = await lockAvailableMoistureSensor(client, selectedSensor, targetBoard);
+          const assigned = await client.query(`SELECT id FROM devices
+            WHERE assigned_plant_id = $1::bigint AND device_type = 'moisture_sensor' AND deleted_at IS NULL
+            FOR UPDATE`, [request.params.id]);
+          if(!plant || plant.boardId !== originalBoard || !sensor || assigned.rowCount !== 0 ||
+            plant.low === null || plant.high === null || !Number.isFinite(plant.low) || !Number.isFinite(plant.high) ||
+            plant.low < 0 || plant.high > 100 || Math.fround(plant.low) >= Math.fround(plant.high))
+          {
+            await client.query("ROLLBACK");
+            transaction = false;
+            return reply.code(409).send({ error: { code: "conflict", message: "Plant or calibrated sensor is unavailable" } });
+          }
+          const number = await availablePlantNumber(client, targetBoard, sensor.board);
+          await client.query(`UPDATE plants SET deleted_at = NULL, board_id = $2::bigint, device = $3, plant = $4::integer,
+            watering_sync_pending = watering_sync_pending OR watering_enabled, updated_at = now()
+            WHERE id = $1::bigint`, [request.params.id, targetBoard, sensor.board, number]);
+          await client.query("UPDATE devices SET assigned_plant_id = $2::bigint, updated_at = now() WHERE id = $1::bigint",
+            [selectedSensor, request.params.id]);
+          await client.query("COMMIT");
+          transaction = false;
+          saved = { sensor, low: plant.low, high: plant.high,
+            wateringPending: plant.wateringPending || plant.watering, hasValve: plant.hasValve, hasPump: plant.hasPump };
+        }
+        catch(error)
+        {
+          discard = true;
+          if(transaction && client)
+          {
+            try { await client.query("ROLLBACK"); }
+            catch(rollbackError) { request.log.error({ err: rollbackError }, "Plant restore rollback failed"); }
+          }
+          for(const lock of locks.values()) lock.invalidate();
+          if(databaseErrorCode(error) === "23505")
+            return reply.code(409).send({ error: { code: "conflict", message: "Plant or sensor conflicts with an active record" } });
+          request.log.error({ code: databaseErrorCode(error) }, "Plant restore database outcome is unknown");
+          return reply.code(503).send({ status: "partial_failure", persisted: null,
+            error: { code: "database_unavailable", message: "Plant restoration could not be saved or confirmed" } });
+        }
+        finally { client?.release(discard); }
+        if(!saved) throw new Error("Missing restored plant configuration");
+        for(const lock of locks.values()) lock.invalidate();
+        void topicHub.publish(["plant", `plant/${request.params.id}`, "dashboard"], request.params.id)
+          .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish plant restore refresh"));
+        try
+        {
+          const refresh = locks.get(targetBoard)?.refresh;
+          if(!refresh || !parserDiagnostics) throw new Error("Board configuration or parser is unavailable");
+          const configured = await configurePlantSensor(refresh, parserDiagnostics, request.params.id, selectedSensor,
+            saved.sensor, saved.low, saved.high);
+          if(saved.wateringPending || (saved.hasValve && !configured.valve) || (saved.hasPump && !configured.pump))
+            return reply.code(502).send({ id: request.params.id, status: "partial_failure", persisted: true,
+              sensorId: selectedSensor, parser: "confirmed", wateringSyncPending: saved.wateringPending,
+              error: { code: "configuration", message: "Sensor was restored, but saved watering configuration requires synchronization" } });
+          return reply.send({ id: request.params.id, status: "restored", persisted: true, sensorId: selectedSensor,
+            parser: "confirmed", wateringSyncPending: saved.wateringPending });
+        }
+        catch(error)
+        {
+          request.log.warn({ boardId: targetBoard, code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
+            "Plant was restored but sensor configuration was not confirmed");
+          return reply.code(502).send({ id: request.params.id, status: "partial_failure", persisted: true,
+            sensorId: selectedSensor, wateringSyncPending: saved.wateringPending,
+            error: { code: "parser", message: "Plant was restored, but its sensor configuration was not confirmed" } });
+        }
+      });
+    }
+    let boardId: string | null;
+    try
+    {
+      const plant = (await pool.query<{ boardId: string | null }>(
+        `SELECT board_id::text AS "boardId" FROM plants WHERE id = $1::bigint AND deleted_at IS NOT NULL`,
+        [request.params.id],
+      )).rows[0];
+      if(!plant) return reply.code(404).send({ error: { code: "not_found", message: "Deleted plant not found" } });
+      boardId = plant.boardId;
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    if(boardId && !configurationCache)
+      return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
+    const restore = async (_refresh?: () => Promise<BoardConfigurationSnapshot>, invalidate?: () => void) => {
+      let client: pg.PoolClient | undefined;
+      let transaction = false;
+      let discard = false;
+      try
+      {
+        client = await pool.connect();
+        await client.query("BEGIN");
+        transaction = true;
+        const plant = (await client.query<{ device: string; number: number; boardId: string | null }>(`
+          SELECT device, plant AS number, board_id::text AS "boardId" FROM plants
+          WHERE id = $1::bigint AND deleted_at IS NOT NULL FOR UPDATE
+        `, [request.params.id])).rows[0];
+        const assigned = await client.query(`SELECT id FROM devices
+          WHERE assigned_plant_id = $1::bigint AND device_type = 'moisture_sensor' AND deleted_at IS NULL FOR UPDATE`,
+        [request.params.id]);
+        if(!plant || plant.boardId !== boardId || assigned.rowCount !== 0)
+        {
+          await client.query("ROLLBACK");
+          transaction = false;
+          return reply.code(409).send({ error: { code: "conflict", message: "Plant or sensor assignment changed" } });
+        }
+        const conflict = await client.query<{ present: boolean }>(`
+          SELECT EXISTS (SELECT 1 FROM plants WHERE deleted_at IS NULL AND plant = $3::integer
+            AND (board_id = $1::bigint OR device = $2)) AS present
+        `, [boardId, plant.device, plant.number]);
+        const number = conflict.rows[0]?.present ? await availablePlantNumber(client, boardId, plant.device) : String(plant.number);
+        await client.query(`UPDATE plants SET deleted_at = NULL, plant = $2::integer, updated_at = now()
+          WHERE id = $1::bigint`, [request.params.id, number]);
+        await client.query("COMMIT");
+        transaction = false;
+        invalidate?.();
+        void topicHub.publish(["plant", "dashboard"])
+          .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish plant restore refresh"));
+        void topicHub.publish([`plant/${request.params.id}`], request.params.id)
+          .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish plant restore detail refresh"));
+        return reply.send({ id: request.params.id, status: "restored", persisted: true, sensorId: null });
+      }
+      catch(error)
+      {
+        discard = true;
+        if(transaction && client)
+        {
+          try { await client.query("ROLLBACK"); }
+          catch(rollbackError) { request.log.error({ err: rollbackError }, "Plant restore rollback failed"); }
+        }
+        invalidate?.();
+        if(databaseErrorCode(error) === "23505")
+          return reply.code(409).send({ error: { code: "conflict", message: "Plant conflicts with an active record" } });
+        request.log.error({ code: databaseErrorCode(error) }, "Plant restore database outcome is unknown");
+        return reply.code(503).send({ status: "partial_failure", persisted: null,
+          error: { code: "database_unavailable", message: "Plant restoration could not be saved or confirmed" } });
+      }
+      finally { client?.release(discard); }
+    };
+    return boardId && configurationCache ? configurationCache.withBoardLock(boardId, restore) : restore();
   });
   app.put<{ Params: { id: string } }>("/internal/plants/:id/watering", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");

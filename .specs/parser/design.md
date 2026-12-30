@@ -309,6 +309,12 @@ reported errors from the parser's diagnostic snapshot only after confirmation.
 `POST /internal/remove-plant` accepts a board ID, moisture sensor ID, and
 matching initialized plant identity. Acknowledgement is required before
 removing the initialized sensor identity and matching diagnostic errors.
+`POST /internal/add-plant` accepts the initialized plant identity, calibration,
+moisture range, and optional pump and valve setup. It acknowledges each
+command, disables watering before reconfiguring an existing sensor (or
+immediately after adding a new one), and does not re-enable watering. A
+configuration change invalidates the watering-enable fingerprint until the
+board is initialized again.
 `POST /internal/watering` accepts the board and plant identities, moisture
 sensor ID, and an enabled flag. Enabling also requires a fingerprint of the
 committed configuration, matching the initialized board configuration, and

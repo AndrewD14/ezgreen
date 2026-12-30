@@ -263,6 +263,43 @@ describe("parser diagnostics API", () =>
     finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
   });
 
+  it("validates fractional plant calibration and optional watering setup", async () =>
+  {
+    const addPlant = vi.fn().mockResolvedValue(undefined);
+    const server = createDiagnosticsServer(secret, () => ({ boards: [], controllerState: null }), { addPlant });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const url = `http://127.0.0.1:${address.port}/internal/add-plant`;
+    const headers = { "x-ezgreen-parser-api-secret": secret, "content-type": "application/json" };
+    const payload = { board: "plant", boardId: "7", plant: 2, plantId: "9", bus: 1, expander: 2,
+      port: 3, dry: 1.25, wet: 3.75, low: 40, high: 70 };
+    const setup = { pump: 5, valve: { id: 6, potSize: 2, plantType: 3, expander: 1, relay: 4 } };
+    const send = (body: object, requestHeaders = headers) =>
+      fetch(url, { method: "POST", headers: requestHeaders, body: JSON.stringify(body) });
+    try
+    {
+      expect((await send(payload, { ...headers, "x-ezgreen-parser-api-secret": "wrong" })).status).toBe(401);
+      expect((await send(payload)).status).toBe(200);
+      expect(addPlant).toHaveBeenLastCalledWith("plant", "7", 2, "9", 1, 2, 3, 1.25, 3.75, 40, 70, undefined);
+      expect((await send({ ...payload, setup })).status).toBe(200);
+      expect(addPlant).toHaveBeenLastCalledWith("plant", "7", 2, "9", 1, 2, 3, 1.25, 3.75, 40, 70, setup);
+      for(const invalid of [
+        { ...payload, dry: 1, wet: 1 + Number.EPSILON },
+        { ...payload, dry: "1.25" }, { ...payload, bus: 1.5 },
+        { ...payload, setup: { pump: 0 } }, { ...payload, setup: { pump: 1, extra: true } },
+        { ...payload, setup: { valve: { ...setup.valve, relay: -1 } } },
+        { ...payload, setup: { valve: { ...setup.valve, extra: 1 } } },
+      ]) expect((await send(invalid)).status).toBe(400);
+      expect(addPlant).toHaveBeenCalledTimes(2);
+    }
+    finally
+    {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("authenticates and validates acknowledged plant removals", async () =>
   {
     const removePlant = vi.fn(async () => {});

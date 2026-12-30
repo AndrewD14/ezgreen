@@ -40,6 +40,29 @@ The target stores and sends UTC times. The parser sets board clocks with UTC
 Website and mobile clients convert between local display/input and UTC.
 Sun-time fetching, day selection, and schedule guards use UTC dates.
 
+`POST /internal/zones` creates a zone for ADMIN or USER. Supply `name`,
+`boardId`, optional `deviceIds`, and all six settings using the same shapes as
+the zone settings endpoint: `cooling`, `heating`, `humidity`,
+`lightThreshold`, `lightInterval`, and `climateInterval`. Supply three
+`schedules`, one each for `temperature`, `humidity`, and `light`; each has a
+`mode` and, for manual mode, UTC `dayStart` and `nightStart` strings such as
+`"07:00"`. Automatic schedules require usable sun times. Automatic controls
+start disabled. Registered devices must be free, enabled, on the same board,
+and not conflict at their sensor ports or actuator relays.
+
+`PUT` or `DELETE /internal/zones/{id}/devices/{deviceId}` assigns or releases
+registered equipment. `DELETE /internal/zones/{id}` releases its devices,
+disables its alarms, and closes its alerts while retaining history. A zone
+used by a window board cannot be deleted until the board is reassigned with
+`PUT /internal/windows/boards/{boardId}/zone` and `{ "zoneId": "..." }`.
+
+Zone hardware changes commit and refresh configuration before requesting a
+full environmental board reinitialization. This can temporarily interrupt
+other zones on that board. `accepted` means reinitialization was requested,
+not that it completed; monitor board initialization status. An unavailable
+board produces a persisted partial failure. The window-zone operation reports
+`written`, not board confirmation.
+
 `POST /internal/zones/{id}/control` sends manual cooling, heating-stage, or
 humidifier commands for an active zone. It requires the updated parser and
 checks the board and zone identities against its initialization snapshot before
@@ -98,14 +121,19 @@ database-outage notice. The parser's separate journal is still needed for
 Controller outages. Linux storage and sustained throughput require deployment
 testing; user configuration staging and board synchronization remain unfinished.
 
-Set `CONTROLLER_ARCHIVE_DIR` to an absolute base directory for data retention.
-The Controller creates a private `table_name/YYYY` directory structure beneath
-it. On the first UTC day of every month, historical rows older than six months
-are moved transactionally from approved append-only tables to matching
-`archive_<table>` tables. In January, May, and September, rows older than one
-year are written as JSON Lines files and removed from the archive only after
-the file has been successfully renamed into place. Repeated runs use UTC
-month keys and do not repeat completed moves or exports.
+Set `CONTROLLER_ARCHIVE_DIR` to an existing absolute base directory for data
+retention. The Controller creates `table_name/YYYY` directories beneath it.
+On the first UTC day of every month, eligible history older than six months
+is moved transactionally to matching `archive_<table>` tables. Open alerts,
+open or unreconciled board errors, current parser status and schedule state,
+board configuration events, and window transition state remain in their
+original tables. In January, May, and September, archived rows older than one
+year are written to uniquely named `<table>-<date>-<id>.jsonl` files. Only the
+exact rows written and synchronized to a new file are deleted. On Linux, file
+and directory synchronization precedes the database commit; Windows does not
+provide the same directory synchronization guarantee. A failure can leave an
+extra export file, but a retry never overwrites it or treats it as proof that
+other rows were saved. Repeated runs use UTC month keys.
 
 The Controller warms an in-memory board configuration cache at startup.
 The authenticated parser route `GET /internal/parser/boards/{id}/configuration`
@@ -285,6 +313,15 @@ stale and do not establish the current connection or initialization state.
 ADMIN diagnostics topic invalidations can prompt a fresh fetch, but delivery
 is best-effort. Last readings, complete error history, and client refresh are
 not yet implemented.
+
+`PUT /internal/admin/boards/{id}/settings` requires ADMIN. Plant boards accept
+`{ "target": "plantInterval", "seconds": 60 }`; plant and environmental
+boards accept `{ "target": "relayExpanders", "serialBus": 1,
+"expanderBoard": 2, "count": 3 }`. Inventory includes the stored interval and
+relay expander settings. The Controller commits and refreshes the board
+configuration before writing; `written` is not board confirmation. A failed
+write is a persisted partial failure. Changes to a plant board invalidate
+the parser's watering-enable guard until the board is reinitialized.
 
 `GET /internal/environment/config` lets ADMIN and USER read stored active
 zones, window-board settings, and alarms in one database snapshot. Zone
@@ -512,8 +549,37 @@ next page with `before=<nextBefore>` and the same status until `nextBefore` is
 null. It returns up to 50 `items` in descending plant ID order. Each item
 includes its ID, name, nullable current `boardId` and `boardName`, the
 `recordedBoard` name stored on the plant, plant number, creation time, and
-nullable deletion time. This is a live list, not a browsing snapshot; plant
-full plant detail, restore, and live refresh are not implemented.
+nullable deletion time. This is a live list, not a browsing snapshot; full
+plant detail is not implemented.
+
+`POST /internal/plants` allows ADMIN and USER to create a plant using `name`,
+`sensorId`, `low`, and `high`. The sensor must be free and calibrated.
+Optional `pumpId` assigns a pump; a valve requires `valveId`, `potSize`, and
+`plantType` together. Equipment must belong to the sensor's board. Watering
+starts disabled. Database changes are committed before board configuration;
+an unconfirmed board operation is reported as a persisted partial failure.
+
+`PUT /internal/plants/{id}/sensor` assigns or replaces an active plant's
+sensor using `{ "sensorId": ... }`. The sensor may be on another board;
+history remains attached to the plant. Saved pump and valve assignments are
+applied when available on the new board. The new sensor starts with watering
+disabled; a previously enabled setting remains pending until explicitly
+reapplied. Reinitialize the board with the committed configuration before
+reapplying watering. Failed board operations or unavailable equipment are
+reported as persisted partial failures.
+
+`POST /internal/plants/{id}/restore` allows ADMIN and USER to restore a
+deleted plant using `{ "sensorId": null }` or a free calibrated sensor's
+database ID. It retains settings and history, and reports unconfirmed board
+operations as partial failures. Restoration without a sensor sends no board
+command. Selected-sensor restoration applies available saved equipment and
+leaves watering disabled on the board; a previously enabled setting remains
+pending until explicitly reapplied.
+
+`DELETE /internal/plants/{id}/sensor` releases an active plant's moisture
+sensor while retaining the plant and its history. It confirms the board
+removal or reports a persisted partial failure. If watering was enabled,
+its synchronization remains pending until explicitly reapplied.
 
 `GET /internal/plants/{id}/moisture-history` returns a rolling 30-day history
 for an active or deleted plant. Readings are paged newest-first, 100 per

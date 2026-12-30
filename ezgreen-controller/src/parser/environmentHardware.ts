@@ -214,69 +214,10 @@ export async function loadEnvironmentConfiguration(
   {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     transaction = true;
-    const hardware = await planEnvironmentHardware(client, boardId);
-    const { rows } = await client.query<ZoneSettingsRow>(`
-      SELECT z.id::text AS id, z.zone_number, z.day_cool_on, z.day_cool_off, z.night_cool_on, z.night_cool_off,
-        z.day_heat_on, z.day_heat_off, z.night_heat_on, z.night_heat_off,
-        z.stage2_temperature_differential, z.stage2_delay_seconds, z.day_humidity_target,
-        z.night_humidity_target, z.light_threshold, z.light_interval_ms::float8 AS light_interval_ms,
-        z.climate_interval_ms::float8 AS climate_interval_ms, z.automatic_cooling, z.automatic_heating,
-        z.automatic_humidity, z.automatic_lighting,
-        (SELECT count(*)::int FROM zone_schedules s WHERE s.zone_id = z.id) AS schedule_count
-      FROM zones z WHERE z.board_id = $1 AND z.deleted_at IS NULL ORDER BY z.zone_number
-    `, [boardId]);
-    const commands = [...hardware.commands];
-    const controls: string[] = [];
-    for(const zone of rows)
-    {
-      const number = zone.zone_number;
-      const zoneId = protocolId(zone.id, "Zone");
-      const value = (item: number | null, name: string): number => {
-        if(item === null || !Number.isFinite(item)) throw new Error(`Missing or invalid ${name} for zone ${number}`);
-        return item;
-      };
-      const enabled = (item: boolean | null, name: string): boolean => {
-        if(typeof item !== "boolean") throw new Error(`Missing ${name} for zone ${number}`);
-        return item;
-      };
-      const dayCoolOn = value(zone.day_cool_on, "day cool-on");
-      const dayCoolOff = value(zone.day_cool_off, "day cool-off");
-      const nightCoolOn = value(zone.night_cool_on, "night cool-on");
-      const nightCoolOff = value(zone.night_cool_off, "night cool-off");
-      const dayHeatOn = value(zone.day_heat_on, "day heat-on");
-      const dayHeatOff = value(zone.day_heat_off, "day heat-off");
-      const nightHeatOn = value(zone.night_heat_on, "night heat-on");
-      const nightHeatOff = value(zone.night_heat_off, "night heat-off");
-      if(dayCoolOn <= dayCoolOff || nightCoolOn <= nightCoolOff ||
-        dayHeatOn >= dayHeatOff || nightHeatOn >= nightHeatOff)
-        throw new Error(`Invalid heating or cooling temperatures for zone ${number}`);
-      if(zone.schedule_count !== 3) throw new Error(`Incomplete schedules for zone ${number}`);
-      commands.push(
-        formatCommand("environment.coolingTemperatures", zoneId, dayCoolOn, dayCoolOff, nightCoolOn, nightCoolOff),
-        formatCommand("environment.heatingTemperatures", zoneId, dayHeatOn, dayHeatOff, nightHeatOn, nightHeatOff,
-          value(zone.stage2_temperature_differential, "stage-2 temperature differential"),
-          value(zone.stage2_delay_seconds, "stage-2 delay")),
-        formatCommand("environment.humidityTargets", zoneId, value(zone.day_humidity_target, "day humidity target"),
-          value(zone.night_humidity_target, "night humidity target")),
-        formatCommand("environment.lightThreshold", zoneId, value(zone.light_threshold, "light threshold")),
-        formatCommand("environment.lightInterval", zoneId, value(zone.light_interval_ms, "light interval")),
-        formatCommand("environment.climateInterval", zoneId, value(zone.climate_interval_ms, "climate interval")),
-      );
-      controls.push(
-        formatCommand("environment.autoCooling", zoneId, enabled(zone.automatic_cooling, "automatic cooling")),
-        formatCommand("environment.autoHeating", zoneId, enabled(zone.automatic_heating, "automatic heating")),
-        formatCommand("environment.autoHumidity", zoneId, enabled(zone.automatic_humidity, "automatic humidity")),
-        formatCommand("environment.autoLighting", zoneId, enabled(zone.automatic_lighting, "automatic lighting")),
-      );
-    }
-    const schedules = await planBoardSchedules(client, boardId, location, now, "initialization");
-    if(schedules.commands.length !== rows.length * 3)
-      throw new Error(`Environmental board ${boardId} has schedules without usable sunrise and sunset`);
-    commands.push(...schedules.commands, ...controls);
+    const plan = await planEnvironmentConfiguration(client, boardId, location, now);
     await client.query("COMMIT");
     transaction = false;
-    return { commands, hardwareNotices: hardware.notices, scheduleNotices: schedules.notices,
-      zoneIdentities: hardware.zoneIdentities };
+    return plan;
   }
   finally
   {
@@ -291,4 +232,71 @@ export async function loadEnvironmentConfiguration(
     }
     client.release(discard);
   }
+}
+
+export async function planEnvironmentConfiguration(
+  client: pg.PoolClient, boardId: string, location: SunTimesSettings | null, now: Date,
+): Promise<EnvironmentConfiguration>
+{
+  const hardware = await planEnvironmentHardware(client, boardId);
+  const { rows } = await client.query<ZoneSettingsRow>(`
+    SELECT z.id::text AS id, z.zone_number, z.day_cool_on, z.day_cool_off, z.night_cool_on, z.night_cool_off,
+      z.day_heat_on, z.day_heat_off, z.night_heat_on, z.night_heat_off,
+      z.stage2_temperature_differential, z.stage2_delay_seconds, z.day_humidity_target,
+      z.night_humidity_target, z.light_threshold, z.light_interval_ms::float8 AS light_interval_ms,
+      z.climate_interval_ms::float8 AS climate_interval_ms, z.automatic_cooling, z.automatic_heating,
+      z.automatic_humidity, z.automatic_lighting,
+      (SELECT count(*)::int FROM zone_schedules s WHERE s.zone_id = z.id) AS schedule_count
+    FROM zones z WHERE z.board_id = $1 AND z.deleted_at IS NULL ORDER BY z.zone_number
+  `, [boardId]);
+  const commands = [...hardware.commands];
+  const controls: string[] = [];
+  for(const zone of rows)
+  {
+    const number = zone.zone_number;
+    const zoneId = protocolId(zone.id, "Zone");
+    const value = (item: number | null, name: string): number => {
+      if(item === null || !Number.isFinite(item)) throw new Error(`Missing or invalid ${name} for zone ${number}`);
+      return item;
+    };
+    const enabled = (item: boolean | null, name: string): boolean => {
+      if(typeof item !== "boolean") throw new Error(`Missing ${name} for zone ${number}`);
+      return item;
+    };
+    const dayCoolOn = value(zone.day_cool_on, "day cool-on");
+    const dayCoolOff = value(zone.day_cool_off, "day cool-off");
+    const nightCoolOn = value(zone.night_cool_on, "night cool-on");
+    const nightCoolOff = value(zone.night_cool_off, "night cool-off");
+    const dayHeatOn = value(zone.day_heat_on, "day heat-on");
+    const dayHeatOff = value(zone.day_heat_off, "day heat-off");
+    const nightHeatOn = value(zone.night_heat_on, "night heat-on");
+    const nightHeatOff = value(zone.night_heat_off, "night heat-off");
+    if(dayCoolOn <= dayCoolOff || nightCoolOn <= nightCoolOff ||
+      dayHeatOn >= dayHeatOff || nightHeatOn >= nightHeatOff)
+      throw new Error(`Invalid heating or cooling temperatures for zone ${number}`);
+    if(zone.schedule_count !== 3) throw new Error(`Incomplete schedules for zone ${number}`);
+    commands.push(
+      formatCommand("environment.coolingTemperatures", zoneId, dayCoolOn, dayCoolOff, nightCoolOn, nightCoolOff),
+      formatCommand("environment.heatingTemperatures", zoneId, dayHeatOn, dayHeatOff, nightHeatOn, nightHeatOff,
+        value(zone.stage2_temperature_differential, "stage-2 temperature differential"),
+        value(zone.stage2_delay_seconds, "stage-2 delay")),
+      formatCommand("environment.humidityTargets", zoneId, value(zone.day_humidity_target, "day humidity target"),
+        value(zone.night_humidity_target, "night humidity target")),
+      formatCommand("environment.lightThreshold", zoneId, value(zone.light_threshold, "light threshold")),
+      formatCommand("environment.lightInterval", zoneId, value(zone.light_interval_ms, "light interval")),
+      formatCommand("environment.climateInterval", zoneId, value(zone.climate_interval_ms, "climate interval")),
+    );
+    controls.push(
+      formatCommand("environment.autoCooling", zoneId, enabled(zone.automatic_cooling, "automatic cooling")),
+      formatCommand("environment.autoHeating", zoneId, enabled(zone.automatic_heating, "automatic heating")),
+      formatCommand("environment.autoHumidity", zoneId, enabled(zone.automatic_humidity, "automatic humidity")),
+      formatCommand("environment.autoLighting", zoneId, enabled(zone.automatic_lighting, "automatic lighting")),
+    );
+  }
+  const schedules = await planBoardSchedules(client, boardId, location, now, "initialization");
+  if(schedules.commands.length !== rows.length * 3)
+    throw new Error(`Environmental board ${boardId} has schedules without usable sunrise and sunset`);
+  commands.push(...schedules.commands, ...controls);
+  return { commands, hardwareNotices: hardware.notices, scheduleNotices: schedules.notices,
+    zoneIdentities: hardware.zoneIdentities };
 }

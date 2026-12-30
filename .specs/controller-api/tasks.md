@@ -40,11 +40,11 @@ work is tracked in [integration-checklist.md](../integration-checklist.md).
 
 ## Milestone 3: Plant, Zone, Window, Alert & Watering Endpoints
 
-- [ ] **CT-040 Plants.** Add, rename, set moisture range, manage sensors,
+- [x] **CT-040 Plants.** Add, rename, set moisture range, manage sensors,
   clear errors, soft-delete, and restore plants with hardware conflict checks.
-- [ ] **CT-043 Zones.** Provide manual controls, automatic flags, settings,
+- [x] **CT-043 Zones.** Provide manual controls, automatic flags, settings,
   and zone and equipment management.
-- [ ] **CT-046 Return windows to automatic.** Save the setting and return
+- [x] **CT-046 Return windows to automatic.** Save the setting and return
   windows to automatic at each day/night transition of the assigned zone.
 - [ ] **CT-048 Boards and devices.** Provide ADMIN board and device
   management, enable/disable, removal, tests, calibration, and board settings.

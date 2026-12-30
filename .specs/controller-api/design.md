@@ -424,7 +424,7 @@ and `before` for ID-descending pages of at most 50, returning `items` and
 `nextBefore`. Items include name, current board ID and name if assigned,
 recorded board name, plant number, creation time, and deletion time. This
 list reflects current database state rather than a fixed browsing snapshot;
-plant detail and restore remain to be implemented.
+plant detail remains to be implemented.
 `PUT /internal/plants/{id}/name` allows either role to rename an active
 plant, trims its nonempty name, and saves it without a board command.
 Deleted and missing plants return 404. A successful rename produces internal
@@ -439,6 +439,29 @@ confirmation. If the board cannot confirm, the plant remains deleted and the
 response reports a persisted partial failure; the next initialization omits the
 deleted plant. Plant-list, plant-detail, dashboard, and changed-alert topics
 refresh after commit.
+
+`POST /internal/plants` creates a plant with a free calibrated sensor, desired
+moisture range, and optional pump and valve setup. Watering starts disabled.
+`PUT /internal/plants/{id}/sensor` assigns or replaces the sensor, including
+across boards, without changing historical reading associations. Board locks
+are acquired in stable order, database changes commit before board commands,
+and failures are reported as persisted partial failures.
+
+`DELETE /internal/plants/{id}/sensor` releases the moisture sensor without
+deleting the plant or its history. It reports an unconfirmed board removal as
+a persisted partial failure. If watering was enabled, synchronization remains
+pending until explicitly reapplied.
+
+`POST /internal/plants/{id}/restore` accepts a free calibrated sensor ID or
+`{"sensorId":null}`, retaining settings and history. A selected sensor can
+belong to another board; it is assigned transactionally and configured after
+commit. Board failures are reported as partial failures. The sensor is
+initialized with watering disabled. Available saved pump and valve assignments
+are applied; unavailable equipment and a previously enabled watering setting
+are reported as needing further synchronization.
+Restoration without a sensor sends no board command.
+Reinitialize the board before explicitly reapplying a previously enabled
+watering setting.
 
 `PUT /internal/plants/{id}/moisture-range` accepts finite `low` and `high`
 percentages from either role, ordered after PostgreSQL REAL rounding and within
@@ -595,6 +618,17 @@ records, returning each board ID, position, HTTP status, and result. It returns
 207 if any result fails and `no_windows` if there are none. Each window is
 committed and confirmed separately; this is not an atomic global change.
 
+Zone creation requires complete settings and schedules and can assign free
+registered equipment transactionally. Automatic controls initially remain
+disabled. Zone equipment assignment, release, and deletion use the board
+configuration lock; deletion retains history, disables alarms, closes open
+zone alerts, and releases equipment. A window board must be reassigned to
+another active zone before its previous zone can be deleted. Window-zone
+reassignment commits and refreshes the window board before writing `sz`.
+Zone hardware changes reinitialize the entire environmental board from its
+committed snapshot. The response reports acceptance rather than confirmed
+initialization, and unavailable boards produce persisted partial failures.
+
 `GET /internal/admin/inventory` returns active boards and devices from one
 database read, with hardware details, direct plant or zone assignments, and
 all active shared-pump assignments. A deleted or missing board sets `noBoard`
@@ -619,6 +653,13 @@ stale or null when no outcome has been received. ADMIN diagnostics
 invalidations prompt clients to fetch another snapshot; delivery is
 best-effort. Last readings, error history, and client refresh remain to be
 implemented.
+
+`PUT /internal/admin/boards/{id}/settings` saves a plant reading interval or
+a plant/environment relay-expander count. It commits under the board lock,
+reloads the snapshot, and sends the matching command. A serial write is
+reported as `written`, not confirmed; a failed write is a persisted partial
+failure. Inventory includes these stored settings. Plant board setting changes
+invalidate the watering-enable fingerprint until reinitialization.
 
 ## Dashboard zones
 

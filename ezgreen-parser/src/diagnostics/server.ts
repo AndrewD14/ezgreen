@@ -1,8 +1,9 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { ParserApiRequestError, type BoardTestResult, type DeviceSnapshot, type ScheduleGuard,
+import { ParserApiRequestError, validPlantWateringSetup, type BoardTestResult, type DeviceSnapshot, type ScheduleGuard,
+  type PlantWateringSetup,
   type WindowModeResult, type WindowMoveResult } from "../collector.js";
-import { validPlantId as validId } from "../sinks/sink.js";
+import { validMoistureCalibration, validPlantId as validId } from "../sinks/sink.js";
 
 export interface DiagnosticsSettings
 {
@@ -54,7 +55,7 @@ export interface ParserApiHandlers
   clearError?: (board: string, boardId: string, command: string, plantId?: string, zone?: number, zoneId?: string) => Promise<void>;
   removePlant?: (board: string, boardId: string, plant: number, plantId: string) => Promise<void>;
   addPlant?: (board: string, boardId: string, plant: number, plantId: string, bus: number, expander: number,
-    port: number, dry: number, wet: number, low: number, high: number) => Promise<void>;
+    port: number, dry: number, wet: number, low: number, high: number, setup?: PlantWateringSetup) => Promise<void>;
   watering?: (board: string, boardId: string, plant: number, plantId: string, enabled: boolean, fingerprint?: string) => Promise<void>;
   maintenance?: (board: string, disabled: boolean, boardId?: string) => Promise<void>;
   resync?: (board: string, boardId: string) => Promise<void>;
@@ -232,7 +233,7 @@ export function createDiagnosticsServer(
       try
       {
         await handlers.addPlant(value.board, value.boardId, value.plant, value.plantId,
-          value.bus, value.expander, value.port, value.dry, value.wet, value.low, value.high);
+          value.bus, value.expander, value.port, value.dry, value.wet, value.low, value.high, value.setup);
         response.writeHead(200);
         response.end(JSON.stringify({ status: "confirmed" }));
       }
@@ -433,17 +434,20 @@ function isWateringRequest(value: unknown): value is {
 
 function isAddPlantRequest(value: unknown): value is {
   board: string; boardId: string; plant: number; plantId: string; bus: number; expander: number; port: number;
-  dry: number; wet: number; low: number; high: number;
+  dry: number; wet: number; low: number; high: number; setup?: PlantWateringSetup;
 }
 {
   if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const request = value as { [key: string]: unknown };
-  const integers = [request.plant, request.bus, request.expander, request.port, request.dry, request.wet];
-  return Object.keys(request).length === 11 &&
+  const integers = [request.plant, request.bus, request.expander, request.port];
+  return Object.keys(request).every((key) =>
+    ["board", "boardId", "plant", "plantId", "bus", "expander", "port", "dry", "wet", "low", "high", "setup"].includes(key)) &&
     isBoardCommand({ board: request.board, boardId: request.boardId, plantId: request.plantId, command: "ap;1;1;1;1;1;2;40;70" }, false) &&
     validId(request.boardId) && validId(request.plantId) &&
     integers.every((item) => typeof item === "number" && Number.isSafeInteger(item) && item >= 0) &&
     typeof request.plant === "number" && request.plant > 0 &&
+    validMoistureCalibration({ dry: request.dry, wet: request.wet }) &&
+    (request.setup === undefined || validPlantWateringSetup(request.setup)) &&
     typeof request.low === "number" && typeof request.high === "number" &&
     Number.isFinite(request.low) && Number.isFinite(request.high) &&
     request.low >= 0 && request.high <= 100 && request.low < request.high;
