@@ -77,7 +77,7 @@ async function main(): Promise<void>
       });
     },
   ) : null;
-  if(!recovery) console.error("[main] PARSER_RECOVERY_DIR not set; failed database writes will be lost");
+  if(!recovery) console.error("[main] PARSER_RECOVERY_DIR not set; events not accepted by the Controller cannot be recovered");
   recovery?.retry();
   let dailyClockTimer: NodeJS.Timeout | null = null;
   const scheduleDailyClockSync = (): void => {

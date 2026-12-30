@@ -303,7 +303,7 @@ and return a successful HTTP status after accepting an event. The current
 record route decodes events with the shared parser protocol and persists them
 through `src/parser/eventStore.ts`. If Controller recovery storage is not
 configured or staging fails, the failure is returned to the parser. Its local
-retry journal remains transitional and handles Controller outages. Controller
+retry journal retains unaccepted events during Controller outages. Controller
 recovery currently covers parser records and these outcome statuses; user changes and subsequent
 configuration reconciliation remain CT-025.
 The parser sends a separate `PARSER_NOTIFICATION_SECRET` in
@@ -322,7 +322,8 @@ Parser, parser API, and website secrets must be independently generated.
 Each parser event carries a stable ID reused when the parser retries an
 uncertain submission. Controller-owned recovery files preserve that ID during
 database replay; transactional receipts deduplicate it and reject reuse with
-different content. The parser does not own recovery files or database receipts.
+different content. The parser may own a recovery journal for unaccepted events,
+but does not own database receipts.
 The board-error database monitor reconciles eligible stored reports
 independently.
 

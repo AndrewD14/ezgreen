@@ -366,16 +366,14 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   local API now exposes Controller/API link status rather than parser database
   state. Initialization phase is exposed. `dfcfg` and
   `cfgok` are retained as the latest reported configuration status.
-- [ ] **PT-075 Remove parser-owned recovery files.** Remove the parser's local
-  recovery journal and queue. During a PostgreSQL outage, the Controller/API
-  durably stages parser events in its own recovery files, acknowledges durable
-  acceptance, and replays events after recovery (PAR-033; CT-025).
-  Progress: event replay now retries Controller/API submissions, but the
-  parser still owns `RecoveryJournal` files. Its journal now reuses an existing
-  staged event ID across retries and restart, rejecting conflicting records
-  and damaged files. Board queues replay independently while preserving each
-  board's order. Remove the journal after the Controller durably accepts or stages
-  each event and owns replay.
+- [ ] **PT-075 Parser event recovery.** Keep a parser-owned durable journal
+  for events the Controller/API cannot accept. Replay with original IDs,
+  timestamps, and captured identities until the Controller commits or durably
+  stages each event (PAR-033; CT-025).
+  Progress: `RecoveryJournal` preserves event IDs across retries and restart,
+  rejecting conflicting records and damaged files. Board queues replay
+  independently while preserving each board's order. Linux storage and
+  sustained-throughput validation remain.
 
 ## 8. Deployment
 
@@ -430,11 +428,16 @@ requests. Database integration tests live in `ezgreen-controller`.
   events survive restart in recovery files, and replay does not duplicate
   accepted events. File or replay failures are reported explicitly.
   Progress: staged readings, restart, and uncertain persistence outcomes are
-  exercised in the Controller-owned integration suite. Target Linux storage,
-  live outage behavior, and sustained throughput remain.
+  exercised in the Controller-owned integration suite. Parser tests also replay
+  an uncertain HTTP submission after restart with its original event ID, board
+  timestamp, receive time, and captured identities. Target Linux storage and
+  sustained throughput remain.
 - [ ] **PT-099** Controller/API down: serial reading and board commands
   continue while failed event submissions are reported without blocking
   other boards.
+  Progress: two simulated boards continue to collect and accept commands
+  while the Controller is unreachable and their readings remain in the parser
+  journal. Physical-board and target-platform validation remain.
 - [ ] **PT-100** Registry changes returned by the Controller/API take effect
   without a restart.
   Progress: a PostgreSQL-backed Controller registration is discovered and

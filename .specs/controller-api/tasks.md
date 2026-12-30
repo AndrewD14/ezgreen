@@ -207,10 +207,10 @@ UTC requirements; CT-054 and the related parser tasks remain open.
 - [ ] **CT-026 Parser database gateway.** Authenticate parser requests to
   Controller endpoints for board-registry/configuration snapshots, event
   submission, and command outcomes. The Controller owns all database
-  reads/writes, event receipts, deduplication, outage files, and post-commit
-  client notifications; parser requests must not expose SQL or generic query
-  execution. The parser must not connect to PostgreSQL or keep database
-  recovery files.
+  reads/writes, event receipts, deduplication, accepted-event outage files, and
+  post-commit client notifications; parser requests must not expose SQL or
+  generic query execution. The parser must not connect to PostgreSQL; it may
+  retain unaccepted events in its own recovery journal.
 
 ## 4. Reads
 

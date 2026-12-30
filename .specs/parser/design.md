@@ -256,11 +256,11 @@ acknowledging a database outage and replays them in board order. Other status
 notifications report board state or the Controller/API link. Refresh delivery
 is best-effort.
 
-The current transition still has a parser-owned `RecoveryJournal` which retries
-events when the Controller/API rejects or cannot accept them. Controller-owned
-outage staging and replay (CT-025) must replace it. If either recovery journal
-is unset, submissions it would have retained can fail without retry. Event IDs
-remain stable across retries for Controller-side receipt deduplication.
+The parser-owned `RecoveryJournal` retains and retries events until the
+Controller/API accepts them; the Controller separately owns recovery for
+accepted events. If either recovery journal is unset, submissions it would
+have retained can fail without retry. Event IDs, board timestamps, receive
+times, and captured identities remain stable across retries.
 Requests use a separate random `PARSER_NOTIFICATION_SECRET` in
 `x-ezgreen-parser-secret` and refuse redirects. Command outcomes are not yet
 submitted through this event path.
@@ -369,20 +369,20 @@ transaction responsibilities.
 The parser requests registry and board-configuration snapshots and submits
 typed readings, diagnostics, and command outcomes over authenticated loopback
 HTTP. It keeps serial collection independent of Controller/API availability
-and does not write database-outage recovery files. The Controller/API
+and may retain unaccepted events in its own recovery journal. The Controller/API
 acknowledges an event only after committing it or durably staging it in its own
-recovery area. It replays staged events with the same stable IDs and reports
-file, capacity, and replay failures to authorized clients.
+recovery area. Both queues preserve stable IDs and report storage and replay
+failures.
 
 The parser requests the sun-time and schedule data needed for board
 initialization and daily updates from the Controller/API. It does not fetch
 sunrise/sunset data from the internet or query storage itself.
 
 **Migration status:** PostgreSQL access, registry/configuration loaders,
-sun-time fetching, and the event store now live in the Controller/API. The
-parser still has a local recovery journal; CT-025 and CT-026 track replacing
-it with Controller-owned durable acceptance and replay. Board configuration
-snapshot delivery is not yet connected.
+sun-time fetching, and the event store now live in the Controller/API. Board
+configuration snapshots are delivered to the parser. Parser and Controller
+recovery journals retain unaccepted and accepted events respectively; CT-025
+and CT-026 track remaining recovery and integration work.
 
 ## Diagnostics and lifecycle
 

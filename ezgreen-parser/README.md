@@ -110,7 +110,7 @@ command outcomes to the Controller/API using a randomly generated
 `PARSER_NOTIFICATION_SECRET` of 32-256 printable ASCII characters without
 spaces. Keep it private and separate from the website secret. Requests use
 `x-ezgreen-parser-secret` and refuse redirects. The Controller/API owns
-database persistence, outage files, and client notifications.
+database persistence, recovery of accepted events, and client notifications.
 
 The optional command and diagnostics API is enabled with `PARSER_API_ENABLED=1`,
 `PARSER_API_PORT` (default 8782), and a random `PARSER_API_SECRET` of 32-256
@@ -128,14 +128,15 @@ Controller/API. A test is rejected as busy while an earlier command reply is
 pending. If an earlier reply times out or cannot be attributed, reconnect the
 board before testing again.
 
-**Outage recovery migration is still in progress.** When configured with its
+**Outage recovery:** When configured with its
 own recovery directory, the Controller can durably stage parser events during
 a PostgreSQL connection outage, including initialization and daily-schedule
-statuses. `PARSER_RECOVERY_DIR` still enables parser-owned retry files when
+statuses. `PARSER_RECOVERY_DIR` enables parser-owned retry files when
 the Controller itself is unreachable; without it those submissions are
 best-effort. Replay preserves each board's event order while submitting
-different boards independently. Keep that journal until the remaining recovery and deployment
-work is complete. WebSocket refresh delivery itself remains best-effort.
+different boards independently, retaining original timestamps and captured
+identities. Recovery deployment validation remains. WebSocket refresh delivery
+itself remains best-effort.
 
 ## Shared protocol
 

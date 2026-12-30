@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +9,11 @@ import { RecoveryJournal } from "../../src/recovery/journal.js";
 import { RecoveryQueue } from "../../src/recovery/queue.js";
 import { decodeRecoveryEvent, type RecoveryEvent } from "../../src/recovery/record.js";
 import { messageKey, parseMessage } from "../../src/serial/serialProtocol.js";
+import { ParserControllerClient } from "../../src/controller/client.js";
+import { ControllerEventSink } from "../../src/controller/eventSink.js";
+import { EventProcessor } from "../../src/notifications/eventProcessor.js";
+import { Collector } from "../../src/collector.js";
+import { Simulator } from "../../src/simulator/simulator.js";
 
 const directories: string[] = [];
 
@@ -476,6 +483,160 @@ describe("recovery records", () =>
           expect(replay).toHaveBeenCalledWith(event);
         }
         finally { await next.close(); }
+      });
+
+      it("replays uncertain Controller submissions after restart with original IDs and timestamps", async () =>
+      {
+        const path = await directory();
+        const received: unknown[] = [];
+        const firstServer = createServer((request) => {
+          const chunks: Buffer[] = [];
+          request.on("data", (chunk: Buffer) => chunks.push(chunk));
+          request.on("end", () => {
+            received.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+            request.socket.destroy();
+          });
+        });
+        firstServer.listen(0, "127.0.0.1");
+        await once(firstServer, "listening");
+        const address = firstServer.address();
+        if(!address || typeof address === "string") throw new Error("Expected TCP address");
+        const client = new ParserControllerClient(`http://127.0.0.1:${address.port}`,
+          "controller-parser-secret-0123456789");
+        const send = async (event: RecoveryEvent): Promise<boolean> => {
+          await client.submitEvent(event);
+          return true;
+        };
+        const journal = await RecoveryJournal.open(path, async () => {});
+        const queue = new RecoveryQueue(journal, send, vi.fn(), 60000);
+        const line = "pm;42;225;0;1700000000";
+        const message = parseMessage(line, "plant");
+        const reading: RecoveryEvent = { id: randomUUID(), type: "reading", record: {
+          device: "board", key: messageKey(message), kind: message.kind, line, message,
+          receivedAt: new Date("2026-01-02T03:04:05.000Z"), plantId: "8", moistureCalibration: { dry: 1, wet: 3 },
+        } };
+        const errorLine = "P007;42";
+        const error = parseMessage(errorLine, "plant");
+        const boardError: RecoveryEvent = { id: randomUUID(), type: "reading", record: {
+          device: "board", key: messageKey(error), kind: error.kind, line: errorLine, message: error,
+          receivedAt: new Date("2026-01-02T03:04:06.000Z"),
+        } };
+        const subsequent = connection();
+        try
+        {
+          await Promise.all([queue.stage(reading), queue.stage(boardError), queue.stage(subsequent)]);
+          await vi.waitFor(() => expect(received).toHaveLength(1));
+          await queue.close();
+          expect((await journal.entries()).map((entry) => entry.event.id)).toEqual([reading.id, boardError.id, subsequent.id]);
+        }
+        finally
+        {
+          await queue.close();
+          await new Promise<void>((resolve, reject) => firstServer.close((error) => error ? reject(error) : resolve()));
+        }
+
+        const offlineJournal = await RecoveryJournal.open(path, async () => {});
+        const offlineReport = vi.fn();
+        const offlineQueue = new RecoveryQueue(offlineJournal, send, offlineReport, 60000);
+        try
+        {
+          offlineQueue.retry();
+          await vi.waitFor(() => expect(offlineReport).toHaveBeenCalledOnce());
+          expect((await offlineJournal.entries()).map((entry) => entry.event.id)).toEqual([reading.id, boardError.id, subsequent.id]);
+        }
+        finally { await offlineQueue.close(); }
+
+        const replayed: unknown[] = [];
+        const restoredServer = createServer((request, response) => {
+          const chunks: Buffer[] = [];
+          request.on("data", (chunk: Buffer) => chunks.push(chunk));
+          request.on("end", () => {
+            replayed.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ accepted: true, changed: false, notificationsHandled: true, persistence: "staged" }));
+          });
+        });
+        restoredServer.listen(address.port, "127.0.0.1");
+        await once(restoredServer, "listening");
+        const restored = await RecoveryJournal.open(path, async () => {});
+        const next = new RecoveryQueue(restored, send, vi.fn(), 60000);
+        try
+        {
+          next.retry();
+          await vi.waitFor(async () => expect(await restored.entries()).toHaveLength(0));
+          expect(replayed).toHaveLength(3);
+          expect(replayed[0]).toEqual(received[0]);
+          expect(replayed[0]).toMatchObject({
+            eventId: reading.id, type: "reading", record: {
+              receivedAt: "2026-01-02T03:04:05.000Z", plantId: "8",
+              message: { timestamp: 1700000000 }, moistureCalibration: { dry: 1, wet: 3 },
+            },
+          });
+          expect(replayed[1]).toMatchObject({ eventId: boardError.id, record: {
+            receivedAt: "2026-01-02T03:04:06.000Z", message: { kind: "error", code: "P007" },
+          } });
+          expect(replayed[2]).toMatchObject({ eventId: subsequent.id, type: "connection" });
+        }
+        finally
+        {
+          await next.close();
+          await new Promise<void>((resolve, reject) => restoredServer.close((error) => error ? reject(error) : resolve()));
+        }
+      });
+
+      it("continues collecting and sending commands on both boards while the Controller is down", async () =>
+      {
+        const unavailable = createServer();
+        unavailable.listen(0, "127.0.0.1");
+        await once(unavailable, "listening");
+        const address = unavailable.address();
+        if(!address || typeof address === "string") throw new Error("Expected TCP address");
+        await new Promise<void>((resolve, reject) => unavailable.close((error) => error ? reject(error) : resolve()));
+        const simulator = new Simulator([
+          { name: "first", type: "plant", port: 0 }, { name: "second", type: "plant", port: 0 },
+        ], 0, 100000);
+        await simulator.start();
+        const client = new ParserControllerClient(`http://127.0.0.1:${address.port}`,
+          "controller-parser-secret-0123456789");
+        const processor = new EventProcessor(new ControllerEventSink(client), { send: async () => {} });
+        const journal = await RecoveryJournal.open(await directory(), async () => {});
+        const report = vi.fn();
+        const queue = new RecoveryQueue(journal, async (event) => {
+          if(event.type !== "reading") throw new Error("Unexpected event");
+          return processor.reading(event.record, event.id);
+        }, report, 60000);
+        const collector = new Collector({
+          simulatorEnabled: true, discoveryIntervalMs: 100000,
+          configs: simulator.boards.map((board) => ({ name: board.config.name, boardType: "plant" as const,
+            port: `sim://127.0.0.1:${board.port}`, baudRate: 1000000 })),
+        });
+        const failures: unknown[] = [];
+        collector.on("reading", (record) => {
+          if(record.message.kind === "plantMoisture")
+            void queue.stage({ id: randomUUID(), type: "reading", record }).catch((error: unknown) => failures.push(error));
+        });
+        try
+        {
+          await collector.start();
+          await vi.waitFor(() => expect(collector.snapshot().every((board) => board.status === "connected")).toBe(true));
+          simulator.boards[0].send("pm;1;225;0;1700000000");
+          simulator.boards[1].send("pm;2;250;0;1700000001");
+          await vi.waitFor(async () => expect(await journal.entries()).toHaveLength(2));
+          await vi.waitFor(() => expect(processor.controllerLinkState).toBe("disconnected"));
+          await collector.command("first", "pt;30");
+          await collector.command("second", "pt;45");
+          await vi.waitFor(() => {
+            expect(simulator.boards[0].commandHistory().commands.map((entry) => entry.line)).toContain("pt;30");
+            expect(simulator.boards[1].commandHistory().commands.map((entry) => entry.line)).toContain("pt;45");
+          });
+          expect(failures).toEqual([]);
+        }
+        finally
+        {
+          await collector.stop();
+          await queue.close();
+          await simulator.stop();
+        }
       });
 
       it("reports replay corruption and preserves the file", async () =>
