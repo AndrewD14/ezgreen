@@ -90,7 +90,7 @@ describe("controller parser diagnostics", () =>
   {
     let confirmed = true;
     const message = { kind: "windowAutomatic" as const, frontOpen: false, frontClose: false,
-      sideOpen: true, sideClose: true, topOpen: false, topClose: false, timestamp: 123 };
+      sideOpen: true, sideClose: true, topOpen: false, topClose: false };
     const windowMode = vi.fn(async () => confirmed
       ? { status: "confirmed" as const, message }
       : { status: "unconfirmed" as const, written: 1, writeUncertain: true, reason: "operation_failed" as const });
@@ -155,7 +155,7 @@ describe("controller parser diagnostics", () =>
   {
     let response: "accepted" | "mode" | "movement" = "accepted";
     const message = { kind: "windowAutomatic" as const, frontOpen: false, frontClose: false,
-      sideOpen: true, sideClose: true, topOpen: false, topClose: false, timestamp: 123 };
+      sideOpen: true, sideClose: true, topOpen: false, topClose: false };
     const windowMove = vi.fn(async () => response === "accepted"
       ? { status: "accepted" as const, message }
       : response === "mode"

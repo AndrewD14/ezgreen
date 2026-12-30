@@ -15,6 +15,7 @@ describe("parseMessage", () =>
   });
 
   it.each([
+    ["cs;4321;7", { kind: "sensorTest", sensor: 7, value: 43.21 }],
     ["gw;1;725;123", { kind: "waterLevel", sensor: 1, value: 7.25, timestamp: 123 }],
     ["gh;1;5512;123", { kind: "humidity", sensor: 1, value: 55.12, timestamp: 123 }],
     ["gl;1;15025;123", { kind: "light", sensor: 1, value: 150.25, timestamp: 123 }],
@@ -24,6 +25,7 @@ describe("parseMessage", () =>
     ["gL;1;30025;123", { kind: "zoneLight", zone: 1, value: 300.25, timestamp: 123 }],
     ["zF;1;on;123", { kind: "zoneFan", zone: 1, state: "on", timestamp: 123 }],
     ["zH;1;off;123", { kind: "zoneHumidifier", zone: 1, state: "off", timestamp: 123 }],
+    ["zL;1;on;123", { kind: "zoneLightState", zone: 1, state: "on", timestamp: 123 }],
   ])("parses documented reading %s", (line, expected) =>
   {
     expect(parseMessage(line)).toEqual(expected);
@@ -49,11 +51,11 @@ describe("parseMessage", () =>
     expect(parseMessage("wc;f;o;123")).toEqual({
       kind: "windowState", position: "front", state: "open", timestamp: 123,
     });
-    expect(parseMessage("wc;1;0;true;false;1;0;123")).toEqual({
+    expect(parseMessage("wc;1;0;true;false;1;0")).toEqual({
       kind: "windowAutomatic", frontOpen: true, frontClose: false, sideOpen: true,
-      sideClose: false, topOpen: true, topClose: false, timestamp: 123,
+      sideClose: false, topOpen: true, topClose: false,
     });
-    for(const line of ["wc;f;o;123;extra", "wc;1;0;1;0;1;2;123", "wc;1;0;1;0;1;0"])
+    for(const line of ["wc;f;o;123;extra", "wc;1;0;1;0;1;2", "wc;1;0;1;0;1;0;123"])
     {
       expect(parseMessage(line).kind).toBe("unknown");
     }
@@ -90,11 +92,14 @@ describe("parseMessage", () =>
     ["dF;1;2;3;4;5", "fan", [2, 3, 4, 5]],
     ["dT;1;2;3;4;5;6;7;8;9", "heater", [2, 3, 4, 5, 6, 7, 8, 9]],
     ["dH;1;2;3;4;5", "humidifier", [2, 3, 4, 5]],
-    ["dh;1;s;2;3;4;5;4;4", "humidityTempSensor", ["s", 2, 3, 4, 5, "4", "4"]],
+    ["dh;1;s;2;3;4;5;44", "humidityTempSensor", ["s", 2, 3, 4, 5, "44"]],
+    ["dh;1;d;2;3;4;5;", "humidityTempSensor", ["d", 2, 3, 4, 5, ""]],
     ["dL;1;2;3;4;5", "light", [2, 3, 4, 5]],
+    ["dl;1;2;3;4;5;44", "luminositySensor", [2, 3, 4, 5, "44"]],
   ])("parses device information %s with typed fields", (line, device, fields) =>
   {
-    expect(parseMessage(line)).toEqual({ kind: "deviceInfo", device, id: 1, fields });
+    expect(parseMessage(line, device === "luminositySensor" ? "environment" : undefined))
+      .toEqual({ kind: "deviceInfo", device, id: 1, fields });
   });
 
   it("uses the board type to distinguish the two dl reply forms", () =>
@@ -102,16 +107,16 @@ describe("parseMessage", () =>
     expect(parseMessage("dl;1;2;3;4;120;310", "plant")).toEqual({
       kind: "deviceInfo", device: "waterLevelSensor", id: 1, fields: [2, 3, 4, 1.2, 3.1],
     });
-    expect(parseMessage("dl;1;2;3;4;5;4;4", "environment")).toEqual({
-      kind: "deviceInfo", device: "luminositySensor", id: 1, fields: [2, 3, 4, 5, "4", "4"],
+    expect(parseMessage("dl;1;2;3;4;5;44", "environment")).toEqual({
+      kind: "deviceInfo", device: "luminositySensor", id: 1, fields: [2, 3, 4, 5, "44"],
     });
     for(const [line, board] of [
       ["dl;1;2;3;4;120;310", undefined],
       ["dl;1;2;3;4;120;310", "environment"],
       ["dl;1;2;3;4;5;4;4", "plant"],
       ["dp;1;bad;5000", "plant"],
-      ["dh;1;s;2;3;4;5;44;4", "environment"],
-      ["dh;1;s;2;3;4;5;\x07;4", "environment"],
+      ["dh;1;s;2;3;4;5;444", "environment"],
+      ["dh;1;s;2;3;4;5;\x07", "environment"],
       ["U101;bad\0command", "plant"],
     ] as const)
     {

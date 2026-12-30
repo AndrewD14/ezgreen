@@ -63,7 +63,7 @@ export async function claimWindowAutomaticTransitions(
         AND w.enabled AND NOT w.maintenance_disabled
         AND wb.return_to_automatic AND wb.updated_at <= $2::timestamptz
         AND ws.updated_at <= $2::timestamptz AND (NOT ws.automatic_open OR NOT ws.automatic_close)
-        AND z.id = $3::bigint AND z.zone_number = $4 AND z.deleted_at IS NULL
+        AND z.id = $3::bigint AND z.deleted_at IS NULL
         AND e.id = $5::bigint AND e.name = $6 AND e.board_type = 'environment'
         AND e.enabled AND NOT e.maintenance_disabled AND e.deleted_at IS NULL
         AND $2::timestamptz <= now()
@@ -71,7 +71,7 @@ export async function claimWindowAutomaticTransitions(
           SELECT 1 FROM parser_schedule_observations o
           WHERE o.board_id = e.id AND o.generation = $7::uuid AND o.observed_at <= $2::timestamptz
             AND o.current_temperatures @> jsonb_build_array(jsonb_build_object(
-              'zone', $4::integer, 'zoneId', $3::text, 'dayStart', $8::integer, 'nightStart', $9::integer))
+              'zone', $4::bigint, 'zoneId', $3::text, 'dayStart', $8::integer, 'nightStart', $9::integer))
             AND NOT EXISTS (
               SELECT 1 FROM parser_schedule_observations other
               WHERE other.board_id = o.board_id AND other.generation = o.generation

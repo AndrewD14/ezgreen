@@ -5,6 +5,7 @@ export type ScheduleMode = "automatic" | "manual";
 
 export class ZoneScheduleAssignmentChanged extends Error {}
 export class ZoneScheduleTimesRequired extends Error {}
+export class ZoneScheduleProtocolIdInvalid extends Error {}
 
 export async function saveZoneSchedule(
   pool: pg.Pool, zoneId: string, boardId: string | null, type: ScheduleType, mode: ScheduleMode,
@@ -18,11 +19,14 @@ export async function saveZoneSchedule(
   {
     await client.query("BEGIN");
     transaction = true;
-    const zone = (await client.query<{ boardId: string | null; number: number }>(`
-      SELECT board_id AS "boardId", zone_number AS number FROM zones
+    const zone = (await client.query<{ boardId: string | null; id: string }>(`
+      SELECT board_id AS "boardId", id::text AS id FROM zones
       WHERE id = $1::bigint AND deleted_at IS NULL FOR UPDATE
     `, [zoneId])).rows[0];
     if(!zone || zone.boardId !== boardId) throw new ZoneScheduleAssignmentChanged("Zone or board assignment changed");
+    const protocolId = Number(zone.id);
+    if(!/^[1-9]\d*$/.test(zone.id) || !Number.isSafeInteger(protocolId))
+      throw new ZoneScheduleProtocolIdInvalid("Zone ID cannot be represented by the serial protocol");
     const previous = (await client.query<{ day: string | null; night: string | null }>(`
       SELECT manual_day_start::text AS day, manual_night_start::text AS night
       FROM zone_schedules WHERE zone_id = $1::bigint AND schedule_type = $2
@@ -39,7 +43,7 @@ export async function saveZoneSchedule(
     `, [zoneId, type, mode, day, night]);
     await client.query("COMMIT");
     transaction = false;
-    return zone.number;
+    return protocolId;
   }
   finally
   {

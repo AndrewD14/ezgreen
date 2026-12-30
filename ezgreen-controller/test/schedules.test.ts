@@ -36,6 +36,20 @@ describe("schedule planning", () =>
     });
   });
 
+  it("uses database zone IDs on commands while retaining local zone numbers in notices", () =>
+  {
+    const schedule: ZoneSchedule = {
+      zone: 1002, noticeZone: 7, type: "temperature", mode: "automatic",
+      manualDayStart: null, manualNightStart: null,
+    };
+    expect(planSchedules([schedule], [sunDay("2026-05-09", 6, 20)], now, "daily")).toEqual({
+      commands: [],
+      notices: [{ zone: 7, type: "temperature", message: expect.stringContaining("No usable") }],
+    });
+    expect(planSchedules([schedule], [sunDay("2026-05-10", 6, 20)], now, "daily").commands)
+      .toEqual(["Tt;1002;6;17;20;42\n"]);
+  });
+
   it("uses the most recent usable earlier day on initialization and reports the fallback", () =>
   {
     const days = [

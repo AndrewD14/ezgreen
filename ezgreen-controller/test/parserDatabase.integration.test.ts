@@ -124,7 +124,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       const applied = await client.query("SELECT version FROM schema_migrations ORDER BY version");
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }, { version: "027" }, { version: "028" }, { version: "029" }, { version: "030" }, { version: "031" }, { version: "032" }, { version: "033" }, { version: "034" }, { version: "035" }, { version: "036" }, { version: "037" }]);
+      expect(applied.rows).toEqual([{ version: "001" }, { version: "002" }, { version: "003" }, { version: "004" }, { version: "005" }, { version: "006" }, { version: "007" }, { version: "008" }, { version: "009" }, { version: "010" }, { version: "011" }, { version: "012" }, { version: "013" }, { version: "014" }, { version: "015" }, { version: "016" }, { version: "017" }, { version: "018" }, { version: "019" }, { version: "020" }, { version: "021" }, { version: "022" }, { version: "023" }, { version: "024" }, { version: "025" }, { version: "026" }, { version: "027" }, { version: "028" }, { version: "029" }, { version: "030" }, { version: "031" }, { version: "032" }, { version: "033" }, { version: "034" }, { version: "035" }, { version: "036" }, { version: "037" }, { version: "038" }]);
       const defaultPlant = await client.query(`INSERT INTO plants (name, device, plant)
         VALUES ('default-watering', 'default-watering-board', 1) RETURNING watering_enabled`);
       expect(defaultPlant.rows).toEqual([{ watering_enabled: false }]);
@@ -526,8 +526,8 @@ describe.skipIf(!enabled)("database migrations", () =>
       const devices = await pool.query(`
         INSERT INTO devices (name, device_type, board_id, device_number, serial_bus, expander_board, port, relay,
                              calibration_low, calibration_high, assigned_plant_id, enabled)
-        VALUES ('moisture', 'moisture_sensor', $1, NULL, 1, 2, 3, NULL, 1, 3, $2, true),
-               ('valve', 'valve', $1, NULL, 1, 2, NULL, 5, NULL, NULL, $2, true),
+        VALUES ('valve', 'valve', $1, NULL, 1, 2, NULL, 5, NULL, NULL, $2, true),
+               ('moisture', 'moisture_sensor', $1, NULL, 1, 2, 3, NULL, 1, 3, $2, true),
                ('pump', 'water_pump', $1, 7, 1, 2, NULL, 6, NULL, NULL, NULL, true),
                ('water', 'water_level_sensor', $1, 8, 1, 2, 4, NULL, NULL, NULL, NULL, true),
                ('disabled water', 'water_level_sensor', $1, 9, 1, 2, 5, NULL, NULL, NULL, NULL, false),
@@ -535,12 +535,14 @@ describe.skipIf(!enabled)("database migrations", () =>
         RETURNING id, name
       `, [boardId, plantId(1), plantId(2)]);
       const pumpId: string = devices.rows.find((row) => row.name === "pump").id;
+      const sensorId = Number(devices.rows.find((row) => row.name === "moisture").id);
+      expect(sensorId).not.toBe(1);
       await pool.query("INSERT INTO plant_water_pumps (plant_id, pump_device_id) VALUES ($1, $2)", [plantId(1), pumpId]);
       const plan = await loadPlantConfiguration(pool, boardId);
       expect(plan.commands).toEqual([
-        "re;1;2;4\n", "pt;60\n", "ap;1;1;2;3;1;3;40;70\n",
+        "re;1;2;4\n", "pt;60\n", `ap;${sensorId};1;2;3;1;3;40;70\n`,
       ]);
-      expect(plan.moistureIdentities).toEqual([{ plant: 1, plantId: plantId(1) }]);
+      expect(plan.moistureIdentities).toEqual([{ plant: sensorId, plantId: plantId(1) }]);
       expect(plan.notices).toEqual([{ plant: 2, message: expect.stringContaining("No enabled moisture sensor") }]);
       const simulator = new Simulator([{ name: "plant-plan", type: "plant", port: 0 }], 0);
       await simulator.start();
@@ -556,7 +558,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         expect(lines.some((line) => line.startsWith("U101;"))).toBe(false);
         expect(simulator.boards[0].plantConfiguration()).toEqual({
           intervalSeconds: 60, expanders: [{ serialBus: 1, board: 2, count: 4 }],
-          plants: [{ number: 1, watering: null, valve: null }],
+          plants: [{ number: sensorId, watering: null, valve: null }],
         });
       }
       finally
@@ -566,19 +568,19 @@ describe.skipIf(!enabled)("database migrations", () =>
         await simulator.stop();
       }
       await pool.query("UPDATE plants SET moisture_low = 45 WHERE id = $1", [plantId(1)]);
-      expect((await loadPlantConfiguration(pool, boardId)).commands).toContain("ap;1;1;2;3;1;3;45;70\n");
+      expect((await loadPlantConfiguration(pool, boardId)).commands).toContain(`ap;${sensorId};1;2;3;1;3;45;70\n`);
       await pool.query("UPDATE devices SET enabled = false WHERE id = $1", [pumpId]);
       const missingPump = await loadPlantConfiguration(pool, boardId);
-      expect(missingPump.commands).toContain("ap;1;1;2;3;1;3;45;70\n");
+      expect(missingPump.commands).toContain(`ap;${sensorId};1;2;3;1;3;45;70\n`);
       expect(missingPump.commands.some((command) => /^(?:aW|aw|pv|pe);/.test(command))).toBe(false);
       expect(missingPump.notices).not.toContainEqual({ plant: 1, message: expect.stringContaining("watering") });
-      expect(missingPump.moistureIdentities).toEqual([{ plant: 1, plantId: plantId(1) }]);
+      expect(missingPump.moistureIdentities).toEqual([{ plant: sensorId, plantId: plantId(1) }]);
       await pool.query("UPDATE devices SET enabled = true WHERE id = $1", [pumpId]);
       await pool.query("UPDATE devices SET assigned_plant_id = NULL WHERE name = 'orphan sensor'");
       await pool.query("UPDATE devices SET assigned_plant_id = $1 WHERE name = 'moisture'", [plantId(2)]);
       const reassigned = await loadPlantConfiguration(pool, boardId);
-      expect(reassigned.moistureIdentities).toEqual([{ plant: 2, plantId: plantId(2) }]);
-      expect(plan.moistureIdentities).toEqual([{ plant: 1, plantId: plantId(1) }]);
+      expect(reassigned.moistureIdentities).toEqual([{ plant: sensorId, plantId: plantId(2) }]);
+      expect(plan.moistureIdentities).toEqual([{ plant: sensorId, plantId: plantId(1) }]);
       await pool.query("UPDATE devices SET assigned_plant_id = $1 WHERE name = 'moisture'", [plantId(1)]);
       await pool.query("UPDATE devices SET calibration_low = NULL WHERE name = 'moisture'");
       await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("dry calibration");
@@ -588,7 +590,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         VALUES ('duplicate water', 'water_level_sensor', $1, 8, 1, 2, 9)
       `, [boardId]);
       expect((await loadPlantConfiguration(pool, boardId)).commands)
-        .toContain("ap;1;1;2;3;1;3;45;70\n");
+        .toContain(`ap;${sensorId};1;2;3;1;3;45;70\n`);
       await pool.query("UPDATE devices SET deleted_at = now() WHERE name = 'duplicate water'");
       await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [boardId]);
       await expect(loadPlantConfiguration(pool, boardId)).rejects.toThrow("unavailable");
@@ -610,6 +612,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         VALUES ('window-plan', 'window', 'window-plan-port', 1000000) RETURNING id`)).rows[0].id;
       const zone: string = (await pool.query(`INSERT INTO zones (name, zone_number)
         VALUES ('window-plan-zone', 4) RETURNING id`)).rows[0].id;
+      const zoneProtocolId = Number(zone);
       await expect(loadWindowConfiguration(pool, board)).rejects.toThrow("no saved configuration");
       await pool.query("INSERT INTO window_boards (board_id, zone_id, return_to_automatic) VALUES ($1, $2, true)", [board, zone]);
       await expect(loadWindowConfiguration(pool, board)).rejects.toThrow("No window settings");
@@ -617,7 +620,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         VALUES ($1, 'side', false, true, 85, 75), ($1, 'front', true, false, 80, 70)`, [board]);
       const plan = await loadWindowConfiguration(pool, board);
       expect(plan.commands).toEqual([
-        "sz;4\n", "st;f;80;70\n", "st;s;85;75\n",
+        `sz;${zoneProtocolId}\n`, "st;f;80;70\n", "st;s;85;75\n",
         "am;f;o;1\n", "am;f;c;0\n", "am;s;o;0\n", "am;s;c;1\n",
       ]);
       const simulator = new Simulator([{ name: "window-plan", type: "window", port: 0 }], 0);
@@ -632,7 +635,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         socket.write(plan.commands.join("") + "sa\n");
         await vi.waitFor(() => expect(lines.some((line) => line.startsWith("wc;1;0;0;1;"))).toBe(true));
         expect(simulator.boards[0].windowConfiguration()).toEqual({
-          zone: 4, temperatures: { f: { open: 80, close: 70 }, s: { open: 85, close: 75 } },
+          zone: zoneProtocolId, temperatures: { f: { open: 80, close: 70 }, s: { open: 85, close: 75 } },
         });
         expect(lines.some((line) => line.startsWith("U101;") || line.startsWith("W001"))).toBe(false);
       }
@@ -667,6 +670,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         VALUES ('environment-plan', 'environment', '/dev/environment-plan', 1000000) RETURNING id`)).rows[0].id;
       const zone = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
         VALUES ('environment-zone', $1, 3) RETURNING id`, [board])).rows[0].id;
+      const zoneProtocolId = Number(zone);
       await pool.query(`INSERT INTO board_relay_expanders (board_id, serial_bus, expander_board, relay_count)
         VALUES ($1, 1, 2, 8)`, [board]);
       await pool.query(`INSERT INTO devices
@@ -687,13 +691,23 @@ describe.skipIf(!enabled)("database migrations", () =>
           ('plan-cht', 'humidity_temperature_sensor', $1, $2, 2, 1, 2, 2, 'cht832x', '0x44'),
           ('plan-sht', 'humidity_temperature_sensor', $1, $2, 3, 1, 2, 3, 'sht45', '45'),
           ('plan-lum', 'luminosity_sensor', $1, $2, 1, 1, 2, 4, NULL, '23')`, [board, zone]);
+      const devices = await pool.query<{ name: string; id: string }>(
+        "SELECT name, id::text AS id FROM devices WHERE name LIKE 'plan-%'",
+      );
+      const deviceId = (name: string): number => Number(devices.rows.find((row) => row.name === name)?.id);
       const plan = await loadEnvironmentHardware(pool, board);
-      expect(plan.zoneIdentities).toEqual([{ zone: 3, zoneId: zone }]);
+      expect(plan.zoneIdentities).toEqual([{ zone: zoneProtocolId, zoneId: zone }]);
       expect(plan.commands).toEqual([
-        "re;1;2;8\n", "az;3\n", "aF;1;3;1;2;3\n", "aH;2;3;1;2;4\n",
-        "aL;3;3;1;2;5\n", "aT;4;2;3;1;2;6;1;2;7\n", "aT;5;1;3;1;2;8;0;0;0\n",
-        "ah;1;d;3;1;2;1\n", "ah;2;c;3;1;2;2;4;4\n",
-        "ah;3;s;3;1;2;3;4;5\n", "al;1;3;1;2;4;2;3\n",
+        "re;1;2;8\n", `az;${zoneProtocolId}\n`,
+        `aF;${deviceId("plan-fan")};${zoneProtocolId};1;2;3\n`,
+        `aH;${deviceId("plan-humidifier")};${zoneProtocolId};1;2;4\n`,
+        `aL;${deviceId("plan-light")};${zoneProtocolId};1;2;5\n`,
+        `aT;${deviceId("plan-heater")};2;${zoneProtocolId};1;2;6;1;2;7\n`,
+        `aT;${deviceId("plan-one-stage")};1;${zoneProtocolId};1;2;8;0;0;0\n`,
+        `ah;${deviceId("plan-dht")};d;${zoneProtocolId};1;2;1\n`,
+        `ah;${deviceId("plan-cht")};c;${zoneProtocolId};1;2;2;4;4\n`,
+        `ah;${deviceId("plan-sht")};s;${zoneProtocolId};1;2;3;4;5\n`,
+        `al;${deviceId("plan-lum")};${zoneProtocolId};1;2;4;2;3\n`,
       ]);
       expect(plan.notices).toEqual([
         { device: "plan-missing-board", message: expect.stringContaining("not configured") },
@@ -712,6 +726,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       await pool.query(`INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start)
         VALUES ($1, 'temperature', 'automatic', NULL, NULL),
           ($1, 'humidity', 'manual', '07:15', '20:45'), ($1, 'light', 'manual', '08:00', '21:00')`, [zone]);
+      await pool.query("UPDATE zones SET light_interval_ms = 30000 WHERE id = $1", [zone]);
       await expect(loadEnvironmentConfiguration(pool, board, { lat: 1, lng: 2 }, new Date(2026, 4, 10, 12)))
         .rejects.toThrow("without usable sunrise and sunset");
       await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
@@ -721,10 +736,10 @@ describe.skipIf(!enabled)("database migrations", () =>
       const full = await loadEnvironmentConfiguration(pool, board, { lat: 1, lng: 2 }, new Date(2026, 4, 10, 12));
       expect(full.commands).toEqual([
         ...plan.commands,
-        "sC;3;80;75;78;73\n", "sH;3;65;70;60;65;2;30\n", "sM;3;55;60\n",
-        "sD;3;150\n", "zl;3;4294967296\n", "zt;3;2000\n",
-        "Ht;3;7;15;20;45\n", "sL;3;8;0;21;0\n", "Tt;3;6;20;20;40\n",
-        "ec;3;1\n", "eh;3;0\n", "eH;3;1\n", "eL;3;0\n",
+        `sC;${zoneProtocolId};80;75;78;73\n`, `sH;${zoneProtocolId};65;70;60;65;2;30\n`, `sM;${zoneProtocolId};55;60\n`,
+        `sD;${zoneProtocolId};150\n`, `zl;${zoneProtocolId};30000\n`, `zt;${zoneProtocolId};2000\n`,
+        `Ht;${zoneProtocolId};7;15;20;45\n`, `sL;${zoneProtocolId};8;0;21;0\n`, `Tt;${zoneProtocolId};6;20;20;40\n`,
+        `ec;${zoneProtocolId};1\n`, `eh;${zoneProtocolId};0\n`, `eH;${zoneProtocolId};1\n`, `eL;${zoneProtocolId};0\n`,
       ]);
       expect(full.hardwareNotices).toEqual(plan.notices);
       expect(full.zoneIdentities).toEqual(plan.zoneIdentities);
@@ -744,7 +759,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       try
       {
         const consistent = await loadEnvironmentConfiguration(pool, board, { lat: 1, lng: 2 }, new Date(2026, 4, 10, 12));
-        expect(consistent.commands).toContain("sC;3;80;75;78;73\n");
+        expect(consistent.commands).toContain(`sC;${zoneProtocolId};80;75;78;73\n`);
       }
       finally
       {
@@ -752,8 +767,8 @@ describe.skipIf(!enabled)("database migrations", () =>
         querySpy.mockRestore();
       }
       expect((await loadEnvironmentConfiguration(pool, board, { lat: 1, lng: 2 }, new Date(2026, 4, 10, 12))).commands)
-        .toContain("sC;3;82;75;78;73\n");
-      expect(full.commands).toContain("sC;3;80;75;78;73\n");
+        .toContain(`sC;${zoneProtocolId};82;75;78;73\n`);
+      expect(full.commands).toContain(`sC;${zoneProtocolId};80;75;78;73\n`);
       const failures: { board: string; error: unknown }[] = [];
       const cache = new BoardConfigurationCache(pool, { lat: 1, lng: 2 }, (name, error) => failures.push({ board: name, error }));
       const today = new Date(2026, 4, 10, 12);
@@ -764,32 +779,32 @@ describe.skipIf(!enabled)("database migrations", () =>
         new Date(2026, 4, 10, 6, 35), new Date(2026, 4, 10, 20, 45),
       ]);
       const cached = await cache.get(board, today);
-      expect(cached.commands).toContain("sC;3;82;75;78;73\n");
-      expect(cached.commands).toContain("Tt;3;6;35;20;45\n");
+      expect(cached.commands).toContain(`sC;${zoneProtocolId};82;75;78;73\n`);
+      expect(cached.commands).toContain(`Tt;${zoneProtocolId};6;35;20;45\n`);
       expect(cached.notices.some((notice) => notice.includes("2026-05-09"))).toBe(false);
       cached.commands.length = 0;
       await pool.query("UPDATE zones SET day_cool_on = 83 WHERE id = $1", [zone]);
-      expect((await cache.get(board, today)).commands).toContain("sC;3;82;75;78;73\n");
+      expect((await cache.get(board, today)).commands).toContain(`sC;${zoneProtocolId};82;75;78;73\n`);
       const unavailable = vi.spyOn(pool, "connect").mockRejectedValueOnce(
         Object.assign(new Error("database unavailable"), { code: "ECONNREFUSED" }),
       );
       const stale = await cache.get(board, tomorrow);
       unavailable.mockRestore();
       expect(stale.staleSchedule).toBe(true);
-      expect(stale.commands).toContain("sC;3;82;75;78;73\n");
+      expect(stale.commands).toContain(`sC;${zoneProtocolId};82;75;78;73\n`);
       expect(failures).toContainEqual({ board: "environment-plan", error: expect.any(Error) });
       const invalid = vi.spyOn(pool, "connect").mockRejectedValueOnce(new Error("invalid configuration"));
       await expect(cache.get(board, tomorrow)).rejects.toThrow("invalid configuration");
       invalid.mockRestore();
       const refreshed = await cache.get(board, tomorrow);
       expect(refreshed.staleSchedule).toBe(false);
-      expect(refreshed.commands).toContain("sC;3;83;75;78;73\n");
+      expect(refreshed.commands).toContain(`sC;${zoneProtocolId};83;75;78;73\n`);
       await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [board]);
       cache.maintenance(board, true);
       await expect(cache.get(board, tomorrow)).rejects.toThrow("unavailable");
       await pool.query("UPDATE boards SET maintenance_disabled = false WHERE id = $1", [board]);
       cache.maintenance(board, false);
-      expect((await cache.get(board, tomorrow)).commands).toContain("sC;3;83;75;78;73\n");
+      expect((await cache.get(board, tomorrow)).commands).toContain(`sC;${zoneProtocolId};83;75;78;73\n`);
       const afterTomorrow = new Date(2026, 4, 12, 12);
       const reloadConnect = vi.spyOn(pool, "connect");
       const concurrent = await Promise.all([cache.get(board, afterTomorrow), cache.get(board, afterTomorrow)]);
@@ -826,13 +841,13 @@ describe.skipIf(!enabled)("database migrations", () =>
       finally { releaseMutation(); }
       await Promise.all([mutation, queued]);
       expect(order).toEqual(["first", "second"]);
-      expect((await blocked).commands).toContain("sC;3;84;75;78;73\n");
+      expect((await blocked).commands).toContain(`sC;${zoneProtocolId};84;75;78;73\n`);
       await cache.withBoardLock(board, async (refresh) => {
         await pool.query("UPDATE zones SET day_cool_on = 83 WHERE id = $1", [zone]);
         await refresh(afterTomorrow);
       });
       await expect(cache.withBoardLock(board, async () => { throw new Error("rollback"); })).rejects.toThrow("rollback");
-      expect((await cache.get(board, afterTomorrow)).commands).toContain("sC;3;83;75;78;73\n");
+      expect((await cache.get(board, afterTomorrow)).commands).toContain(`sC;${zoneProtocolId};83;75;78;73\n`);
       let releaseRead!: () => void;
       let readStarted!: () => void;
       const readEntered = new Promise<void>((resolve) => { readStarted = resolve; });
@@ -891,15 +906,19 @@ describe.skipIf(!enabled)("database migrations", () =>
       try
       {
         await once(socket, "connect");
-        socket.write(full.commands.join("") + "di;F;1\ndi;T;4\ndi;T;5\ndi;h;2\ndi;l;1\ndn\n");
+        socket.write(full.commands.join("") +
+          `di;F;${deviceId("plan-fan")}\ndi;T;${deviceId("plan-heater")}\ndi;T;${deviceId("plan-one-stage")}` +
+          `\ndi;h;${deviceId("plan-cht")}\ndi;l;${deviceId("plan-lum")}\ndn\n`);
         await vi.waitFor(() => expect(lines).toContain("cfgok"));
-        expect(lines).toContain("dF;1;1;2;3;3");
-        expect(lines).toContain("dT;4;2;3;1;2;6;1;2;7");
-        expect(lines).toContain("dT;5;1;3;1;2;8;0;0;0");
-        expect(lines).toContain("dh;2;c;1;2;2;3;4;4");
-        expect(lines).toContain("dl;1;1;2;4;3;2;3");
+        await vi.waitFor(() =>
+          expect(lines).toContain(`dl;${deviceId("plan-lum")};1;2;4;${zoneProtocolId};23`));
+        expect(lines).toContain(`dF;${deviceId("plan-fan")};1;2;3;${zoneProtocolId}`);
+        expect(lines).toContain(`dT;${deviceId("plan-heater")};2;${zoneProtocolId};1;2;6;1;2;7`);
+        expect(lines).toContain(`dT;${deviceId("plan-one-stage")};1;${zoneProtocolId};1;2;8;0;0;0`);
+        expect(lines).toContain(`dh;${deviceId("plan-cht")};c;1;2;2;${zoneProtocolId};44`);
+        expect(lines).toContain(`dl;${deviceId("plan-lum")};1;2;4;${zoneProtocolId};23`);
         expect(simulator.boards[0].environmentZoneSettings()).toContainEqual(
-          { zone: 3, type: "lightInterval", values: [4294967296] },
+          { zone: zoneProtocolId, type: "lightInterval", values: [30000] },
         );
         expect(simulator.boards[0].environmentSchedules()).toHaveLength(3);
         expect(simulator.boards[0].environmentAutomaticControls()).toHaveLength(4);
@@ -938,12 +957,12 @@ describe.skipIf(!enabled)("database migrations", () =>
         liveCollector.on("dailyScheduleStatus", (event) => { void processor.status(processor.dailyScheduleStatus(event)); });
         await liveCollector.start();
         await vi.waitFor(() => expect(liveCollector?.snapshot()[0].initialization).toBe("initialized"));
-        liveSimulator.boards[0].send("gZ;3;7200;1");
-        liveSimulator.boards[0].send("gH;3;5500;1");
-        liveSimulator.boards[0].send("gL;3;50000;1");
-        liveSimulator.boards[0].send("zF;3;on;1");
-        liveSimulator.boards[0].send("zT;3;1;on;1");
-        liveSimulator.boards[0].send("zH;3;off;1");
+        liveSimulator.boards[0].send(`gZ;${zoneProtocolId};7200;1`);
+        liveSimulator.boards[0].send(`gH;${zoneProtocolId};5500;1`);
+        liveSimulator.boards[0].send(`gL;${zoneProtocolId};50000;1`);
+        liveSimulator.boards[0].send(`zF;${zoneProtocolId};on;1`);
+        liveSimulator.boards[0].send(`zT;${zoneProtocolId};1;on;1`);
+        liveSimulator.boards[0].send(`zH;${zoneProtocolId};off;1`);
         await vi.waitFor(() => {
           const readings = liveCollector?.snapshot()[0].readings ?? [];
           for(const kind of ["zoneTemperature", "zoneHumidity", "zoneLight", "zoneFan", "zoneHeat", "zoneHumidifier"])
@@ -967,12 +986,12 @@ describe.skipIf(!enabled)("database migrations", () =>
             .toMatchObject({ changed: true, persistence: "committed" });
         }
         expect((await pool.query(`SELECT zone_id FROM equipment_state_readings
-          WHERE board_id = $1 AND zone_number = 3 ORDER BY id`, [board])).rows)
+          WHERE board_id = $1 AND zone_number = $2 ORDER BY id`, [board, zoneProtocolId])).rows)
           .toEqual([{ zone_id: zone }, { zone_id: zone }, { zone_id: zone }]);
         const history = liveSimulator.boards[0].commandHistory().commands.map((entry) => entry.line);
         expect(history[0]).toMatch(/^ts;/);
-        expect(history).toContain("sC;3;83;75;78;73");
-        expect(history).toContain("Tt;3;6;35;20;45");
+        expect(history).toContain(`sC;${zoneProtocolId};83;75;78;73`);
+        expect(history).toContain(`Tt;${zoneProtocolId};6;35;20;45`);
         expect(history).not.toContain("aF;9;3;1;2;6");
         expect(history.at(-1)).toBe("dn");
         const now = new Date();
@@ -985,18 +1004,18 @@ describe.skipIf(!enabled)("database migrations", () =>
         ]);
         await liveCollector.syncDailySchedules();
         expect(liveSimulator.boards[0].commandHistory().commands.slice(history.length).map((entry) => entry.line))
-          .toEqual(["Tt;3;5;45;21;15"]);
+          .toEqual([`Tt;${zoneProtocolId};5;45;21;15`]);
         await vi.waitFor(async () => {
           const observations = await pool.query(`SELECT component, temperatures FROM parser_schedule_observations
             WHERE board_id = $1 ORDER BY observed_at`, [board]);
           expect(observations.rows).toContainEqual({ component: "initialization",
-            temperatures: [{ zone: 3, zoneId: zone, dayStart: 395, nightStart: 1245 }] });
+            temperatures: [{ zone: zoneProtocolId, zoneId: zone, dayStart: 395, nightStart: 1245 }] });
           expect(observations.rows).toContainEqual({ component: "dailySchedule",
-            temperatures: [{ zone: 3, zoneId: zone, dayStart: 345, nightStart: 1275 }] });
+            temperatures: [{ zone: zoneProtocolId, zoneId: zone, dayStart: 345, nightStart: 1275 }] });
           const current = await pool.query(`SELECT current_temperatures FROM parser_schedule_observations
             WHERE board_id = $1 AND generation = $2::uuid`, [board, liveCollector?.snapshot()[0].scheduleGeneration]);
           expect(current.rows).toContainEqual({
-            current_temperatures: [{ zone: 3, zoneId: zone, dayStart: 345, nightStart: 1275 }],
+            current_temperatures: [{ zone: zoneProtocolId, zoneId: zone, dayStart: 345, nightStart: 1275 }],
           });
         });
         const generation = liveCollector.snapshot()[0].scheduleGeneration;
@@ -1008,7 +1027,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         };
         expect(await liveTemperatureSchedule(pool, scheduleBoard)).toMatchObject({
           board: "environment-plan", boardId: board, generation,
-          temperatures: [{ zone: 3, zoneId: zone, dayStart: 345, nightStart: 1275 }],
+          temperatures: [{ zone: zoneProtocolId, zoneId: zone, dayStart: 345, nightStart: 1275 }],
         });
         expect(await liveTemperatureSchedule(pool, { ...scheduleBoard, scheduleGeneration: randomUUID() })).toBeNull();
         expect(await liveTemperatureSchedule(pool, { ...scheduleBoard, device: "replacement" })).toBeNull();
@@ -1072,14 +1091,14 @@ describe.skipIf(!enabled)("database migrations", () =>
         expect((await send({ ...dailyFailure, message: "different" })).statusCode).toBe(409);
         const dailySuccess = { ...dailyFailure, eventId: randomUUID(), state: "updated", message: null,
           at: "2030-01-01T00:00:01.000Z", scheduleObservation: { boardId: board,
-            temperatures: [{ zone: 3, zoneId: zone, dayStart: 300, nightStart: 1200 }] } };
+            temperatures: [{ zone: zoneProtocolId, zoneId: zone, dayStart: 300, nightStart: 1200 }] } };
         expect((await send(dailySuccess)).statusCode).toBe(200);
         expect((await send(dailySuccess)).statusCode).toBe(200);
         expect((await send({ ...dailySuccess, eventId: randomUUID(), boardId: "9223372036854775807",
           scheduleObservation: { ...dailySuccess.scheduleObservation, boardId: "9223372036854775807" } })).statusCode).toBe(409);
         expect((await send({ ...dailySuccess, eventId: randomUUID(),
           scheduleObservation: { ...dailySuccess.scheduleObservation, temperatures: [
-            { zone: 3, zoneId: zone, dayStart: 1440, nightStart: 1200 },
+            { zone: zoneProtocolId, zoneId: zone, dayStart: 1440, nightStart: 1200 },
           ] } })).statusCode).toBe(400);
         expect((await pool.query(`SELECT count(*)::int AS count FROM parser_schedule_observations WHERE event_id = $1`,
           [dailySuccess.eventId])).rows[0].count).toBe(1);
@@ -1123,9 +1142,11 @@ describe.skipIf(!enabled)("database migrations", () =>
       await pool.query("UPDATE devices SET i2c_address = 'invalid' WHERE name = 'plan-cht'");
       await expect(loadEnvironmentHardware(pool, board)).rejects.toThrow("I2C address");
       await pool.query("UPDATE devices SET i2c_address = '44' WHERE name = 'plan-cht'");
-      await pool.query(`INSERT INTO devices (name, device_type, board_id, assigned_zone_id, device_number, serial_bus, expander_board, relay)
-        VALUES ('plan-duplicate', 'fan', $1, $2, 1, 1, 2, 9)`, [board, zone]);
-      await expect(loadEnvironmentHardware(pool, board)).rejects.toThrow("Duplicate fan number 1");
+      const duplicate = await pool.query(`INSERT INTO devices
+        (name, device_type, board_id, assigned_zone_id, device_number, serial_bus, expander_board, relay)
+        VALUES ('plan-duplicate', 'fan', $1, $2, 1, 1, 2, 9) RETURNING id`, [board, zone]);
+      expect((await loadEnvironmentHardware(pool, board)).commands).toContain(
+        `aF;${Number(duplicate.rows[0].id)};${zoneProtocolId};1;2;9\n`);
       await pool.query("UPDATE devices SET deleted_at = now() WHERE name = 'plan-duplicate'");
       await pool.query("UPDATE boards SET maintenance_disabled = true WHERE id = $1", [board]);
       await expect(loadEnvironmentHardware(pool, board)).rejects.toThrow("unavailable");
@@ -1681,7 +1702,7 @@ describe.skipIf(!enabled)("database migrations", () =>
     try
     {
       await pool.query("INSERT INTO boards (name, board_type, port_path, baud_rate) VALUES ('window-test', 'window', 'test-window-port', 1000000)");
-      for(const line of ["wc;s;c;123", "wc;1;0;0;1;1;1;124"])
+      for(const line of ["wc;s;c;123", "wc;1;0;0;1;1;1"])
       {
         const message = parseMessage(line);
         await sink.reading({
@@ -1697,7 +1718,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       expect(position.rows).toEqual([{ position: "side", state: "closed", device_time: "123" }]);
       expect(automatic.rows).toEqual([{
         front_open: true, front_close: false, side_open: false, side_close: true,
-        top_open: true, top_close: true, device_time: "124",
+        top_open: true, top_close: true, device_time: null,
       }]);
     }
     finally
@@ -1736,20 +1757,20 @@ describe.skipIf(!enabled)("database migrations", () =>
         FROM equipment_state_readings e JOIN boards b ON b.id = e.board_id
         WHERE b.name = 'equipment-test' ORDER BY e.device_time`);
       expect(equipment.rows).toEqual([
-        { zone_number: 2, equipment: "fan", state: "on", stage: null, device_time: "125" },
-        { zone_number: 2, equipment: "heater", state: "on", stage: 2, device_time: "126" },
-        { zone_number: 2, equipment: "heater", state: "off", stage: null, device_time: "127" },
-        { zone_number: 2, equipment: "humidifier", state: "off", stage: null, device_time: "128" },
+        { zone_number: "2", equipment: "fan", state: "on", stage: null, device_time: "125" },
+        { zone_number: "2", equipment: "heater", state: "on", stage: 2, device_time: "126" },
+        { zone_number: "2", equipment: "heater", state: "off", stage: null, device_time: "127" },
+        { zone_number: "2", equipment: "humidifier", state: "off", stage: null, device_time: "128" },
       ]);
       const water = await pool.query(`SELECT w.sensor_number, w.value, w.device_time
         FROM water_level_readings w JOIN boards b ON b.id = w.board_id WHERE b.name = 'water-test'`);
-      expect(water.rows).toEqual([{ sensor_number: 4, value: 7.25, device_time: "129" }]);
+      expect(water.rows).toEqual([{ sensor_number: "4", value: 7.25, device_time: "129" }]);
       const info = await pool.query(`SELECT d.reply_type, d.source_number, d.fields, d.raw_line
         FROM device_information_replies d JOIN boards b ON b.id = d.board_id WHERE b.name = 'equipment-test' ORDER BY d.id`);
       expect(info.rows).toEqual([{
-        reply_type: "fan", source_number: 3, fields: [1, 2, 3, 2], raw_line: "dF;3;1;2;3;2",
+        reply_type: "fan", source_number: "3", fields: [1, 2, 3, 2], raw_line: "dF;3;1;2;3;2",
       }, {
-        reply_type: "zone", source_number: 1,
+        reply_type: "zone", source_number: "1",
         fields: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 90, 80, 90, 80, 67, 70, 67, 70, 5, 600, 0, 0,
           false, false, false, 0, false],
         raw_line: "dZ;1;0;0;0;0;0;0;0;0;0;0;0;0;0;9000;8000;9000;8000;6700;7000;6700;7000;500;600;0;0;0;0;0;0;0",
@@ -1933,9 +1954,9 @@ describe.skipIf(!enabled)("database migrations", () =>
       const water = await pool.query(`SELECT w.sensor_number, w.value, w.device_time FROM water_level_readings w
         JOIN boards b ON b.id = w.board_id WHERE b.name = 'dedup-test' ORDER BY w.device_time`);
       expect(water.rows).toEqual([
-        { sensor_number: 1, value: 7, device_time: "2" }, { sensor_number: 1, value: 8, device_time: "4" },
-        { sensor_number: 1, value: 8, device_time: "5" }, { sensor_number: 2, value: 8, device_time: "6" },
-        { sensor_number: 1, value: 8, device_time: "7" },
+        { sensor_number: "1", value: 7, device_time: "2" }, { sensor_number: "1", value: 8, device_time: "4" },
+        { sensor_number: "1", value: 8, device_time: "5" }, { sensor_number: "2", value: 8, device_time: "6" },
+        { sensor_number: "1", value: 8, device_time: "7" },
       ]);
       const errors = await pool.query("SELECT COUNT(*)::int AS count FROM device_errors WHERE device = 'dedup-test'");
       expect(errors.rows).toEqual([{ count: 2 }]);
@@ -2154,8 +2175,8 @@ describe.skipIf(!enabled)("database migrations", () =>
       await collector.send("e2e:plant", formatCommand("plant.addPlant", 1, 1, 1, 1, 1.2, 3.1, 40, 70).slice(0, -1));
       await collector.send("e2e:plant", formatCommand("plant.done").slice(0, -1));
       await vi.waitFor(async () => {
-        const readings = await pool.query("SELECT plant, value FROM plant_moisture WHERE device = 'e2e:plant'");
-        expect(readings.rows).toEqual([{ plant: 1, value: 2.25 }]);
+        const readings = await pool.query("SELECT plant, sensor_id, value FROM plant_moisture WHERE device = 'e2e:plant'");
+        expect(readings.rows).toEqual([{ plant: null, sensor_id: "1", value: 2.25 }]);
       });
       const response = await fetch(`http://127.0.0.1:${simulator.port}/boards/e2e%3Aplant/action`, {
         method: "POST", headers: { "content-type": "application/json" },
@@ -2164,7 +2185,7 @@ describe.skipIf(!enabled)("database migrations", () =>
       expect(response.status).toBe(200);
       await vi.waitFor(async () => {
         const errors = await pool.query("SELECT code, plant FROM device_errors WHERE device = 'e2e:plant'");
-        expect(errors.rows).toEqual([{ code: "P007", plant: 1 }]);
+        expect(errors.rows).toEqual([{ code: "P007", plant: null }]);
       });
       await vi.waitFor(() => {
         expect(notifications.some((event) => event.type === "change" && event.board === "e2e:plant" && event.kind === "plantMoisture")).toBe(true);

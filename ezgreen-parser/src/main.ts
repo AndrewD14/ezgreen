@@ -129,6 +129,8 @@ async function main(): Promise<void>
       clearError: (board, boardId, command, plantId, zone, zoneId) =>
         collector.clearBoardError(board, boardId, command, plantId, zone, zoneId),
       removePlant: (board, boardId, plant, plantId) => collector.removePlant(board, boardId, plant, plantId),
+      addPlant: (board, boardId, plant, plantId, bus, expander, port, dry, wet, low, high) =>
+        collector.addPlant(board, boardId, plant, plantId, bus, expander, port, dry, wet, low, high),
       maintenance: (board, disabled, boardId) => collector.maintenance(board, disabled, boardId),
       windowMode: (board, boardId, position, automatic, guard) => collector.windowMode(board, boardId, position, automatic, guard),
       windowMove: (board, boardId, position, action) => collector.windowMove(board, boardId, position, action),

@@ -145,6 +145,23 @@ replay. A board sees the moisture sensor ID, not a plant ID. Removing or
 reassigning a sensor must not make delayed or historical readings belong to
 a different plant.
 
+`plant_moisture.plant` remains the historical board-local plant number;
+migration 038 adds nullable `sensor_id` for the database moisture-sensor ID.
+New readings store the captured plant association in `plant_id` and sensor ID
+in `sensor_id`. If the parser has no captured association, both `plant` and
+`plant_id` remain null rather than inferring a plant from current assignments.
+Existing rows are not backfilled or reinterpreted. The same migration adds
+`device_errors.plant_sensor_id`; new plant-board errors store their wire sensor
+ID there and leave the legacy `plant` field null. It also permits null
+`window_automatic_readings.device_time` because `sa` has no board timestamp;
+`received_at` remains the Controller-side observation time.
+Environmental and window command IDs are database zone/device IDs; local zone
+numbers remain separate for history and display. PostgreSQL `BIGINT` IDs are
+converted only after checking that they fit the serial protocol's safe integer
+range. New environment error targets are marked as database IDs, while the
+migration defaults historical errors to unmarked so a legacy local number is
+never treated as a current database identity.
+
 The target stores and sends UTC timestamps and schedule times. The parser sends
 UTC `ts` on connection and at 06:00 UTC; automatic temperature schedules use
 `Tt` to send sunrise and sunset to each environmental zone. Website and
@@ -531,7 +548,8 @@ unimplemented.
 
 `POST /internal/windows/{boardId}/read-automatic` allows ADMIN and USER to
 request `sa` from an active configured window board. It returns the board's
-six reported automatic flags and board timestamp, or the parser's board-error,
+six reported automatic flags and Controller receive time (the `sa` reply has
+no board timestamp), or the parser's board-error,
 timeout, or disconnect outcome. The expected board ID is checked by the parser.
 The response describes the board's reply at that moment, not a persisted
 setting or a guarantee of later state. This read does not change window mode.

@@ -28,7 +28,7 @@ describe("simulator transport", () =>
       createInterface({ input: socket }).on("line", (line) => {
         lines.push(line);
         if(line === "am;f;c;1" || line === "am;s;o;1" || line === "am;s;c;1") socket.write("ok\n");
-        if(line === "sa") socket.write("ok\nwc;1;1;0;0;0;0;123\n");
+        if(line === "sa") socket.write("ok\nwc;1;1;0;0;0;0\n");
       });
     });
     const collector = new Collector({ simulatorEnabled: true, discoveryIntervalMs: 60000,
@@ -114,7 +114,7 @@ describe("simulator transport", () =>
       createInterface({ input: socket }).on("line", (line) => {
         lines.push(line);
         if(line.startsWith("am;")) socket.write("ok\n");
-        if(line === "sa") socket.write(mismatch ? "ok\nwc;1;1;0;0;0;0;123\n" : "ok\nwc;0;0;0;0;0;0;123\n");
+        if(line === "sa") socket.write(mismatch ? "ok\nwc;1;1;0;0;0;0\n" : "ok\nwc;0;0;0;0;0;0\n");
       });
     });
     const collector = new Collector({ simulatorEnabled: true, discoveryIntervalMs: 60000, initializationTimeoutMs: 500,
@@ -645,7 +645,7 @@ describe("simulator transport", () =>
           if(hold) hold = false;
           else socket.write("ok\n");
         }
-        else if(line === "sa") socket.write("ok\nwc;1;1;0;0;0;0;123\n");
+        else if(line === "sa") socket.write("ok\nwc;1;1;0;0;0;0\n");
       });
       socket.write("ready\n");
     });
@@ -1231,7 +1231,7 @@ describe("simulator transport", () =>
       [peer] = await connected;
       const received = vi.fn();
       peer!.on("data", received);
-      for(const command of ["aw;1;1;2;3", "aW;1;1;2;3", "pe;1;1", "pv;1;1;1;1;1;1", "ca;1;2;3;o"])
+      for(const command of ["aw;1;1;2;3;1;2", "aW;1;1;2;3", "pe;1;1", "pv;1;1;1;1;1;1", "ca;1;2;3;o"])
         await expect(collector.command("board", command)).rejects.toMatchObject({ code: "unavailable" });
       for(const command of ["sw;1", "di;w;1", "di;W;1", "di;v;1", "di;V;1"])
         await expect(collector.test("board", command)).rejects.toMatchObject({ code: "unavailable" });
@@ -1390,12 +1390,12 @@ describe("simulator transport", () =>
       await collector.start();
       [peer] = await connected;
       for(const [command, response, status, kind] of [
-        ["sh;7;9", "ok\ngh;7;5500;42\n", "reply", "humidity"],
-        ["st;7;9", "ok\ngt;7;7200;42\n", "reply", "temperature"],
-        ["sl;7;9", "ok\ngl;7;50000;42\n", "reply", "light"],
-        ["sh;7;9", "E013;7\n", "boardError", "error"],
-        ["st;7;9", "E024;7\n", "boardError", "error"],
-        ["sl;7;9", "E025;7\n", "boardError", "error"],
+        ["sh;7", "ok\ngh;7;5500;42\n", "reply", "humidity"],
+        ["st;7", "ok\ngt;7;7200;42\n", "reply", "temperature"],
+        ["sl;7", "ok\ngl;7;50000;42\n", "reply", "light"],
+        ["sh;7", "E013;7\n", "boardError", "error"],
+        ["st;7", "E024;7\n", "boardError", "error"],
+        ["sl;7", "E025;7\n", "boardError", "error"],
       ] as const)
       {
         const written = once(peer, "data");
@@ -1407,12 +1407,12 @@ describe("simulator transport", () =>
       let received = false;
       collector.on("reading", (record) => { if(record.message.kind === "temperature") received = true; });
       const written = once(peer, "data");
-      await collector.command("board", "st;7;9");
+      await collector.command("board", "st;7");
       await written;
       peer.write("ok\ngt;7;7200;42\n");
       await vi.waitFor(() => expect(received).toBe(true));
       const nextWritten = once(peer, "data");
-      const nextTest = collector.test("board", "st;7;9");
+      const nextTest = collector.test("board", "st;7");
       await nextWritten;
       peer.write("ok\ngt;7;7200;42\n");
       await expect(nextTest).resolves.toMatchObject({ status: "reply", message: { kind: "temperature", sensor: 7 } });

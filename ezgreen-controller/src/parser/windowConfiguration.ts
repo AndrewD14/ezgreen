@@ -22,10 +22,10 @@ export async function loadWindowConfiguration(pool: pg.Pool, boardId: string): P
     transaction = true;
     const board = (await client.query<{
       board_type: string; enabled: boolean; maintenance_disabled: boolean; deleted_at: Date | null;
-      zone_number: number | null; zone_deleted_at: Date | null; configured: boolean;
+      zoneId: string | null; zone_deleted_at: Date | null; configured: boolean;
     }>(`
       SELECT b.board_type, b.enabled, b.maintenance_disabled, b.deleted_at,
-        z.zone_number, z.deleted_at AS zone_deleted_at, wb.board_id IS NOT NULL AS configured
+        z.id::text AS "zoneId", z.deleted_at AS zone_deleted_at, wb.board_id IS NOT NULL AS configured
       FROM boards b LEFT JOIN window_boards wb ON wb.board_id = b.id
       LEFT JOIN zones z ON z.id = wb.zone_id WHERE b.id = $1
     `, [boardId])).rows[0];
@@ -40,10 +40,13 @@ export async function loadWindowConfiguration(pool: pg.Pool, boardId: string): P
       FROM window_settings WHERE board_id = $1
       ORDER BY CASE position WHEN 'front' THEN 1 WHEN 'side' THEN 2 ELSE 3 END
     `, [boardId]);
-    if(board.zone_number === null || board.zone_deleted_at)
+    if(board.zoneId === null || board.zone_deleted_at)
       throw new Error("No active zone is assigned to this window board");
+    const zoneId = Number(board.zoneId);
+    if(!/^[1-9]\d*$/.test(board.zoneId) || !Number.isSafeInteger(zoneId))
+      throw new Error("Assigned zone ID cannot be represented by the serial protocol");
     if(settings.rows.length === 0) throw new Error("No window settings are configured");
-    const plan: WindowConfiguration = { commands: [formatCommand("window.zone", board.zone_number)] };
+    const plan: WindowConfiguration = { commands: [formatCommand("window.zone", zoneId)] };
     for(const setting of settings.rows)
     {
       const position = positions[setting.position];

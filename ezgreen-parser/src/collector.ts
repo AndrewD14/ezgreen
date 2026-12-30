@@ -330,7 +330,7 @@ export class Collector extends EventEmitter<CollectorEvents>
         initialization.moistureCalibrations.clear();
         initialization.moistureLocations.clear();
       }
-      else if(parsed.name === "plant.calibrateMoisture") initialization.moistureCalibrations.clear();
+      else if(parsed.name === "plant.testMoistureSensor") initialization.moistureCalibrations.clear();
       else if(parsed.name === "plant.addPlant" || (parsed.name === "plant.updatePlant" && expectedPlantId === undefined) ||
         parsed.name === "plant.removePlant")
       {
@@ -902,6 +902,63 @@ export class Collector extends EventEmitter<CollectorEvents>
       state.identities.delete(plant);
       state.moistureCalibrations.delete(plant);
       state.moistureLocations.delete(plant);
+      const errors = this.errorsByDevice.get(name);
+      for(const [key, record] of errors ?? [])
+        if(record.message.kind === "error" && record.message.scope === "plant" && record.message.plant === plant)
+          errors?.delete(key);
+    }
+    catch(error)
+    {
+      if(sending) this.failInitialization(name, state, error);
+      throw error;
+    }
+    finally
+    {
+      if(this.dailyUpdates.get(name) === update) this.dailyUpdates.delete(name);
+      finish();
+    }
+  }
+
+  async addPlant(
+    name: string, boardId: string, plant: number, plantId: string, bus: number, expander: number, port: number,
+    dry: number, wet: number, low: number, high: number,
+  ): Promise<void>
+  {
+    const config = this.configs.find((item) => item.name === name);
+    const device = this.devices.get(name);
+    const state = this.initialization.get(name);
+    const validValues = Number.isSafeInteger(plant) && plant > 0 && plantId.length > 0 &&
+      [bus, expander, port].every((value) => Number.isSafeInteger(value) && value >= 0) &&
+      validMoistureCalibration({ dry, wet }) && Number.isFinite(low) && Number.isFinite(high) &&
+      low >= 0 && high <= 100 && low < high;
+    const matches = (): boolean => this.running && config?.boardType === "plant" && validValues &&
+      this.devices.get(name) === device && this.initialization.get(name) === state &&
+      state?.status === "initialized" && state.device === device && state.boardId === boardId &&
+      this.configs.find((item) => item.name === name)?.boardId === boardId &&
+      (!state.identities.has(plant) || state.identities.get(plant) === plantId) &&
+      !this.maintenanceDisabled.has(name);
+    if(!device?.isOpen || !state || !matches())
+      throw new ParserApiRequestError("unavailable", "Initialized plant target is unavailable");
+    if(this.dailyUpdates.has(name) || this.scheduleGuards.has(name) || this.tests.has(name))
+      throw new ParserApiRequestError("busy", "Another board operation is in progress");
+    let finish!: () => void;
+    const update = { done: new Promise<void>((resolve) => { finish = resolve; }) };
+    this.dailyUpdates.set(name, update);
+    let sending = false;
+    try
+    {
+      const receipts = this.receipts.get(name);
+      if(!receipts || receipts.device !== device) throw new Error("Board command receipts are unavailable");
+      await this.waitForReceipts(name, receipts);
+      if(!matches()) throw new Error("Board or plant identity changed");
+      const command = state.identities.has(plant)
+        ? formatCommand("plant.updatePlant", plant, bus, expander, port, dry, wet, low, high)
+        : formatCommand("plant.addPlant", plant, bus, expander, port, dry, wet, low, high);
+      sending = true;
+      await this.initializationExchange(name, state, command, "acknowledged", false, matches);
+      state.identities.set(plant, plantId);
+      state.moistureCalibrations.set(plant, { dry, wet });
+      state.moistureLocations.set(plant, { bus, expander, port });
       const errors = this.errorsByDevice.get(name);
       for(const [key, record] of errors ?? [])
         if(record.message.kind === "error" && record.message.scope === "plant" && record.message.plant === plant)
@@ -1696,7 +1753,6 @@ function deferredWateringCommand(command: ParsedCommand): boolean
     case "plant.addWaterLevelSensor":
     case "plant.addPump":
     case "plant.actuator":
-    case "plant.calibrateWaterLevel":
     case "plant.watering":
     case "plant.valve":
     case "plant.removeValve":
@@ -1720,6 +1776,12 @@ function testReplyMatcher(command: ParsedCommand): ((message: ParsedMessage) => 
   let errorMatches: (error: ErrorMessage) => boolean = () => false;
   switch(command.name)
   {
+    case "plant.testMoistureSensor":
+    case "plant.testWaterLevelSensor":
+      responseKey = `sensorTest:${command.args[3]}`;
+      errorMatches = (error) => error.scope === "plant" &&
+        (String(error.plant) === command.args[3] || String(error.targetId) === command.args[3]);
+      break;
     case "plant.readPlant":
       responseKey = `plantMoisture:${first}`;
       errorMatches = (error) => error.scope === "plant" && error.plant === first;

@@ -53,6 +53,8 @@ export interface ParserApiHandlers
   schedule?: (board: string, boardId: string, zoneId: string, command: string, day: string) => Promise<void>;
   clearError?: (board: string, boardId: string, command: string, plantId?: string, zone?: number, zoneId?: string) => Promise<void>;
   removePlant?: (board: string, boardId: string, plant: number, plantId: string) => Promise<void>;
+  addPlant?: (board: string, boardId: string, plant: number, plantId: string, bus: number, expander: number,
+    port: number, dry: number, wet: number, low: number, high: number) => Promise<void>;
   maintenance?: (board: string, disabled: boolean, boardId?: string) => Promise<void>;
   windowMode?: (board: string, boardId: string, position: "f" | "s" | "t", automatic: boolean,
     guard?: ScheduleGuard) => Promise<WindowModeResult>;
@@ -106,7 +108,7 @@ export function createDiagnosticsServer(
     }
     if(request.method !== "POST" ||
       !["/internal/test", "/internal/command", "/internal/maintenance", "/internal/window-mode", "/internal/window-move",
-        "/internal/schedule", "/internal/clear-error", "/internal/remove-plant"].includes(request.url ?? ""))
+        "/internal/schedule", "/internal/clear-error", "/internal/remove-plant", "/internal/add-plant"].includes(request.url ?? ""))
     {
       request.resume();
       response.writeHead(404);
@@ -181,6 +183,30 @@ export function createDiagnosticsServer(
       {
         await handlers.clearError(value.board, value.boardId, value.command,
           value.plantId, value.zone, value.zoneId);
+        response.writeHead(200);
+        response.end(JSON.stringify({ status: "confirmed" }));
+      }
+      catch(error) { sendCommandError(response, error); }
+      return;
+    }
+    if(request.url === "/internal/add-plant")
+    {
+      if(!isAddPlantRequest(value))
+      {
+        response.writeHead(400);
+        response.end(JSON.stringify({ error: "Invalid plant add request" }));
+        return;
+      }
+      if(!handlers.addPlant)
+      {
+        response.writeHead(503);
+        response.end(JSON.stringify({ error: "Plant add API unavailable" }));
+        return;
+      }
+      try
+      {
+        await handlers.addPlant(value.board, value.boardId, value.plant, value.plantId,
+          value.bus, value.expander, value.port, value.dry, value.wet, value.low, value.high);
         response.writeHead(200);
         response.end(JSON.stringify({ status: "confirmed" }));
       }
@@ -339,6 +365,24 @@ export function createDiagnosticsServer(
 export type TestHandler = (board: string, command: string, boardId?: string, plantId?: string) => Promise<BoardTestResult>;
 
 class RequestTooLargeError extends Error {}
+
+function isAddPlantRequest(value: unknown): value is {
+  board: string; boardId: string; plant: number; plantId: string; bus: number; expander: number; port: number;
+  dry: number; wet: number; low: number; high: number;
+}
+{
+  if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const request = value as { [key: string]: unknown };
+  const integers = [request.plant, request.bus, request.expander, request.port, request.dry, request.wet];
+  return Object.keys(request).length === 11 &&
+    isBoardCommand({ board: request.board, boardId: request.boardId, plantId: request.plantId, command: "ap;1;1;1;1;1;2;40;70" }, false) &&
+    validId(request.boardId) && validId(request.plantId) &&
+    integers.every((item) => typeof item === "number" && Number.isSafeInteger(item) && item >= 0) &&
+    typeof request.plant === "number" && request.plant > 0 &&
+    typeof request.low === "number" && typeof request.high === "number" &&
+    Number.isFinite(request.low) && Number.isFinite(request.high) &&
+    request.low >= 0 && request.high <= 100 && request.low < request.high;
+}
 
 function isRemovePlantRequest(value: unknown): value is {
   board: string; boardId: string; plant: number; plantId: string;

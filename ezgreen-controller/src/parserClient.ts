@@ -109,7 +109,8 @@ export async function requestParserTest(
 
 async function postParserOperation(
   baseUrl: URL, secret: string,
-  route: "command" | "maintenance" | "window-mode" | "window-move" | "schedule" | "clear-error" | "remove-plant", body: object,
+  route: "command" | "maintenance" | "window-mode" | "window-move" | "schedule" | "clear-error" | "remove-plant" |
+    "add-plant", body: object,
   timeout = 5000,
 ): Promise<{ response: Response; body: Record<string, unknown> }>
 {
@@ -133,7 +134,6 @@ function validWindowConfirmation(message: unknown, position: "f" | "s" | "t", au
   const keys = ["frontOpen", "frontClose", "sideOpen", "sideClose", "topOpen", "topClose"] as const;
   const prefix = position === "f" ? "front" : position === "s" ? "side" : "top";
   return message.kind === "windowAutomatic" && keys.every((key) => typeof message[key] === "boolean") &&
-    typeof message.timestamp === "number" && Number.isSafeInteger(message.timestamp) &&
     message[`${prefix}Open`] === automatic && message[`${prefix}Close`] === automatic;
 }
 
@@ -251,6 +251,17 @@ export async function removeParserPlant(
     { board, boardId, plant, plantId }, 65000);
   if(response.status === 200 && body.status === "confirmed") return;
   throwParserRejection(body, "Parser plant removal outcome is unavailable");
+}
+
+export async function addParserPlant(
+  baseUrl: URL, secret: string, board: string, boardId: string, plant: number, plantId: string,
+  bus: number, expander: number, port: number, dry: number, wet: number, low: number, high: number,
+): Promise<void>
+{
+  const { response, body } = await postParserOperation(baseUrl, secret, "add-plant",
+    { board, boardId, plant, plantId, bus, expander, port, dry, wet, low, high }, 65000);
+  if(response.status === 200 && body.status === "confirmed") return;
+  throwParserRejection(body, "Parser plant add outcome is unavailable");
 }
 
 export async function setParserMaintenance(

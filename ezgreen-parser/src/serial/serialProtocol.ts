@@ -25,6 +25,7 @@ export type DeviceInfoType =
 
 export type ParsedMessage =
   | { kind: "plantMoisture"; plant: number; value: number; wateringAttempt: number; timestamp: number }
+  | { kind: "sensorTest"; sensor: number; value: number }
   | { kind: "waterLevel"; sensor: number; value: number; timestamp: number }
   | { kind: "humidity"; sensor: number; value: number; timestamp: number }
   | { kind: "light"; sensor: number; value: number; timestamp: number }
@@ -35,8 +36,9 @@ export type ParsedMessage =
   | { kind: "zoneFan"; zone: number; state: OnOff; timestamp: number }
   | { kind: "zoneHeat"; zone: number; state: OnOff; stage: number | null; timestamp: number }
   | { kind: "zoneHumidifier"; zone: number; state: OnOff; timestamp: number }
+  | { kind: "zoneLightState"; zone: number; state: OnOff; timestamp: number }
   | { kind: "windowState"; position: WindowPosition; state: WindowState; timestamp: number }
-  | { kind: "windowAutomatic"; frontOpen: boolean; frontClose: boolean; sideOpen: boolean; sideClose: boolean; topOpen: boolean; topClose: boolean; timestamp: number }
+  | { kind: "windowAutomatic"; frontOpen: boolean; frontClose: boolean; sideOpen: boolean; sideClose: boolean; topOpen: boolean; topClose: boolean }
   | { kind: "deviceInfo"; device: DeviceInfoType; id: number; fields: (string | number | boolean)[] }
   | { kind: "acknowledged" }
   | { kind: "configurationRequested" }
@@ -154,7 +156,7 @@ const ERROR_TABLES: Record<string, { scope: ErrorScope; table: Record<string, Er
   U: { scope: "board", table: BOARD_ERRORS },
 };
 
-type InfoField = "integer" | "scaled" | "char";
+type InfoField = "integer" | "scaled" | "char" | "i2c";
 
 const DEVICE_INFO: Record<string, { device: DeviceInfoType; fields: InfoField[] }> = {
   dp: { device: "plantSettings", fields: ["scaled", "scaled"] },
@@ -165,7 +167,7 @@ const DEVICE_INFO: Record<string, { device: DeviceInfoType; fields: InfoField[] 
   dF: { device: "fan", fields: ["integer", "integer", "integer", "integer"] },
   dT: { device: "heater", fields: ["integer", "integer", "integer", "integer", "integer", "integer", "integer", "integer"] },
   dH: { device: "humidifier", fields: ["integer", "integer", "integer", "integer"] },
-  dh: { device: "humidityTempSensor", fields: ["char", "integer", "integer", "integer", "integer", "char", "char"] },
+  dh: { device: "humidityTempSensor", fields: ["char", "integer", "integer", "integer", "integer", "i2c"] },
   dL: { device: "light", fields: ["integer", "integer", "integer", "integer"] },
 };
 
@@ -173,13 +175,13 @@ const WATER_LEVEL_INFO: { device: DeviceInfoType; fields: InfoField[] } = {
   device: "waterLevelSensor", fields: ["integer", "integer", "integer", "scaled", "scaled"],
 };
 const LUMINOSITY_INFO: { device: DeviceInfoType; fields: InfoField[] } = {
-  device: "luminositySensor", fields: ["integer", "integer", "integer", "integer", "char", "char"],
+  device: "luminositySensor", fields: ["integer", "integer", "integer", "integer", "i2c"],
 };
 
 const WINDOW_POSITION: Record<string, WindowPosition> = { f: "front", s: "side", t: "top" };
 const WINDOW_STATE: Record<string, WindowState> = { o: "open", c: "closed" };
 const READING_FIELD_COUNTS: Record<string, number> = {
-  pm: 5, gw: 4, gh: 4, gl: 4, gt: 4, gZ: 4, gH: 4, gL: 4, zF: 4, zH: 4,
+  cs: 3, pm: 5, gw: 4, gh: 4, gl: 4, gt: 4, gZ: 4, gH: 4, gL: 4, zF: 4, zH: 4, zL: 4,
 };
 
 class FieldError extends Error {}
@@ -327,6 +329,12 @@ function parseDeviceInfo(prefix: string, f: string[], boardType?: BoardType): Pa
 
     if(type === "integer") return int(f, field, label);
     if(type === "scaled") return scaled(f, field, label);
+    if(type === "i2c")
+    {
+      if(!/^(?:[0-9a-fA-F]{2})?$/.test(f[field]))
+        throw new FieldError(`${label} must be a two-character hexadecimal I2C address or blank`);
+      return f[field];
+    }
     if(!/^[\x20-\x7e]$/.test(f[field])) throw new FieldError(`${label} must be a printable character`);
     return f[field];
   });
@@ -343,6 +351,9 @@ function parseFields(prefix: string, f: string[], boardType?: BoardType): Parsed
     case "ok":
       if(f.length !== 1) throw new FieldError("unexpected acknowledgement fields");
       return { kind: "acknowledged" };
+
+    case "cs":
+      return { kind: "sensorTest", value: scaled(f, 1, "value"), sensor: int(f, 2, "sensor") };
 
     case "ready":
       if(f.length !== 1) throw new FieldError("unexpected ready fields");
@@ -394,6 +405,9 @@ function parseFields(prefix: string, f: string[], boardType?: BoardType): Parsed
     case "zH":
       return { kind: "zoneHumidifier", zone: int(f, 1, "zone"), state: onOff(f, 2, "state"), timestamp: int(f, 3, "timestamp") };
 
+    case "zL":
+      return { kind: "zoneLightState", zone: int(f, 1, "zone"), state: onOff(f, 2, "state"), timestamp: int(f, 3, "timestamp") };
+
     case "zT":
     {
       // zT;zone;off;timestamp  |  zT;zone;stage;on;timestamp
@@ -418,7 +432,7 @@ function parseFields(prefix: string, f: string[], boardType?: BoardType): Parsed
     }
 
     case "wc":
-      if(f.length === 8)
+      if(f.length === 7)
       {
         return {
           kind: "windowAutomatic",
@@ -428,7 +442,6 @@ function parseFields(prefix: string, f: string[], boardType?: BoardType): Parsed
           sideClose: boolean(f, 4, "sideClose"),
           topOpen: boolean(f, 5, "topOpen"),
           topClose: boolean(f, 6, "topClose"),
-          timestamp: int(f, 7, "timestamp"),
         };
       }
       if(f.length !== 4) throw new FieldError("expected window position or automatic configuration fields");
@@ -456,6 +469,7 @@ export function messageKey(message: ParsedMessage): string
   switch(message.kind)
   {
     case "plantMoisture": return `${message.kind}:${message.plant}`;
+    case "sensorTest": return `${message.kind}:${message.sensor}`;
     case "waterLevel":
     case "humidity":
     case "light":
@@ -465,7 +479,8 @@ export function messageKey(message: ParsedMessage): string
     case "zoneLight":
     case "zoneFan":
     case "zoneHeat":
-    case "zoneHumidifier": return `${message.kind}:${message.zone}`;
+    case "zoneHumidifier":
+    case "zoneLightState": return `${message.kind}:${message.zone}`;
     case "windowState": return `${message.kind}:${message.position}`;
     case "windowAutomatic": return message.kind;
     case "deviceInfo": return `${message.kind}:${message.device}:${message.id}`;
@@ -508,7 +523,7 @@ function messageFields(line: string): string[]
 
   const fields = normalized.split(";").map((s) => s.trim());
 
-  if(fields.at(-1) === "") fields.pop();
+  if(fields.at(-1) === "" && fields[0] !== "dh") fields.pop();
   return fields;
 }
 

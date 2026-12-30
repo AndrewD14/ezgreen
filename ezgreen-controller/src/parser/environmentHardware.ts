@@ -10,7 +10,6 @@ interface DeviceRow
   device_type: string;
   board_id: string | null;
   assigned_zone_id: string | null;
-  device_number: number | null;
   serial_bus: number | null;
   expander_board: number | null;
   port: number | null;
@@ -33,6 +32,7 @@ export interface EnvironmentHardwarePlan
 
 interface ZoneSettingsRow
 {
+  id: string;
   zone_number: number;
   day_cool_on: number | null;
   day_cool_off: number | null;
@@ -70,6 +70,14 @@ function required(value: number | null, description: string): number
   return value;
 }
 
+function protocolId(id: string, description: string): number
+{
+  const value = Number(id);
+  if(!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(value))
+    throw new Error(`${description} ID cannot be represented by the serial protocol`);
+  return value;
+}
+
 function address(value: string | null, device: string): [string, string]
 {
   const match = value?.match(/^(?:0x)?([0-9a-f])([0-9a-f])$/i);
@@ -90,22 +98,24 @@ async function planEnvironmentHardware(client: pg.PoolClient, boardId: string): 
     [boardId],
   );
   const zones = await client.query<{ id: string; zone_number: number }>(
-    "SELECT id, zone_number FROM zones WHERE board_id = $1 AND deleted_at IS NULL ORDER BY zone_number", [boardId],
+    "SELECT id::text AS id, zone_number FROM zones WHERE board_id = $1 AND deleted_at IS NULL ORDER BY zone_number", [boardId],
   );
   const devices = await client.query<DeviceRow>(`
-    SELECT id, name, device_type, board_id, assigned_zone_id, device_number, serial_bus, expander_board,
+    SELECT id::text AS id, name, device_type, board_id, assigned_zone_id, serial_bus, expander_board,
       port, relay, sensor_model, i2c_address, heater_stage_count, stage2_serial_bus, stage2_expander_board,
       stage2_relay, enabled
     FROM devices WHERE deleted_at IS NULL AND (
       board_id = $1 OR assigned_zone_id IN (SELECT id FROM zones WHERE board_id = $1 AND deleted_at IS NULL)
-    ) ORDER BY id
+    ) ORDER BY devices.id
   `, [boardId]);
   const plan: EnvironmentHardwarePlan = {
-    commands: [], notices: [], zoneIdentities: zones.rows.map((zone) => ({ zone: zone.zone_number, zoneId: zone.id })),
+    commands: [], notices: [], zoneIdentities: zones.rows.map((zone) => ({
+      zone: protocolId(zone.id, "Zone"), zoneId: zone.id,
+    })),
   };
   for(const expander of expanders.rows)
     plan.commands.push(formatCommand("environment.relayExpanders", expander.serial_bus, expander.expander_board, expander.relay_count));
-  for(const zone of zones.rows) plan.commands.push(formatCommand("environment.addZone", zone.zone_number));
+  for(const zone of zones.rows) plan.commands.push(formatCommand("environment.addZone", protocolId(zone.id, "Zone")));
 
   const numbered = new Set<string>();
   for(const device of devices.rows)
@@ -122,7 +132,7 @@ async function planEnvironmentHardware(client: pg.PoolClient, boardId: string): 
       plan.notices.push({ device: device.name, message: "Device has no active zone and board assignment on this board; not configured" });
       continue;
     }
-    const number = required(device.device_number, `${device.name} number`);
+    const number = protocolId(device.id, device.name);
     const key = `${device.device_type}:${number}`;
     if(numbered.has(key)) throw new Error(`Duplicate ${device.device_type} number ${number}`);
     numbered.add(key);
@@ -132,26 +142,26 @@ async function planEnvironmentHardware(client: pg.PoolClient, boardId: string): 
     {
       const port = required(device.port, `${device.name} port`);
       if(device.device_type === "luminosity_sensor")
-        plan.commands.push(formatCommand("environment.addLuminositySensor", number, zone.zone_number, bus, expander, port, ...address(device.i2c_address, device.name)));
+        plan.commands.push(formatCommand("environment.addLuminositySensor", number, protocolId(zone.id, "Zone"), bus, expander, port, ...address(device.i2c_address, device.name)));
       else if(device.sensor_model === "dht22")
-        plan.commands.push(formatCommand("environment.addDht22", number, zone.zone_number, bus, expander, port));
+        plan.commands.push(formatCommand("environment.addDht22", number, protocolId(zone.id, "Zone"), bus, expander, port));
       else if(device.sensor_model === "cht832x")
-        plan.commands.push(formatCommand("environment.addCht832x", number, zone.zone_number, bus, expander, port, ...address(device.i2c_address, device.name)));
+        plan.commands.push(formatCommand("environment.addCht832x", number, protocolId(zone.id, "Zone"), bus, expander, port, ...address(device.i2c_address, device.name)));
       else if(device.sensor_model === "sht45")
-        plan.commands.push(formatCommand("environment.addSht45", number, zone.zone_number, bus, expander, port, ...address(device.i2c_address, device.name)));
+        plan.commands.push(formatCommand("environment.addSht45", number, protocolId(zone.id, "Zone"), bus, expander, port, ...address(device.i2c_address, device.name)));
       else throw new Error(`Missing or invalid ${device.name} sensor model`);
       continue;
     }
     const relay = required(device.relay, `${device.name} relay`);
     switch(device.device_type)
     {
-      case "fan": plan.commands.push(formatCommand("environment.addFan", number, zone.zone_number, bus, expander, relay)); break;
-      case "humidifier": plan.commands.push(formatCommand("environment.addHumidifier", number, zone.zone_number, bus, expander, relay)); break;
-      case "light": plan.commands.push(formatCommand("environment.addLight", number, zone.zone_number, bus, expander, relay)); break;
+      case "fan": plan.commands.push(formatCommand("environment.addFan", number, protocolId(zone.id, "Zone"), bus, expander, relay)); break;
+      case "humidifier": plan.commands.push(formatCommand("environment.addHumidifier", number, protocolId(zone.id, "Zone"), bus, expander, relay)); break;
+      case "light": plan.commands.push(formatCommand("environment.addLight", number, protocolId(zone.id, "Zone"), bus, expander, relay)); break;
       case "heater":
         if(device.heater_stage_count !== 1 && device.heater_stage_count !== 2)
           throw new Error(`Missing or invalid ${device.name} heater stage count`);
-        plan.commands.push(formatCommand("environment.addHeater", number, device.heater_stage_count, zone.zone_number, bus, expander, relay,
+        plan.commands.push(formatCommand("environment.addHeater", number, device.heater_stage_count, protocolId(zone.id, "Zone"), bus, expander, relay,
           device.heater_stage_count === 1 ? 0 : required(device.stage2_serial_bus, `${device.name} stage-2 serial bus`),
           device.heater_stage_count === 1 ? 0 : required(device.stage2_expander_board, `${device.name} stage-2 expander`),
           device.heater_stage_count === 1 ? 0 : required(device.stage2_relay, `${device.name} stage-2 relay`)));
@@ -206,7 +216,7 @@ export async function loadEnvironmentConfiguration(
     transaction = true;
     const hardware = await planEnvironmentHardware(client, boardId);
     const { rows } = await client.query<ZoneSettingsRow>(`
-      SELECT z.zone_number, z.day_cool_on, z.day_cool_off, z.night_cool_on, z.night_cool_off,
+      SELECT z.id::text AS id, z.zone_number, z.day_cool_on, z.day_cool_off, z.night_cool_on, z.night_cool_off,
         z.day_heat_on, z.day_heat_off, z.night_heat_on, z.night_heat_off,
         z.stage2_temperature_differential, z.stage2_delay_seconds, z.day_humidity_target,
         z.night_humidity_target, z.light_threshold, z.light_interval_ms::float8 AS light_interval_ms,
@@ -220,6 +230,7 @@ export async function loadEnvironmentConfiguration(
     for(const zone of rows)
     {
       const number = zone.zone_number;
+      const zoneId = protocolId(zone.id, "Zone");
       const value = (item: number | null, name: string): number => {
         if(item === null || !Number.isFinite(item)) throw new Error(`Missing or invalid ${name} for zone ${number}`);
         return item;
@@ -241,21 +252,21 @@ export async function loadEnvironmentConfiguration(
         throw new Error(`Invalid heating or cooling temperatures for zone ${number}`);
       if(zone.schedule_count !== 3) throw new Error(`Incomplete schedules for zone ${number}`);
       commands.push(
-        formatCommand("environment.coolingTemperatures", number, dayCoolOn, dayCoolOff, nightCoolOn, nightCoolOff),
-        formatCommand("environment.heatingTemperatures", number, dayHeatOn, dayHeatOff, nightHeatOn, nightHeatOff,
+        formatCommand("environment.coolingTemperatures", zoneId, dayCoolOn, dayCoolOff, nightCoolOn, nightCoolOff),
+        formatCommand("environment.heatingTemperatures", zoneId, dayHeatOn, dayHeatOff, nightHeatOn, nightHeatOff,
           value(zone.stage2_temperature_differential, "stage-2 temperature differential"),
           value(zone.stage2_delay_seconds, "stage-2 delay")),
-        formatCommand("environment.humidityTargets", number, value(zone.day_humidity_target, "day humidity target"),
+        formatCommand("environment.humidityTargets", zoneId, value(zone.day_humidity_target, "day humidity target"),
           value(zone.night_humidity_target, "night humidity target")),
-        formatCommand("environment.lightThreshold", number, value(zone.light_threshold, "light threshold")),
-        formatCommand("environment.lightInterval", number, value(zone.light_interval_ms, "light interval")),
-        formatCommand("environment.climateInterval", number, value(zone.climate_interval_ms, "climate interval")),
+        formatCommand("environment.lightThreshold", zoneId, value(zone.light_threshold, "light threshold")),
+        formatCommand("environment.lightInterval", zoneId, value(zone.light_interval_ms, "light interval")),
+        formatCommand("environment.climateInterval", zoneId, value(zone.climate_interval_ms, "climate interval")),
       );
       controls.push(
-        formatCommand("environment.autoCooling", number, enabled(zone.automatic_cooling, "automatic cooling")),
-        formatCommand("environment.autoHeating", number, enabled(zone.automatic_heating, "automatic heating")),
-        formatCommand("environment.autoHumidity", number, enabled(zone.automatic_humidity, "automatic humidity")),
-        formatCommand("environment.autoLighting", number, enabled(zone.automatic_lighting, "automatic lighting")),
+        formatCommand("environment.autoCooling", zoneId, enabled(zone.automatic_cooling, "automatic cooling")),
+        formatCommand("environment.autoHeating", zoneId, enabled(zone.automatic_heating, "automatic heating")),
+        formatCommand("environment.autoHumidity", zoneId, enabled(zone.automatic_humidity, "automatic humidity")),
+        formatCommand("environment.autoLighting", zoneId, enabled(zone.automatic_lighting, "automatic lighting")),
       );
     }
     const schedules = await planBoardSchedules(client, boardId, location, now, "initialization");

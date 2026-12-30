@@ -45,12 +45,17 @@ function int32(value: unknown): value is number
   return typeof value === "number" && Number.isInteger(value) && value >= -2147483648 && value <= 2147483647;
 }
 
+function positiveId(value: unknown): value is number
+{
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
 export function waterLevelChange(value: unknown): WaterLevelChange | null
 {
   if(!record(value) || value.kind !== "waterLevel" || typeof value.board !== "string" || value.board.includes("\0") ||
     typeof value.at !== "string" || typeof value.key !== "string" || !record(value.item)) return null;
   const item = value.item;
-  if(item.kind !== "waterLevel" || !int32(item.sensor) || item.sensor < 0 ||
+  if(item.kind !== "waterLevel" || !positiveId(item.sensor) ||
     typeof item.value !== "number" || !Number.isFinite(item.value) || Math.abs(item.value) > Number.MAX_SAFE_INTEGER / 100 ||
     typeof item.timestamp !== "number" || !Number.isSafeInteger(item.timestamp) ||
     value.key !== `waterLevel:${item.sensor}` ||
@@ -81,7 +86,8 @@ export function plantMoistureChange(value: unknown): PlantMoistureChange | null
     !("at" in value) || typeof value.at !== "string" || !("key" in value) ||
     !("item" in value) || !record(value.item)) return null;
   const item = value.item;
-  if(!("kind" in item) || item.kind !== "plantMoisture" || !("plant" in item) || !int32(item.plant) ||
+  if(!("kind" in item) || item.kind !== "plantMoisture" || !("plant" in item) ||
+    typeof item.plant !== "number" || !Number.isSafeInteger(item.plant) || item.plant <= 0 ||
     !("value" in item) || typeof item.value !== "number" || !Number.isFinite(item.value) ||
     Math.abs(item.value) > Number.MAX_SAFE_INTEGER / 100 ||
     !("wateringAttempt" in item) || !int32(item.wateringAttempt) ||
@@ -101,7 +107,7 @@ export async function storedPlantMoisture(pool: pg.Pool, event: PlantMoistureCha
       CASE WHEN count(DISTINCT plant_id) = 1 AND count(*) FILTER (WHERE plant_id IS NULL) = 0
         THEN min(plant_id)::text END AS "plantId"
     FROM plant_moisture
-    WHERE device = $1 AND plant = $2 AND value = $3::real AND watering_attempt = $4
+    WHERE device = $1 AND sensor_id = $2::bigint AND value = $3::real AND watering_attempt = $4
       AND device_time = $5::bigint AND received_at = $6::timestamptz
   `, [event.board, item.plant, item.value, item.wateringAttempt, item.timestamp, event.at]);
   if(!result.rows[0]) throw new Error("Missing plant moisture verification result");
@@ -116,7 +122,7 @@ export function environmentReadingChange(value: unknown): EnvironmentReadingChan
     !("item" in value) || !record(value.item)) return null;
   const item = value.item;
   const field = environmentReadings[value.kind].source;
-  if(!("kind" in item) || item.kind !== value.kind || !(field in item) || !int32(item[field]) ||
+  if(!("kind" in item) || item.kind !== value.kind || !(field in item) || !positiveId(item[field]) ||
     !("value" in item) || typeof item.value !== "number" || !Number.isFinite(item.value) ||
     Math.abs(item.value) > Number.MAX_SAFE_INTEGER / 100 ||
     !("timestamp" in item) || typeof item.timestamp !== "number" || !Number.isSafeInteger(item.timestamp) ||
@@ -143,18 +149,18 @@ export function environmentReadingTopics(event: EnvironmentReadingChange): strin
   return environmentReadings[event.kind].dashboard ? ["environment", "dashboard"] : ["environment"];
 }
 
-type StateKind = "zoneFan" | "zoneHeat" | "zoneHumidifier" | "windowState" | "windowAutomatic";
+type StateKind = "zoneFan" | "zoneHeat" | "zoneHumidifier" | "zoneLightState" | "windowState" | "windowAutomatic";
 
 type StateChange =
-  | { kind: "zoneFan" | "zoneHeat" | "zoneHumidifier"; board: string; at: string; zone: number;
+  | { kind: "zoneFan" | "zoneHeat" | "zoneHumidifier" | "zoneLightState"; board: string; at: string; zone: number;
       state: "on" | "off"; stage: number | null; timestamp: number }
   | { kind: "windowState"; board: string; at: string; position: "front" | "side" | "top";
       state: "open" | "closed"; timestamp: number }
-  | { kind: "windowAutomatic"; board: string; at: string; states: boolean[]; timestamp: number };
+  | { kind: "windowAutomatic"; board: string; at: string; states: boolean[] };
 
 export function isStateKind(value: unknown): value is StateKind
 {
-  return value === "zoneFan" || value === "zoneHeat" || value === "zoneHumidifier" ||
+  return value === "zoneFan" || value === "zoneHeat" || value === "zoneHumidifier" || value === "zoneLightState" ||
     value === "windowState" || value === "windowAutomatic";
 }
 
@@ -163,33 +169,37 @@ export function stateChange(value: unknown): StateChange | null
   if(!record(value) || !isStateKind(value.kind) || typeof value.board !== "string" || value.board.includes("\0") ||
     typeof value.at !== "string" || !record(value.item)) return null;
   const item = value.item;
-  if(item.kind !== value.kind || typeof item.timestamp !== "number" || !Number.isSafeInteger(item.timestamp)) return null;
-  const base = { board: value.board, at: value.at, timestamp: item.timestamp };
-  if(value.kind === "zoneFan" || value.kind === "zoneHeat" || value.kind === "zoneHumidifier")
+  if(item.kind !== value.kind) return null;
+  const base = { board: value.board, at: value.at };
+  if(value.kind === "zoneFan" || value.kind === "zoneHeat" || value.kind === "zoneHumidifier" ||
+    value.kind === "zoneLightState")
   {
-    if(!int32(item.zone) || item.zone < 0 || (item.state !== "on" && item.state !== "off") ||
+    if(typeof item.timestamp !== "number" || !Number.isSafeInteger(item.timestamp) ||
+      !positiveId(item.zone) || (item.state !== "on" && item.state !== "off") ||
       value.key !== `${value.kind}:${item.zone}` ||
       Object.keys(item).some((key) => !["kind", "zone", "state", "stage", "timestamp"].includes(key))) return null;
+    const stateBase = { ...base, timestamp: item.timestamp };
     if(value.kind === "zoneHeat")
     {
       if(item.state === "off")
-        return item.stage === null ? { ...base, kind: value.kind, zone: item.zone, state: item.state, stage: null } : null;
+        return item.stage === null ? { ...stateBase, kind: value.kind, zone: item.zone, state: item.state, stage: null } : null;
       if(item.stage !== 1 && item.stage !== 2) return null;
-      return { ...base, kind: value.kind, zone: item.zone, state: item.state, stage: item.stage };
+      return { ...stateBase, kind: value.kind, zone: item.zone, state: item.state, stage: item.stage };
     }
     if("stage" in item) return null;
-    return { ...base, kind: value.kind, zone: item.zone, state: item.state, stage: null };
+    return { ...stateBase, kind: value.kind, zone: item.zone, state: item.state, stage: null };
   }
   if(value.kind === "windowState")
   {
+    if(typeof item.timestamp !== "number" || !Number.isSafeInteger(item.timestamp)) return null;
     if((item.position !== "front" && item.position !== "side" && item.position !== "top") ||
       (item.state !== "open" && item.state !== "closed") || value.key !== `windowState:${item.position}` ||
       Object.keys(item).some((key) => !["kind", "position", "state", "timestamp"].includes(key))) return null;
-    return { ...base, kind: value.kind, position: item.position, state: item.state };
+    return { ...base, kind: value.kind, position: item.position, state: item.state, timestamp: item.timestamp };
   }
   const fields = ["frontOpen", "frontClose", "sideOpen", "sideClose", "topOpen", "topClose"] as const;
   if(value.key !== "windowAutomatic" || !fields.every((field) => typeof item[field] === "boolean") ||
-    Object.keys(item).some((key) => !["kind", "timestamp", ...fields].includes(key))) return null;
+    Object.keys(item).some((key) => !["kind", ...fields].includes(key))) return null;
   return { ...base, kind: value.kind, states: fields.map((field) => item[field] === true) };
 }
 
@@ -210,12 +220,14 @@ export async function storedStateChange(pool: pg.Pool, event: StateChange): Prom
       WHERE b.name = $1 AND b.deleted_at IS NULL
         AND r.front_open = $2 AND r.front_close = $3 AND r.side_open = $4
         AND r.side_close = $5 AND r.top_open = $6 AND r.top_close = $7
-        AND r.device_time = $8::bigint AND r.received_at = $9::timestamptz`;
-    parameters = [event.board, ...event.states, event.timestamp, event.at];
+        AND r.device_time IS NULL AND r.received_at = $8::timestamptz`;
+    parameters = [event.board, ...event.states, event.at];
   }
   else
   {
-    const equipment = { zoneFan: "fan", zoneHeat: "heater", zoneHumidifier: "humidifier" }[event.kind];
+    const equipment = {
+      zoneFan: "fan", zoneHeat: "heater", zoneHumidifier: "humidifier", zoneLightState: "light",
+    }[event.kind];
     sql = `SELECT 1 FROM equipment_state_readings r JOIN boards b ON b.id = r.board_id
       WHERE b.name = $1 AND b.deleted_at IS NULL AND r.zone_number = $2 AND r.equipment = $3
         AND r.state = $4 AND r.stage IS NOT DISTINCT FROM $5::integer

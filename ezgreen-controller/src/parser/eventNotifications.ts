@@ -53,7 +53,9 @@ async function publishReadingEvent(
   {
     const alert = boardAlert({
       eventId: event.id, type: "alert", source: "board", board: record.device, kind: record.kind,
-      key: record.key, message: message.description, detail: message, at: record.receivedAt.toISOString(),
+      key: record.key, message: message.description,
+      detail: { ...message, plant: null, sensorId: message.scope === "plant" ? message.plant : null },
+      at: record.receivedAt.toISOString(),
     });
     if(!alert) throw new Error("Stored board error cannot be mapped to an alert");
     const alertId = await storeBoardAlert(pool, alert);

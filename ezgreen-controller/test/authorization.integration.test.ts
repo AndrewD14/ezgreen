@@ -304,7 +304,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         method: "GET", url: "/internal/admin/diagnostics/errors", headers: adminHeaders,
       });
       expect(allErrors.json().items[0]).toEqual(expect.objectContaining({
-        board: "other-board", targetType: "fan", target: 3, detail: "detail", clearedAt: "2020-01-04T00:00:00.000Z",
+        board: "other-board", targetType: "fan", targetId: "3", targetIdIsDatabaseId: false,
+        detail: "detail", clearedAt: "2020-01-04T00:00:00.000Z",
       }));
       await pool.query(`INSERT INTO device_errors (device, scope, code, description, received_at)
         SELECT 'tie-board', 'board', 'U100', 'timeout',
@@ -757,7 +758,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         RETURNING id, device`);
       const id = (device: string): string => inserted.rows.find((row) => row.device === device).id;
       const source = { board: "recon-precision", scope: "plant", code: "P007",
-        plant: null, pump: null, target: null, targetId: null };
+        plant: null, sensorId: null, pump: null, target: null, targetId: null };
       await pool.query(`INSERT INTO alerts (kind, message, opened_at, closed_at, parser_error_source)
         VALUES ('board', 'earlier error', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00.123400Z', $1::jsonb)`,
       [JSON.stringify(source)]);
@@ -770,7 +771,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         eventId: randomUUID(), type: "alert", source: "board", board: "recon-notified",
         kind: "error", key: "error:P007", message: "already notified", at,
         detail: { kind: "error", scope: "plant", code: "P007", description: "already notified",
-          plant: null, pump: null, target: null, targetId: null, detail: null },
+          plant: null, sensorId: null, pump: null, target: null, targetId: null, detail: null },
       };
       expect((await app.inject({ method: "POST", url: "/internal/parser/events",
         headers: { "x-ezgreen-parser-secret": parserSecret }, payload })).statusCode).toBe(200);
@@ -867,10 +868,11 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const messages: object[] = [];
       socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
       const at = "2026-01-02T03:04:05.000Z";
+      const sensorId = 3;
       const payload = {
         eventId: randomUUID(), type: "change", board: "moisture-board", kind: "plantMoisture",
-        key: "plantMoisture:3", at,
-        item: { kind: "plantMoisture", plant: 3, value: 42.37, wateringAttempt: 1, timestamp: 123 },
+        key: `plantMoisture:${sensorId}`, at,
+        item: { kind: "plantMoisture", plant: sensorId, value: 42.37, wateringAttempt: 1, timestamp: 123 },
       };
       const send = (body: object) => app.inject({ method: "POST", url: "/internal/parser/events",
         headers: { "x-ezgreen-parser-secret": parserSecret }, payload: body });
@@ -878,13 +880,13 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await send({ ...payload, key: "plantMoisture:4" })).statusCode).toBe(400);
       expect((await send({ ...payload, item: { ...payload.item, plant: 2147483648 } })).statusCode).toBe(400);
       expect(messages).toEqual([]);
-      await pool.query(`INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at)
-        VALUES ('moisture-board', 3, 42.37, 1, 123, $1)`, [at]);
+      await pool.query(`INSERT INTO plant_moisture (device, plant, sensor_id, value, watering_attempt, device_time, received_at)
+        VALUES ('moisture-board', 3, $1, 42.37, 1, 123, $2)`, [sensorId, at]);
       expect((await send({ ...payload, item: { ...payload.item, value: 42.38 } })).statusCode).toBe(409);
       expect((await send(payload)).statusCode).toBe(200);
       await vi.waitFor(() => expect(messages).toEqual([{ type: "refresh", topic: "plant" }]));
-      await pool.query(`INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at, plant_id)
-        VALUES ('moisture-board', 3, 42.37, 1, 123, $1, $2)`, [at, plantId]);
+      await pool.query(`UPDATE plant_moisture SET plant_id = $1 WHERE device = 'moisture-board' AND sensor_id = $2
+        AND value = 42.37 AND device_time = 123 AND received_at = $3`, [plantId, sensorId, at]);
       expect((await send(payload)).statusCode).toBe(200);
       await vi.waitFor(() => expect(messages).toHaveLength(2));
       expect(messages[1]).toEqual({ type: "refresh", topic: "plant" });
@@ -904,8 +906,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         { type: "refresh", topic: "plant", resourceId: plantId },
         { type: "refresh", topic: `plant/${plantId}`, resourceId: plantId },
       ]));
-      await pool.query(`INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at, plant_id)
-        VALUES ('moisture-board', 3, 43.81, 2, 124, '2026-01-02T03:04:06.000Z', $1)`, [otherPlantId]);
+      await pool.query(`INSERT INTO plant_moisture (device, plant, sensor_id, value, watering_attempt, device_time, received_at, plant_id)
+        VALUES ('moisture-board', 3, $1, 43.81, 2, 124, '2026-01-02T03:04:06.000Z', $2)`, [sensorId, otherPlantId]);
       expect((await send(notification)).statusCode).toBe(200);
       await vi.waitFor(() => expect(messages).toHaveLength(5));
       expect(messages[4]).toEqual({ type: "refresh", topic: "plant" });
@@ -1039,7 +1041,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         { board: "state-env", line: "zT;3;2;on;12" },
         { board: "state-env", line: "zT;3;off;13" },
         { board: "state-window", line: "wc;f;o;14" },
-        { board: "state-window", line: "wc;1;0;1;0;1;0;15" },
+        { board: "state-window", line: "wc;1;0;1;0;1;0" },
       ];
       for(const [index, entry] of cases.entries())
       {
@@ -1086,7 +1088,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await vi.waitFor(async () => {
         const alerts = await pool.query("SELECT message, category, parser_error_source FROM alerts WHERE parser_error_source->>'board' = 'parser-alert-board'");
         expect(alerts.rows).toEqual([{ message: "parser-alert-board: Moisture sensor is disconnected or open",
-          category: "reading_errors", parser_error_source: expect.objectContaining({ code: "P007", plant: 1 }) }]);
+          category: "reading_errors", parser_error_source: expect.objectContaining({
+            code: "P007", plant: null, sensorId: 1,
+          }) }]);
       });
       expect((await pool.query("SELECT count(*)::integer AS count FROM device_errors WHERE device = 'parser-alert-board'")).rows[0].count).toBe(1);
       expect((await pool.query("SELECT count(*)::integer AS count FROM parser_notification_receipts WHERE event_id = $1", [eventId])).rows[0].count).toBe(1);
@@ -1655,8 +1659,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         VALUES ('alert-board', 'plant', 'alert-board-port', 1000000) RETURNING id`)).rows[0].id;
       const at = "2026-01-03T00:00:00.000Z";
       const detail = { kind: "error", scope: "plant", code: "P007", description: "Sensor disconnected",
-        plant: 1, pump: null, target: null, targetId: null, detail: null };
-      await pool.query(`INSERT INTO device_errors (device, scope, code, description, plant, received_at)
+        plant: null, sensorId: 1, pump: null, target: null, targetId: null, detail: null };
+      await pool.query(`INSERT INTO device_errors (device, scope, code, description, plant_sensor_id, received_at)
         VALUES ('alert-board', 'plant', 'P007', 'Sensor disconnected', 1, $1),
           ('alert-board', 'plant', 'P007', 'Sensor disconnected', 2, $1),
           ('alert-board', 'plant', 'P007', 'Sensor disconnected', 1, $1)`, [at]);
@@ -1689,17 +1693,19 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const open = await app.inject({ method: "GET", url: "/internal/alerts/open", headers: readHeaders });
       expect(open.json().alerts).toContainEqual(expect.objectContaining({
         id: alerts.rows[0].id, boardError: { board: "alert-board", scope: "plant", code: "P007",
-          plant: 1, pump: null, target: null, targetId: null },
+          plant: null, sensorId: 1, pump: null, target: null, targetId: null, targetIdIsDatabaseId: false },
       }));
       const history = await app.inject({ method: "GET", url: "/internal/history/full", headers: readHeaders });
       const historyRows = history.body.trim().split("\n").map((line) => JSON.parse(line));
       expect(historyRows).toContainEqual(expect.objectContaining({ type: "row", kind: "alert",
-        data: expect.objectContaining({ id: alerts.rows[0].id, parser_error_source: expect.objectContaining({ code: "P007", plant: 1 }) }),
+        data: expect.objectContaining({ id: alerts.rows[0].id,
+          parser_error_source: expect.objectContaining({ code: "P007", plant: null, sensorId: 1,
+            targetIdIsDatabaseId: false }) }),
       }));
       expect((await send(event)).statusCode).toBe(200);
-      expect((await send({ ...event, detail: { ...detail, plant: 2 } })).statusCode).toBe(409);
+      expect((await send({ ...event, detail: { ...detail, sensorId: 2 } })).statusCode).toBe(409);
       const repeat = { ...event, eventId: randomUUID() };
-      const other = { ...event, eventId: randomUUID(), detail: { ...detail, plant: 2 } };
+      const other = { ...event, eventId: randomUUID(), detail: { ...detail, sensorId: 2 } };
       const results = await Promise.all([send(repeat), send(other), send({ ...other, eventId: randomUUID() })]);
       expect(results.map((result) => result.statusCode)).toEqual([200, 200, 200]);
       await vi.waitFor(() => expect(messages).toHaveLength(6));
@@ -1710,18 +1716,19 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await send({ ...event, eventId: randomUUID() })).statusCode).toBe(200);
       expect((await pool.query("SELECT count(*)::integer AS count FROM alerts WHERE parser_error_source->>'board' = 'alert-board' AND closed_at IS NULL")).rows[0].count).toBe(1);
       const newAt = "2026-01-03T00:02:00.000Z";
-      await pool.query(`INSERT INTO device_errors (device, scope, code, description, plant, received_at)
+      await pool.query(`INSERT INTO device_errors (device, scope, code, description, plant_sensor_id, received_at)
         VALUES ('alert-board', 'plant', 'P007', 'Sensor disconnected', 1, $1)`, [newAt]);
       expect((await send({ ...event, eventId: randomUUID(), at: newAt })).statusCode).toBe(200);
       await vi.waitFor(() => expect(messages).toHaveLength(9));
       expect((await pool.query("SELECT count(*)::integer AS count FROM alerts WHERE parser_error_source->>'board' = 'alert-board' AND closed_at IS NULL")).rows[0].count).toBe(2);
       await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
         VALUES ('alert-environment', 'environment', 'alert-environment-port', 1000000)`);
-      await pool.query(`INSERT INTO device_errors (device, scope, code, description, target_type, target, received_at)
-        VALUES ('alert-environment', 'environment', 'E004', 'Fan not found', 'fan', 3, $1)`, [at]);
+      await pool.query(`INSERT INTO device_errors
+        (device, scope, code, description, target_type, target, target_is_database_id, received_at)
+        VALUES ('alert-environment', 'environment', 'E004', 'Fan not found', 'fan', 3, true, $1)`, [at]);
       const environment = { ...event, eventId: randomUUID(), board: "alert-environment", key: "error:E004",
         message: "Fan not found", detail: { ...detail, scope: "environment", code: "E004",
-          description: "Fan not found", plant: null, target: "fan", targetId: 3 } };
+          description: "Fan not found", plant: null, sensorId: null, target: "fan", targetId: 3 } };
       expect((await send(environment)).statusCode).toBe(200);
       await vi.waitFor(() => expect(messages).toHaveLength(11));
       expect(messages).toContainEqual({ type: "refresh", topic: "environment" });
@@ -2168,7 +2175,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       }
       expect(forwarded).toEqual([]);
       expect((await send(sensor)).json()).toEqual(response.body);
-      expect(forwarded).toEqual([{ secret: parserSecret, board: "sensor-test-board", command: "sp;42", boardId: board, plantId: plant }]);
+      expect(forwarded).toEqual([{ secret: parserSecret, board: "sensor-test-board",
+        command: `sp;${Number(sensor)}`, boardId: board, plantId: plant }]);
       for(const result of [
         { status: 422, body: { status: "boardError", message: { kind: "error", code: "P007" } } },
         { status: 504, body: { status: "timeout" } },
@@ -2210,7 +2218,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await send(climate, { payload: { measurement: "temperature" } })).json().error.code).toBe("unassigned");
       await pool.query("UPDATE zones SET deleted_at = NULL WHERE id = $1", [zone]);
       await pool.query("UPDATE devices SET device_number = NULL WHERE id = $1", [climate]);
-      expect((await send(climate, { payload: { measurement: "temperature" } })).json().error.code).toBe("invalid-assignment");
+      expect((await send(climate, { payload: { measurement: "temperature" } })).json().error.code).toBe("board-unavailable");
       await pool.query("UPDATE devices SET device_number = 314159 WHERE id = $1", [climate]);
       await pool.query("UPDATE devices SET port = NULL WHERE id = $1", [climate]);
       expect((await send(climate, { payload: { measurement: "temperature" } })).json().error.code).toBe("invalid-assignment");
@@ -2221,12 +2229,12 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await send(unsafe, { payload: { measurement: "luminosity" } })).json().error.code).toBe("invalid-assignment");
       const before = forwarded.length;
       for(const [deviceId, measurement, command, kind] of [
-        [climate, "temperature", `st;314159;${climate}`, "temperature"],
-        [climate, "humidity", `sh;314159;${climate}`, "humidity"],
-        [light, "luminosity", `sl;271828;${light}`, "light"],
+        [climate, "temperature", `st;${climate}`, "temperature"],
+        [climate, "humidity", `sh;${climate}`, "humidity"],
+        [light, "luminosity", `sl;${light}`, "light"],
       ])
       {
-        response = { status: 200, body: { status: "reply", message: { kind, sensor: measurement === "luminosity" ? 271828 : 314159 } } };
+        response = { status: 200, body: { status: "reply", message: { kind, sensor: Number(deviceId) } } };
         expect((await send(deviceId, { payload: { measurement } })).json()).toEqual(response.body);
         expect(forwarded.at(-1)).toEqual({ secret: parserSecret, board: "sensor-test-environment", command, boardId: envBoard });
       }
@@ -2257,8 +2265,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       simulatorEnabled: true, discoveryIntervalMs: 100000,
       loadConfigs: async () => [{ name: "plant-identity-test", boardId: board, boardType: "plant",
         port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate }],
-      loadConfiguration: async () => ({ boardId: board, boardType: "plant", commands: ["ap;1;1;2;3;1;2;40;70\n"],
-        notices: [], zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: initializedPlant }],
+      loadConfiguration: async () => ({ boardId: board, boardType: "plant",
+        commands: [`ap;${Number(sensor)};1;2;3;1;2;40;70\n`],
+        notices: [], zoneIdentities: [], moistureIdentities: [{ plant: Number(sensor), plantId: initializedPlant }],
         plannedDay: "2026-01-02", staleSchedule: false }),
     });
     const parserSecret = "p".repeat(32);
@@ -2290,8 +2299,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
       const result = await test();
       expect(result.statusCode).toBe(200);
-      expect(result.json()).toMatchObject({ status: "reply", message: { kind: "plantMoisture", plant: 1 } });
-      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("sp;1");
+      expect(result.json()).toMatchObject({ status: "reply", message: { kind: "plantMoisture", plant: Number(sensor) } });
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`sp;${Number(sensor)}`);
     }
     finally
     {
@@ -2313,12 +2322,12 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       VALUES ('plant-range', 'plant-range-board', 1, $1, 40, 70) RETURNING id`, [board])).rows[0].id;
     const unassigned: string = (await pool.query(`INSERT INTO plants (name, device, plant)
       VALUES ('plant-range-unassigned', 'plant-range-unassigned', 1) RETURNING id`)).rows[0].id;
-    await pool.query(`INSERT INTO devices
+    const sensorId: string = (await pool.query(`INSERT INTO devices
       (name, device_type, board_id, assigned_plant_id, serial_bus, expander_board, port, calibration_low, calibration_high)
-      VALUES ('plant-range-sensor', 'moisture_sensor', $1, $2, 1, 2, 3, 1, 3)`, [board, plant]);
+      VALUES ('plant-range-sensor', 'moisture_sensor', $1, $2, 1, 2, 3, 1, 3) RETURNING id`, [board, plant])).rows[0].id;
     await pool.query(`INSERT INTO plant_moisture
-      (device, plant, value, watering_attempt, device_time, received_at, plant_id, calibration_dry, calibration_wet, moisture_percent)
-      VALUES ('plant-range-board', 1, 2, 0, 1, now(), $1, 1, 3, 50)`, [plant]);
+      (device, plant, sensor_id, value, watering_attempt, device_time, received_at, plant_id, calibration_dry, calibration_wet, moisture_percent)
+      VALUES ('plant-range-board', 1, $2, 2, 0, 1, now(), $1, 1, 3, 50)`, [plant, sensorId]);
     const cache = new BoardConfigurationCache(pool, null, () => {});
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000,
@@ -2362,7 +2371,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(publish).toHaveBeenCalledWith(["plant", `plant/${plant}`], plant);
       expect(publish).toHaveBeenCalledWith(["dashboard", "alert"]);
       await vi.waitFor(() => expect(simulator.boards[0].commandHistory().commands.at(-1)?.line)
-        .toBe("up;1;p;1;2;3;1;3;60;80"));
+        .toBe(`up;${Number(sensorId)};p;1;2;3;1;3;60;80`));
       expect((await pool.query(`SELECT reading_value, range_low, range_high FROM alerts
         WHERE moisture_range_plant_id = $1 AND closed_at IS NULL`, [plant])).rows)
         .toEqual([{ reading_value: 50, range_low: 60, range_high: 80 }]);
@@ -2395,7 +2404,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const failed = await set(plant, { low: 30, high: 70 });
       expect(failed.statusCode).toBe(502);
       expect(failed.json()).toMatchObject({ status: "partial_failure", persisted: true, error: { code: "parser" } });
-      expect((await cache.get(board)).commands).toContain("ap;1;1;2;3;1;3;30;70\n");
+      expect((await cache.get(board)).commands).toContain(`ap;${Number(sensorId)};1;2;3;1;3;30;70\n`);
     }
     finally
     {
@@ -2452,14 +2461,14 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
       const injected = await fetch(`http://127.0.0.1:${simulator.port}/boards/plant-remove-board/action`, {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "send", line: "P007;1" }),
+        body: JSON.stringify({ action: "send", line: `P007;${Number(sensor)}` }),
       });
       expect(injected.status).toBe(200);
       await vi.waitFor(() => expect(collector.snapshot()[0]?.errors).toHaveLength(1));
       const response = await app.inject({ method: "DELETE", url: `/internal/plants/${plant}`, headers });
       expect(response.statusCode).toBe(200);
       expect(response.json()).toMatchObject({ id: plant, status: "deleted", persisted: true, parser: "confirmed" });
-      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("rd;p;1");
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`rd;p;${Number(sensor)}`);
       expect(collector.snapshot()[0]?.errors).toEqual([]);
       await expect(collector.removePlant("plant-remove-board", board, 1, plant))
         .rejects.toMatchObject({ code: "unavailable" });
@@ -2489,12 +2498,18 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     const simulator = new Simulator([{ name: "device-test-environment", type: "environment", port: 0 }], 0, 100000);
     await simulator.start();
     let parserBoardId = "";
+    let sensorIds: { climate: string; light: string; zone: string } | null = null;
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000,
       loadConfigs: async () => [{ name: "device-test-environment", boardId: parserBoardId, boardType: "environment",
         port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
-      loadConfiguration: async () => ({ boardId: parserBoardId, boardType: "environment", notices: [], zoneIdentities: [], moistureIdentities: [],
-        commands: ["az;1\n", "ah;71;d;1;1;1;1\n", "al;72;1;1;1;2;4;4\n"], plannedDay: "2026-01-02", staleSchedule: false }),
+      loadConfiguration: async () => {
+        if(!sensorIds) throw new Error("Missing test sensor IDs");
+        return { boardId: parserBoardId, boardType: "environment", notices: [], zoneIdentities: [], moistureIdentities: [],
+          commands: [`az;${sensorIds.zone}\n`, `ah;${sensorIds.climate};d;${sensorIds.zone};1;1;1\n`,
+            `al;${sensorIds.light};${sensorIds.zone};1;1;2;4;4\n`],
+          plannedDay: "2026-01-02", staleSchedule: false };
+      },
     });
     const parserSecret = "p".repeat(32);
     const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
@@ -2523,15 +2538,16 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
           ('device-test-light', 'luminosity_sensor', $1, $2, 72),
           ('device-test-missing', 'humidity_temperature_sensor', $1, $2, 73) RETURNING id, name`, [board, zone]);
       const id = (name: string) => devices.rows.find((row) => row.name === name).id;
+      sensorIds = { climate: id("device-test-climate"), light: id("device-test-light"), zone };
       await pool.query("UPDATE devices SET serial_bus = 1, expander_board = 1, port = 1 WHERE id = ANY($1::bigint[])",
         [devices.rows.map((row) => row.id)]);
       await collector.start();
       await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
       const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
-      for(const [name, measurement, kind, sensor, value, prefix] of [
-        ["device-test-climate", "temperature", "temperature", 71, 72, "st"],
-        ["device-test-climate", "humidity", "humidity", 71, 55, "sh"],
-        ["device-test-light", "luminosity", "light", 72, 500, "sl"],
+      for(const [name, measurement, kind, value, prefix] of [
+        ["device-test-climate", "temperature", "temperature", 72, "st"],
+        ["device-test-climate", "humidity", "humidity", 55, "sh"],
+        ["device-test-light", "luminosity", "light", 500, "sl"],
       ] as const)
       {
         const deviceId = id(name);
@@ -2539,15 +2555,17 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
           method: "POST", url: `/internal/admin/devices/${deviceId}/test`, headers, payload: { measurement },
         });
         expect(result.statusCode).toBe(200);
-        expect(result.json()).toMatchObject({ status: "reply", message: { kind, sensor, value } });
-        expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`${prefix};${sensor};${deviceId}`);
+        expect(result.json()).toMatchObject({ status: "reply", message: { kind, sensor: Number(deviceId), value } });
+        expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`${prefix};${deviceId}`);
       }
       const missing = await app.inject({
         method: "POST", url: `/internal/admin/devices/${id("device-test-missing")}/test`,
         headers, payload: { measurement: "temperature" },
       });
       expect(missing.statusCode).toBe(422);
-      expect(missing.json()).toMatchObject({ status: "boardError", message: { code: "E013", targetId: 73 } });
+      expect(missing.json()).toMatchObject({
+        status: "boardError", message: { code: "E013", targetId: Number(id("device-test-missing")) },
+      });
       parserBoardId = "9223372036854775807";
       await collector.sync();
       await vi.waitFor(() => expect(collector.snapshot()[0]).toMatchObject({
@@ -2697,11 +2715,12 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         VALUES ('claim-environment', 'environment', 'claim-environment-port', 1000000) RETURNING id`)).rows[0].id;
       const zone = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
         VALUES ('claim-zone', $1, 3) RETURNING id`, [environment])).rows[0].id;
+      const zoneProtocolId = Number(zone);
       const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
         VALUES ('claim-window', 'window', 'claim-window-port', 1000000) RETURNING id`)).rows[0].id;
       const now = new Date();
       const dayStart = (now.getHours() * 60 + now.getMinutes() + 1438) % 1440;
-      const temperature = { zone: 3, zoneId: zone, dayStart, nightStart: (dayStart + 720) % 1440 };
+      const temperature = { zone: zoneProtocolId, zoneId: zone, dayStart, nightStart: (dayStart + 720) % 1440 };
       const observedAt = new Date(now.getTime() - 24 * 60 * 60 * 1000);
       const transition = latestTemperatureTransition(temperature, observedAt, now);
       if(!transition) throw new Error("Missing test transition");
@@ -2783,7 +2802,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       .mockRejectedValueOnce(new ParserApiRequestError("schedule-guard-rejected", "Schedule changed"))
       .mockRejectedValueOnce(new ParserApiRequestError("unavailable", "Window disconnected"))
       .mockResolvedValue({ status: "confirmed", message: { kind: "windowAutomatic", frontOpen: true, frontClose: true,
-        sideOpen: false, sideClose: false, topOpen: false, topClose: false, timestamp: 123 } });
+        sideOpen: false, sideClose: false, topOpen: false, topClose: false } });
     const parser = createDiagnosticsServer(secret, () => snapshot, { windowMode });
     parser.listen(0, "127.0.0.1");
     await once(parser, "listening");
@@ -2797,11 +2816,12 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         VALUES ('monitor-environment', 'environment', 'monitor-environment-port', 1000000) RETURNING id`)).rows[0].id;
       const zone = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
         VALUES ('monitor-zone', $1, 3) RETURNING id`, [environment])).rows[0].id;
+      const zoneProtocolId = Number(zone);
       const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
         VALUES ('monitor-window', 'window', 'monitor-window-port', 1000000) RETURNING id`)).rows[0].id;
       const now = new Date();
       const dayStart = (now.getHours() * 60 + now.getMinutes() + 1438) % 1440;
-      const temperature = { zone: 3, zoneId: zone, dayStart, nightStart: (dayStart + 720) % 1440 };
+      const temperature = { zone: zoneProtocolId, zoneId: zone, dayStart, nightStart: (dayStart + 720) % 1440 };
       const observedAt = new Date(now.getTime() - 24 * 60 * 60 * 1000);
       const transition = latestTemperatureTransition(temperature, observedAt, now);
       if(!transition) throw new Error("Missing test transition");
@@ -2926,7 +2946,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       windowMode.mockImplementationOnce(async () => {
         await gate;
         return { status: "confirmed", message: { kind: "windowAutomatic", frontOpen: true, frontClose: true,
-          sideOpen: false, sideClose: false, topOpen: false, topClose: false, timestamp: 123 } };
+          sideOpen: false, sideClose: false, topOpen: false, topClose: false } };
       });
       try
       {
@@ -2977,11 +2997,12 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         VALUES ('scheduler-sim-environment', 'environment', 'scheduler-sim-environment-port', 1000000) RETURNING id`)).rows[0].id;
       const zone = (await pool.query(`INSERT INTO zones (name, board_id, zone_number)
         VALUES ('scheduler-sim-zone', $1, 3) RETURNING id`, [environment])).rows[0].id;
+      const zoneProtocolId = Number(zone);
       const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
         VALUES ('scheduler-sim-window', 'window', 'scheduler-sim-window-port', 1000000) RETURNING id`)).rows[0].id;
       const now = new Date();
       const dayStart = (now.getHours() * 60 + now.getMinutes() + 1438) % 1440;
-      const temperature = { zone: 3, zoneId: zone, dayStart, nightStart: (dayStart + 720) % 1440 };
+      const temperature = { zone: zoneProtocolId, zoneId: zone, dayStart, nightStart: (dayStart + 720) % 1440 };
       const observedAt = new Date(now.getTime() - 24 * 60 * 60 * 1000);
       const transition = latestTemperatureTransition(temperature, observedAt, now);
       if(!transition) throw new Error("Missing simulator transition");
@@ -2991,7 +3012,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await pool.query(`INSERT INTO window_settings (board_id, position, automatic_open, automatic_close,
         open_temperature, close_temperature, updated_at) VALUES ($1, 'front', false, false, 80, 70, $2)`, [board, earlier]);
       const plannedDay = localDay(now);
-      const command = `Tt;3;${Math.floor(dayStart / 60)};${dayStart % 60};${Math.floor(temperature.nightStart / 60)};${temperature.nightStart % 60}\n`;
+      const command = `Tt;${zoneProtocolId};${Math.floor(dayStart / 60)};${dayStart % 60};${Math.floor(temperature.nightStart / 60)};${temperature.nightStart % 60}\n`;
       collector = new Collector({
         simulatorEnabled: true, discoveryIntervalMs: 100000,
         configs: [
@@ -3002,9 +3023,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         ],
         loadConfiguration: async (id, type) => ({
           boardId: id, boardType: type, plannedDay, staleSchedule: false, notices: [], moistureIdentities: [],
-          zoneIdentities: type === "environment" ? [{ zone: 3, zoneId: zone }] : [],
-          commands: type === "environment" ? ["az;3\n", command] :
-            ["sz;3\n", "st;f;80;70\n", "am;f;o;0\n", "am;f;c;0\n"],
+          zoneIdentities: type === "environment" ? [{ zone: zoneProtocolId, zoneId: zone }] : [],
+          commands: type === "environment" ? [`az;${zoneProtocolId}\n`, command] :
+            [`sz;${zoneProtocolId}\n`, "st;f;80;70\n", "am;f;o;0\n", "am;f;c;0\n"],
         }),
       });
       await collector.start();
@@ -3265,8 +3286,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       configs: [{ name: "zone-control-board", boardId: board, boardType: "environment",
         port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
       loadConfiguration: async () => ({ boardId: board, boardType: "environment", notices: [],
-        zoneIdentities: [{ zone: 7, zoneId: configuredZone }], moistureIdentities: [],
-        commands: ["az;7\n"], plannedDay: "2026-01-02", staleSchedule: false }),
+        zoneIdentities: [{ zone: Number(configuredZone), zoneId: configuredZone }], moistureIdentities: [],
+        commands: [`az;${Number(configuredZone)}\n`], plannedDay: "2026-01-02", staleSchedule: false }),
     });
     const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
       { command: (name, command, boardId, zoneId) => collector.command(name, command, boardId, zoneId) });
@@ -3306,13 +3327,14 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await send({ target: "heating", stage: 1 })).statusCode).toBe(503);
       unavailable.mockRestore();
       expect(simulator.boards[0].commandHistory().commands).toHaveLength(initialCount);
+      const zoneProtocolId = Number(zone);
       for(const [payload, line] of [
-        [{ target: "cooling", enabled: true }, "cC;7;1"],
-        [{ target: "cooling", enabled: false }, "cC;7;0"],
-        [{ target: "heating", stage: 2 }, "cH;7;2"],
-        [{ target: "heating", stage: 1 }, "cH;7;1"],
-        [{ target: "heating", stage: 0 }, "cH;7;0"],
-        [{ target: "humidity", enabled: true }, "cM;7;1"],
+        [{ target: "cooling", enabled: true }, `cC;${zoneProtocolId};1`],
+        [{ target: "cooling", enabled: false }, `cC;${zoneProtocolId};0`],
+        [{ target: "heating", stage: 2 }, `cH;${zoneProtocolId};2`],
+        [{ target: "heating", stage: 1 }, `cH;${zoneProtocolId};1`],
+        [{ target: "heating", stage: 0 }, `cH;${zoneProtocolId};0`],
+        [{ target: "humidity", enabled: true }, `cM;${zoneProtocolId};1`],
       ] as const)
       {
         expect((await send(payload)).json()).toEqual({ status: "written" });
@@ -3376,12 +3398,14 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
        climate_interval_ms, automatic_cooling, automatic_heating, automatic_humidity, automatic_lighting)
       VALUES ('zone-auto', $1, 7, 85, 80, 80, 75, 65, 70, 60, 65, 2, 60, 50, 60, 100, 1000, 1000,
         false, false, false, false) RETURNING id`, [board])).rows[0].id;
+    const zoneProtocolId = Number(zone);
     await pool.query(`INSERT INTO zone_schedules (zone_id, schedule_type, mode, manual_day_start, manual_night_start)
       VALUES ($1, 'temperature', 'manual', '06:00', '18:00'), ($1, 'humidity', 'manual', '06:00', '18:00'),
         ($1, 'light', 'manual', '06:00', '18:00')`, [zone]);
-    await pool.query(`INSERT INTO devices
+    const sensorId: string = (await pool.query(`INSERT INTO devices
       (name, device_type, board_id, device_number, assigned_zone_id, sensor_model, serial_bus, expander_board, port)
-      VALUES ('zone-auto-humidity', 'humidity_temperature_sensor', $1, 2, $2, 'dht22', 1, 1, 2)`, [board, zone]);
+      VALUES ('zone-auto-humidity', 'humidity_temperature_sensor', $1, 2, $2, 'dht22', 1, 1, 2) RETURNING id`, [board, zone])).rows[0].id;
+    const sensorProtocolId = Number(sensorId);
     const today = localDay(new Date());
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
@@ -3455,8 +3479,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await schedule(unassigned, { type: "light", mode: "manual", dayStart: "07:00", nightStart: "20:00" })).json())
         .toEqual({ status: "unconfigured", persisted: true, type: "light", mode: "manual" });
       for(const [target, line, column] of [
-        ["cooling", "ec;7;1", "automatic_cooling"], ["heating", "eh;7;1", "automatic_heating"],
-        ["humidity", "eH;7;1", "automatic_humidity"], ["lighting", "eL;7;1", "automatic_lighting"],
+        ["cooling", `ec;${zoneProtocolId};1`, "automatic_cooling"], ["heating", `eh;${zoneProtocolId};1`, "automatic_heating"],
+        ["humidity", `eH;${zoneProtocolId};1`, "automatic_humidity"], ["lighting", `eL;${zoneProtocolId};1`, "automatic_lighting"],
       ] as const)
       {
         expect((await set(zone, { target, enabled: true })).json())
@@ -3468,13 +3492,13 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const invalid = await settings(zone, { target: "cooling", dayOn: 80, dayOff: 80, nightOn: 75, nightOff: 70 });
       expect(invalid.statusCode).toBe(400);
       for(const [payload, line] of [
-        [{ target: "cooling", dayOn: 86, dayOff: 81, nightOn: 79, nightOff: 74 }, "sC;7;86;81;79;74"],
+        [{ target: "cooling", dayOn: 86, dayOff: 81, nightOn: 79, nightOff: 74 }, `sC;${zoneProtocolId};86;81;79;74`],
         [{ target: "heating", dayOn: 61, dayOff: 67, nightOn: 57, nightOff: 63,
-          stage2Differential: 3, stage2DelaySeconds: 90 }, "sH;7;61;67;57;63;3;90"],
-        [{ target: "humidity", day: 45, night: 55 }, "sM;7;45;55"],
-        [{ target: "lightThreshold", value: 250 }, "sD;7;250"],
-        [{ target: "lightInterval", milliseconds: 2000 }, "zl;7;2000"],
-        [{ target: "climateInterval", milliseconds: 3000 }, "zt;7;3000"],
+          stage2Differential: 3, stage2DelaySeconds: 90 }, `sH;${zoneProtocolId};61;67;57;63;3;90`],
+        [{ target: "humidity", day: 45, night: 55 }, `sM;${zoneProtocolId};45;55`],
+        [{ target: "lightThreshold", value: 250 }, `sD;${zoneProtocolId};250`],
+        [{ target: "lightInterval", milliseconds: 2000 }, `zl;${zoneProtocolId};2000`],
+        [{ target: "climateInterval", milliseconds: 3000 }, `zt;${zoneProtocolId};3000`],
       ] as const)
       {
         expect((await settings(zone, payload)).json())
@@ -3496,37 +3520,38 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await schedule(zone, { type: "temperature", mode: "manual",
         dayStart: "07:30", nightStart: "19:15" })).json())
         .toEqual({ status: "confirmed", persisted: true, type: "temperature", mode: "manual" });
-      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("Tt;7;7;30;19;15");
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`Tt;${zoneProtocolId};7;30;19;15`);
       const nextGeneration = collector.snapshot()[0].scheduleGeneration;
       expect(nextGeneration).toEqual(expect.any(String));
       expect(nextGeneration).not.toBe(generation);
       expect(scheduleStatuses).toHaveBeenLastCalledWith(expect.objectContaining({ state: "updated",
         scheduleObservation: expect.objectContaining({ generation: nextGeneration, temperatures: [
-          { zone: 7, zoneId: zone, dayStart: 450, nightStart: 1155 },
+          { zone: zoneProtocolId, zoneId: zone, dayStart: 450, nightStart: 1155 },
         ] }) }));
       const liveBoard = (await readParserDiagnostics(parserUrl, parserSecret)).boards[0];
       expect(await liveTemperatureSchedule(pool, liveBoard)).toBeNull();
       expect(await processor.status(statusRecords[statusRecords.length - 1])).toBe(true);
       expect(await liveTemperatureSchedule(pool, liveBoard)).toMatchObject({ generation: nextGeneration,
-        temperatures: [{ zone: 7, zoneId: zone, dayStart: 450, nightStart: 1155 }] });
+        temperatures: [{ zone: zoneProtocolId, zoneId: zone, dayStart: 450, nightStart: 1155 }] });
       expect((await schedule(zone, { type: "light", mode: "manual",
         dayStart: "06:45", nightStart: "21:15" })).statusCode).toBe(200);
-      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("sL;7;6;45;21;15");
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`sL;${zoneProtocolId};6;45;21;15`);
       expect((await schedule(zone, { type: "humidity", mode: "manual",
         dayStart: "07:10", nightStart: "20:15" })).statusCode).toBe(200);
       expect((await schedule(zone, { type: "humidity", mode: "automatic" })).statusCode).toBe(200);
-      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("Ht;7;6;15;18;25");
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`Ht;${zoneProtocolId};6;15;18;25`);
       expect((await pool.query(`SELECT mode, manual_day_start::text AS day, manual_night_start::text AS night
         FROM zone_schedules WHERE zone_id = $1 AND schedule_type = 'humidity'`, [zone])).rows)
         .toEqual([{ mode: "automatic", day: "07:10:00", night: "20:15:00" }]);
       expect((await schedule(zone, { type: "humidity", mode: "manual" })).statusCode).toBe(200);
-      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("Ht;7;7;10;20;15");
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`Ht;${zoneProtocolId};7;10;20;15`);
       const errorSource = { board: "zone-auto-board", scope: "environment", code: "E024",
-        plant: null, pump: null, target: "humidityTempSensor", targetId: 2 };
+        plant: null, sensorId: null, pump: null, target: "humidityTempSensor", targetId: sensorProtocolId,
+        targetIdIsDatabaseId: true };
       const deviceError: string = (await pool.query(`INSERT INTO device_errors
-        (device, scope, code, description, target_type, target)
+        (device, scope, code, description, target_type, target, target_is_database_id)
         VALUES ('zone-auto-board', 'environment', 'E024', 'Unable to read humidity/temperature sensor',
-          'humidityTempSensor', 2) RETURNING id`)).rows[0].id;
+          'humidityTempSensor', $1, true) RETURNING id`, [sensorId])).rows[0].id;
       const boardAlert: string = (await pool.query(`INSERT INTO alerts
         (kind, category, message, board_id, parser_error_source)
         VALUES ('board', 'reading_errors', 'sensor read failed', $1, $2::jsonb) RETURNING id`,
@@ -3534,7 +3559,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const clearedError = await clearBoardError(deviceError);
       expect(clearedError.statusCode).toBe(200);
       expect(clearedError.json()).toMatchObject({ id: deviceError, status: "cleared", clearedAt: expect.any(String) });
-      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("ce;h;2");
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`ce;h;${sensorProtocolId}`);
       expect((await pool.query("SELECT cleared_at IS NOT NULL AS cleared FROM device_errors WHERE id = $1", [deviceError])).rows)
         .toEqual([{ cleared: true }]);
       expect((await pool.query("SELECT closed_at IS NOT NULL AS closed, closing_reason FROM alerts WHERE id = $1",
@@ -3595,16 +3620,16 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const failed = await set(zone, { target: "cooling", enabled: false });
       expect(failed.statusCode).toBe(502);
       expect(failed.json()).toMatchObject({ status: "partial_failure", persisted: true });
-      expect((await cache.get(board)).commands).toContain("ec;7;0\n");
+      expect((await cache.get(board)).commands).toContain(`ec;${zoneProtocolId};0\n`);
       const failedSetting = await settings(zone, { target: "humidity", day: 46, night: 56 });
       expect(failedSetting.statusCode).toBe(502);
       expect(failedSetting.json()).toMatchObject({ status: "partial_failure", persisted: true });
-      expect((await cache.get(board)).commands).toContain("sM;7;46;56\n");
+      expect((await cache.get(board)).commands).toContain(`sM;${zoneProtocolId};46;56\n`);
       const failedSchedule = await schedule(zone, { type: "temperature", mode: "manual",
         dayStart: "08:30", nightStart: "21:30" });
       expect(failedSchedule.statusCode).toBe(502);
       expect(failedSchedule.json()).toMatchObject({ status: "partial_failure", persisted: true });
-      expect((await cache.get(board)).commands).toContain("Tt;7;8;30;21;30\n");
+      expect((await cache.get(board)).commands).toContain(`Tt;${zoneProtocolId};8;30;21;30\n`);
     }
     finally
     {
@@ -4133,7 +4158,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         name: "plant-config-active", boardId: board, boardName: "plant-config-board", recordedBoard: "plant-config-board",
         plantNumber: 1, moistureLow: 20, moistureHigh: 70, wateringEnabled: true,
         boardDisabled: true, connectionState: null, legacySensorId: null,
-        lastStoredMoisture: { value: 2, moisturePercent: 50, device: "old-board", plantNumber: 4,
+        lastStoredMoisture: { value: 2, moisturePercent: 50, sensorId: null, device: "old-board", plantNumber: 4,
           wateringAttempt: 0, deviceTime: "100", receivedAt: expect.any(String), live: false,
           lastObservedAt: null, stale: null },
         sensor: { id: device("plant-config-sensor"), name: "plant-config-sensor", boardId: board,
@@ -4709,11 +4734,12 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const receivedAt = new Date(now - 2 * 86400000);
       const observedAt = new Date(now - 5000);
       await pool.query(`INSERT INTO plant_moisture
-        (device, plant, plant_id, value, watering_attempt, device_time, received_at, calibration_dry, calibration_wet, moisture_percent)
-        VALUES ('plant-live-board', 1, $1, 2, 0, 1, $2, 3, 1, 50)`, [plant, receivedAt]);
-      const message = parseMessage("pm;1;200;0;1");
-      const reading: ReadingRecord = { device: "plant-live-board", key: messageKey(message), kind: message.kind,
-        line: "pm;1;200;0;1", message, plantId: plant, moistureCalibration: { dry: 3, wet: 1 }, receivedAt: observedAt };
+        (device, plant, sensor_id, plant_id, value, watering_attempt, device_time, received_at, calibration_dry, calibration_wet, moisture_percent)
+        VALUES ('plant-live-board', 1, $2, $1, 2, 0, 1, $3, 3, 1, 50)`, [plant, sensor, receivedAt]);
+      const message = parseMessage(`pm;${Number(sensor)};200;0;1`);
+      const reading: ReadingRecord = { device: "plant-live-board", sensorId: sensor, key: messageKey(message), kind: message.kind,
+        line: `pm;${Number(sensor)};200;0;1`, message, plantId: plant,
+        moistureCalibration: { dry: 3, wet: 1 }, receivedAt: observedAt };
       boards.push({ device: "plant-live-board", boardId: board, path: "plant-live-port", status: "connected",
         wasConnected: true, connectedAt, maintenanceDisabled: false, initialization: "initialized", outputStatus: "normal",
         readings: [reading], errors: [] });
@@ -5480,17 +5506,17 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
           [item.data.board_id, item.data.zone_number, item.data.equipment, item.data.state]);
       };
       expect(await equipmentRows(`boardId=${board}&zoneNumber=1&equipment=heater`))
-        .toEqual([[board, 1, "heater", "off"], [board, 1, "heater", "on"]]);
+        .toEqual([[board, "1", "heater", "off"], [board, "1", "heater", "on"]]);
       expect(await equipmentRows(`boardId=${board}&equipment=heater`))
-        .toEqual([[board, 1, "heater", "off"], [board, 1, "heater", "on"],
-          [board, 2, "heater", "off"], [board, 2, "heater", "on"]]);
+        .toEqual([[board, "1", "heater", "off"], [board, "1", "heater", "on"],
+          [board, "2", "heater", "off"], [board, "2", "heater", "on"]]);
       expect(await equipmentRows(`boardId=${board}&zoneNumber=1`))
-        .toEqual([[board, 1, "heater", "off"], [board, 1, "heater", "on"],
-          [board, 1, "fan", "off"], [board, 1, "fan", "on"]]);
+        .toEqual([[board, "1", "heater", "off"], [board, "1", "heater", "on"],
+          [board, "1", "fan", "off"], [board, "1", "fan", "on"]]);
       expect(await equipmentRows(`boardId=${board}`)).toEqual([
-        [board, 1, "heater", "off"], [board, 1, "heater", "on"],
-        [board, 1, "fan", "off"], [board, 1, "fan", "on"],
-        [board, 2, "heater", "off"], [board, 2, "heater", "on"],
+        [board, "1", "heater", "off"], [board, "1", "heater", "on"],
+        [board, "1", "fan", "off"], [board, "1", "fan", "on"],
+        [board, "2", "heater", "off"], [board, "2", "heater", "on"],
       ]);
       expect(await equipmentRows(`boardId=${otherBoard}&zoneNumber=0`)).toEqual([]);
       expect(await equipmentRows(`boardId=${board}&zoneNumber=2147483647`)).toEqual([]);
@@ -5507,8 +5533,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
           ($4, 4, $2, 'fan', 'on', 5, now() - interval '7 days 1 hour')`,
         [board, oldEquipmentZone, newEquipmentZone, otherBoard]);
       expect(await equipmentRows(`zoneId=${oldEquipmentZone}&equipment=fan`))
-        .toEqual([[board, 3, "fan", "on"], [otherBoard, 4, "fan", "on"]]);
-      expect(await equipmentRows(`zoneId=${newEquipmentZone}`)).toEqual([[board, 3, "fan", "on"]]);
+        .toEqual([[board, "3", "fan", "on"], [otherBoard, "4", "fan", "on"]]);
+      expect(await equipmentRows(`zoneId=${newEquipmentZone}`)).toEqual([[board, "3", "fan", "on"]]);
       expect((await app.inject({ method: "GET", headers,
         url: `/internal/history/recent?kind=equipment&zoneId=${oldEquipmentZone}&boardId=${board}` })).statusCode).toBe(400);
       for(const table of ["humidity", "luminosity"])

@@ -444,6 +444,18 @@ export class SimulatedBoard
         break;
       case "plant.readPlant": this.plantReading(numberArg(command, 0), time); break;
       case "plant.readWaterLevel": this.waterReading(numberArg(command, 0), time); break;
+      case "plant.testMoistureSensor":
+      {
+        const id = numberArg(command, 3);
+        this.output(this.plants.has(id) ? `cs;225;${id}` : `P001;${id}`);
+        break;
+      }
+      case "plant.testWaterLevelSensor":
+      {
+        const id = numberArg(command, 3);
+        this.output(this.waterSensors.has(id) ? `cs;725;${id}` : `P002;${id}`);
+        break;
+      }
       case "environment.addZone":
       {
         const zone = numberArg(command, 0);
@@ -574,15 +586,11 @@ export class SimulatedBoard
           const sensor = (kind === "h" ? this.climateSensors : this.lightSensors).get(id);
 
           if(!sensor) this.output(`${kind === "h" ? "E013" : "E016"};${id}`);
-          else if(!sensor.address)
-          {
-            console.warn(`[sim:${this.config.name}] unsupported device information for sensor without I2C address`);
-            this.output(`U101;${line}`);
-          }
           else
           {
             const model = kind === "h" ? `;${sensor.model}` : "";
-            this.output(`d${kind};${id}${model};${sensor.serialBus};${sensor.board};${sensor.port};${sensor.zone};${sensor.address.join(";")}`);
+            const address = sensor.address?.join("") ?? "";
+            this.output(`d${kind};${id}${model};${sensor.serialBus};${sensor.board};${sensor.port};${sensor.zone};${address}`);
           }
           break;
         }
@@ -736,7 +744,7 @@ export class SimulatedBoard
   private outputAutomatic(time: number): void
   {
     const flags = ["fo", "fc", "so", "sc", "to", "tc"].map((key) => this.automatic.get(key) ? 1 : 0);
-    this.output(`wc;${flags.join(";")};${time}`);
+    this.output(`wc;${flags.join(";")}`);
   }
 
   private emitReadings(): void

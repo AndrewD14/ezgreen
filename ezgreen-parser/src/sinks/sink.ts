@@ -20,7 +20,8 @@ export interface ReadingRecord
 export function hasZoneIdentity(message: ParsedMessage): message is Extract<ParsedMessage, { zone: number }>
 {
   return message.kind === "zoneTemperature" || message.kind === "zoneHumidity" || message.kind === "zoneLight" ||
-    message.kind === "zoneFan" || message.kind === "zoneHeat" || message.kind === "zoneHumidifier";
+    message.kind === "zoneFan" || message.kind === "zoneHeat" || message.kind === "zoneHumidifier" ||
+    message.kind === "zoneLightState";
 }
 
 export function validMoistureCalibration(value: unknown): value is { dry: number; wet: number }

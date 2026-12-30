@@ -18,7 +18,7 @@ interface Target
   boardId: string;
   board: string;
   zoneId: string;
-  zone: number;
+  zone: string;
   scheduleBoardId: string;
 }
 
@@ -128,7 +128,7 @@ export class WindowAutomaticMonitor
       throw error;
     }
     const targets = (await this.pool.query<Target>(`
-      SELECT wb.board_id AS "boardId", w.name AS board, z.id AS "zoneId", z.zone_number AS zone,
+      SELECT wb.board_id AS "boardId", w.name AS board, z.id::text AS "zoneId", z.id::text AS zone,
         z.board_id AS "scheduleBoardId"
       FROM window_boards wb JOIN boards w ON w.id = wb.board_id
       JOIN zones z ON z.id = wb.zone_id JOIN boards e ON e.id = z.board_id
@@ -136,7 +136,7 @@ export class WindowAutomaticMonitor
         AND z.deleted_at IS NULL AND e.deleted_at IS NULL AND e.board_type = 'environment'
     `)).rows;
     const deferred = (await this.pool.query<Deferred>(`
-      SELECT t.board_id AS "boardId", w.name AS board, z.id AS "zoneId", z.zone_number AS zone,
+      SELECT t.board_id AS "boardId", w.name AS board, z.id::text AS "zoneId", z.id::text AS zone,
         z.board_id AS "scheduleBoardId", t.position, t.transition_at AS transition
       FROM window_automatic_transitions t JOIN boards w ON w.id = t.board_id
       JOIN zones z ON z.id = t.zone_id
@@ -166,7 +166,7 @@ export class WindowAutomaticMonitor
       const target = targetsByBoard.get(board.boardId);
       const schedule = target ? await scheduleFor(target) : null;
       const available = !!target && !!schedule &&
-        schedule.temperatures.some((item) => item.zoneId === target.zoneId && item.zone === target.zone);
+        schedule.temperatures.some((item) => item.zoneId === target.zoneId && String(item.zone) === target.zone);
       availabilityChanged = await this.availability(board.boardId, available) || availabilityChanged;
     }
     if(availabilityChanged) await this.publish();
@@ -192,7 +192,7 @@ export class WindowAutomaticMonitor
               if(!window || window.status !== "connected" || window.initialization !== "initialized" || window.maintenanceDisabled)
                 continue;
               const schedule = await scheduleFor(entry);
-              if(!schedule || !schedule.temperatures.some((item) => item.zoneId === entry.zoneId && item.zone === entry.zone))
+              if(!schedule || !schedule.temperatures.some((item) => item.zoneId === entry.zoneId && String(item.zone) === entry.zone))
                 continue;
               const status = await reserveDeferredWindowTransition(this.pool, entry.boardId, entry.position, entry.transition);
               if(status === "retrying") await this.apply(entry, entry.position, entry.transition, schedule, true);
@@ -201,7 +201,8 @@ export class WindowAutomaticMonitor
             const target = group.target;
             if(!target) return;
             const schedule = await scheduleFor(target);
-            const temperature = schedule?.temperatures.find((item) => item.zoneId === target.zoneId && item.zone === target.zone);
+            const temperature = schedule?.temperatures.find((item) =>
+              item.zoneId === target.zoneId && String(item.zone) === target.zone);
             if(!schedule || !temperature) return;
             const transition = latestTemperatureTransition(temperature, schedule.observedAt, new Date());
             if(!transition) return;

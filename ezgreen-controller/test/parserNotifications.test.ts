@@ -123,13 +123,56 @@ describe("parser notification boundary", () =>
     finally { await app.close(); }
   });
 
+  it("verifies plant moisture by database sensor ID without a 32-bit limit", async () =>
+  {
+    const sensorId = 4294967296;
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const query = vi.spyOn(pool, "query").mockResolvedValueOnce({ rows: [{ stored: true, plantId: "123" }] } as never);
+    const publish = vi.spyOn(TopicHub.prototype, "publish").mockResolvedValue();
+    const app = await createServer(pool, websiteSecret, pool, null, parserSecret);
+    const event = { eventId, type: "change", board: "p1", kind: "plantMoisture",
+      key: `plantMoisture:${sensorId}`,
+      item: { kind: "plantMoisture", plant: sensorId, value: 2.4, wateringAttempt: 0, timestamp: 1700000000 }, at };
+    try
+    {
+      const response = await app.inject({ method: "POST", url: "/internal/parser/events",
+        headers: { "x-ezgreen-parser-secret": parserSecret }, payload: event });
+      expect(response.statusCode).toBe(200);
+      expect(query).toHaveBeenCalledWith(expect.stringContaining("sensor_id = $2::bigint"),
+        ["p1", sensorId, 2.4, 0, 1700000000, at]);
+      expect(publish).toHaveBeenCalledWith(["plant", "plant/123"], "123");
+    }
+    finally { await app.close(); }
+  });
+
+  it("verifies sa replies using receive time without inventing a device timestamp", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const query = vi.spyOn(pool, "query").mockResolvedValueOnce({ rows: [{ stored: true }] } as never);
+    const publish = vi.spyOn(TopicHub.prototype, "publish").mockResolvedValue();
+    const app = await createServer(pool, websiteSecret, pool, null, parserSecret);
+    const item = { kind: "windowAutomatic", frontOpen: true, frontClose: false, sideOpen: true,
+      sideClose: false, topOpen: false, topClose: true };
+    const event = { eventId, type: "change", board: "w1", kind: "windowAutomatic", key: "windowAutomatic", item, at };
+    try
+    {
+      const response = await app.inject({ method: "POST", url: "/internal/parser/events",
+        headers: { "x-ezgreen-parser-secret": parserSecret }, payload: event });
+      expect(response.statusCode).toBe(200);
+      expect(query).toHaveBeenCalledWith(expect.stringContaining("r.device_time IS NULL"),
+        ["w1", true, false, true, false, false, true, at]);
+      expect(publish).toHaveBeenCalledWith(["environment"], undefined);
+    }
+    finally { await app.close(); }
+  });
+
   it("rejects malformed board error details before accessing the database", async () =>
   {
     const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
     const connect = vi.spyOn(pool, "connect");
     const app = await createServer(pool, websiteSecret, pool, null, parserSecret);
     const detail = { kind: "error", scope: "plant", code: "P007", description: "Sensor disconnected",
-      plant: 1, pump: null, target: null, targetId: null, detail: null };
+      plant: null, sensorId: 1, pump: null, target: null, targetId: null, detail: null };
     const event = { eventId, type: "alert", source: "board", board: "p1", kind: "error",
       key: "error:P007", message: detail.description, detail, at };
     try
@@ -139,6 +182,7 @@ describe("parser notification boundary", () =>
         { ...event, message: "Other message" },
         { ...event, detail: { ...detail, scope: "window" } },
         { ...event, detail: { ...detail, plant: 2147483648 } },
+        { ...event, detail: { ...detail, sensorId: Number.MAX_SAFE_INTEGER + 1 } },
         { ...event, detail: { ...detail, target: "fan" } },
         { ...event, detail: { ...detail, detail: "\0" } },
         { ...event, detail: { ...detail, extra: true } },

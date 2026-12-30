@@ -111,7 +111,10 @@ export class EventProcessor
     {
       await this.notifications.send({
         type: "alert", source: "board", board: record.device, kind: record.kind, key: record.key,
-        message: record.message.description, detail: record.message, at, eventId: id,
+        message: record.message.description,
+        detail: { ...record.message, plant: null,
+          sensorId: record.message.scope === "plant" ? record.message.plant : null },
+        at, eventId: id,
       });
     }
     else if(record.message.kind !== "deviceInfo")

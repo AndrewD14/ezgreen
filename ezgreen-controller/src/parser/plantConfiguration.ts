@@ -22,6 +22,7 @@ interface PlantRow
 
 interface DeviceRow
 {
+  id: string;
   name: string;
   device_type: string;
   board_id: string | null;
@@ -44,6 +45,14 @@ export interface PlantConfiguration
 function required(value: number | null, description: string): number
 {
   if(value === null || !Number.isFinite(value)) throw new Error(`Missing or invalid ${description}`);
+  return value;
+}
+
+function protocolSensorId(id: string): number
+{
+  const value = Number(id);
+  if(!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(value))
+    throw new Error(`Moisture sensor ID ${id} cannot be represented by the serial protocol`);
   return value;
 }
 
@@ -74,7 +83,7 @@ export async function loadPlantConfiguration(pool: pg.Pool, boardId: string): Pr
       FROM plants WHERE board_id = $1 AND deleted_at IS NULL ORDER BY plant
     `, [boardId]);
     const devices = await client.query<DeviceRow>(`
-      SELECT name, device_type, board_id, serial_bus, expander_board, port,
+      SELECT id::text AS id, name, device_type, board_id, serial_bus, expander_board, port,
              calibration_low, calibration_high, assigned_plant_id, enabled
       FROM devices
       WHERE deleted_at IS NULL AND device_type = 'moisture_sensor' AND (
@@ -102,12 +111,13 @@ export async function loadPlantConfiguration(pool: pg.Pool, boardId: string): Pr
         plan.notices.push({ plant: plant.plant, message: "No enabled moisture sensor on this board; plant was not configured" });
         continue;
       }
-      plan.commands.push(formatCommand("plant.addPlant", plant.plant,
+      const sensorId = protocolSensorId(sensor.id);
+      plan.commands.push(formatCommand("plant.addPlant", sensorId,
         required(sensor.serial_bus, `${sensor.name} serial bus`), required(sensor.expander_board, `${sensor.name} expander`),
         required(sensor.port, `${sensor.name} port`), required(sensor.calibration_low, `${sensor.name} dry calibration`),
         required(sensor.calibration_high, `${sensor.name} wet calibration`), required(plant.moisture_low, `plant ${plant.plant} low moisture`),
         required(plant.moisture_high, `plant ${plant.plant} high moisture`)));
-      plan.moistureIdentities.push({ plant: plant.plant, plantId: plant.id });
+      plan.moistureIdentities.push({ plant: sensorId, plantId: plant.id });
     }
     await client.query("COMMIT");
     return plan;

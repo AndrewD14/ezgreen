@@ -379,12 +379,12 @@ describe("board simulator", () =>
       await once(socket, "connect");
       socket.write("am;f;o;1\nst;f;80;70\nst;s;90.5;68.5\nsz;3\nst;f;70;70\nst;f;69;70\nsa\n");
       await vi.waitFor(() => {
-        expect(lines.some((line) => line.startsWith("wc;1;0;0;0;0;0;"))).toBe(true);
+        expect(lines.some((line) => line.startsWith("wc;1;0;0;0;0;0"))).toBe(true);
         expect(lines.filter((line) => line === "W001")).toHaveLength(2);
       });
       expect(lines.slice(0, 9)).toEqual([
         "ready", "ok", "ok", "ok", "ok", "W001", "W001", "ok",
-        expect.stringMatching(/^wc;1;0;0;0;0;0;\d+$/),
+        "wc;1;0;0;0;0;0",
       ]);
       expect(lines.some((line) => line.startsWith("U101;"))).toBe(false);
       const state = simulator.boards[0].windowConfiguration();
@@ -415,7 +415,7 @@ describe("board simulator", () =>
       await once(first, "connect");
       first.write("am;f;o;1\nst;f;80;70\nsz;3\ncw;f;o\nsa\n");
       await vi.waitFor(() => {
-        expect(firstLines.some((line) => line.startsWith("wc;1;0;0;0;0;0;"))).toBe(true);
+        expect(firstLines.some((line) => line.startsWith("wc;1;0;0;0;0;0"))).toBe(true);
         expect(firstLines.some((line) => line.startsWith("wc;f;o;"))).toBe(true);
       });
       const closed = once(first, "close");
@@ -428,7 +428,7 @@ describe("board simulator", () =>
       await once(second, "connect");
       second.write("sa\n");
       await vi.waitFor(() => {
-        expect(secondLines.some((line) => line.startsWith("wc;0;0;0;0;0;0;"))).toBe(true);
+        expect(secondLines.some((line) => line.startsWith("wc;0;0;0;0;0;0"))).toBe(true);
         expect(secondLines.some((line) => line.startsWith("wc;f;o;"))).toBe(true);
       });
       expect(simulator.boards[0].windowConfiguration()).toEqual({ zone: null, temperatures: {} });
@@ -454,11 +454,13 @@ describe("board simulator", () =>
     try
     {
       await once(socket, "connect");
-      socket.write("ap;3;1;2;4;1.25;3.5;40;75\nap;3;1;2;4;1.25;3.5;40;75\naW;7;1;2;3\naW;7;1;2;3\naw;6;1;2;4\naw;6;1;2;4\ndi;W;7\ndi;p;3\ndi;s;3\n");
+      socket.write("ap;3;1;2;4;1.25;3.5;40;75\nap;3;1;2;4;1.25;3.5;40;75\naW;7;1;2;3\naW;7;1;2;3\naw;6;1;2;4;1.2;3.4\naw;6;1;2;4;1.2;3.4\ncs;m;1;2;4;3\ncs;w;1;2;4;6\ndi;W;7\ndi;p;3\ndi;s;3\n");
       await vi.waitFor(() => {
         expect(lines).toContain("P012;3");
         expect(lines).toContain("P016;7");
         expect(lines).toContain("P014;6");
+        expect(lines).toContain("cs;225;3");
+        expect(lines).toContain("cs;725;6");
         expect(lines).toContain("dW;7;1;2;3");
         expect(lines).toContain("dp;3;4000;7500");
         expect(lines).toContain("ds;3;1;2;4;125;350");
@@ -514,7 +516,7 @@ describe("board simulator", () =>
     }
   });
 
-  it("reports I2C sensor information and keeps DHT22's undocumented address fields unsupported", async () =>
+  it("reports I2C sensor information and DHT22's blank address field", async () =>
   {
     const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 1000);
     await simulator.start();
@@ -529,9 +531,9 @@ describe("board simulator", () =>
       socket.write("ah;1;s;2;3;4;5;4;4\nal;2;2;3;4;6;2;3\nah;3;d;2;3;4;7\nah;1;s;2;3;4;5;4;4\ndi;h;1\ndi;l;2\ndi;h;3\n");
       await vi.waitFor(() => {
         expect(lines).toContain("E015;1");
-        expect(lines).toContain("dh;1;s;3;4;5;2;4;4");
-        expect(lines).toContain("dl;2;3;4;6;2;2;3");
-        expect(lines).toContain("U101;di;h;3");
+        expect(lines).toContain("dh;1;s;3;4;5;2;44");
+        expect(lines).toContain("dl;2;3;4;6;2;23");
+        expect(lines).toContain("dh;3;d;3;4;7;2;");
       });
       expect(parseMessage(lines.find((line) => line.startsWith("dh;"))!, "environment").kind).toBe("deviceInfo");
       expect(parseMessage(lines.find((line) => line.startsWith("dl;"))!, "environment").kind).toBe("deviceInfo");

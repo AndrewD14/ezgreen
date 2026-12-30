@@ -106,6 +106,14 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   from an old plant number or a later sensor assignment. Test stale assignments,
   sensor reassignment, reconnects, and delayed events. Existing exploratory
   plant-add changes are incomplete and must be reconciled before use.
+  Progress: shared command formatting/parsing now uses the documented sensor
+  IDs for moisture and environmental reads; `cs`, `zL`, and the revised
+  I2C-reply address shape are parsed and simulated. The Controller's plant
+  configuration snapshot now keys moisture identities by database sensor ID.
+  Migration 038 stores moisture/error sensor IDs separately from legacy plant
+  numbers and permits timestamp-free `sa` state. Complete live operation
+  guards, other error-ID mappings, stale/reassigned identity cases, and
+  hardware verification remain open.
 
 ## 4. Board simulator
 

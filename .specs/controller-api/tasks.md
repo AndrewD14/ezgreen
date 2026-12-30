@@ -356,6 +356,12 @@ reports partial failures (API-015, API-019).
   environmental-board behavior when a sunrise/sunset pair crosses UTC midnight;
   do not assume the clock's lack of time-zone support answers that question.
   Do not deploy until the updated simulator and physical board behavior are verified.
+  Progress: command planners use database sensor, device, and zone IDs with
+  safe integer checks. Migration 038 preserves legacy identities separately,
+  and error-clear identity distinguishes new database targets from historical
+  target numbers. Timestamp-free `sa` replies use Controller receive time.
+  PostgreSQL and simulator tests pass; complete UTC reconciliation and
+  physical-board validation remain open.
 - [B] **CT-041 Plant pictures.** Upload and serve plant pictures. Blocked on
   the "Plant images" decision (storage, file types, size, smaller copy for
   cards).

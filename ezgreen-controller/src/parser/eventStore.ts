@@ -123,9 +123,9 @@ export class ParserEventStore implements ReadingSink
           : null;
         if(percent !== null && !Number.isFinite(percent)) return Promise.reject(new ParserEventRejected("Invalid calibrated moisture reading"));
         return this.run(database,
-          `INSERT INTO plant_moisture (device, plant, value, watering_attempt, device_time, received_at, plant_id,
+          `INSERT INTO plant_moisture (device, plant, sensor_id, value, watering_attempt, device_time, received_at, plant_id,
              calibration_dry, calibration_wet, moisture_percent)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+           VALUES ($1, (SELECT p.plant FROM plants p WHERE p.id = $7::bigint), $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
           [device, m.plant, m.value, m.wateringAttempt, m.timestamp, receivedAt, record.plantId ?? null,
             calibration?.dry ?? null, calibration?.wet ?? null, percent],
         );
@@ -165,6 +165,9 @@ export class ParserEventStore implements ReadingSink
       case "zoneHumidifier":
         return this.equipment(database, device, m.zone, "humidifier", m.state, null, m.timestamp, receivedAt, record.zoneId);
 
+      case "zoneLightState":
+        return this.equipment(database, device, m.zone, "light", m.state, null, m.timestamp, receivedAt, record.zoneId);
+
       case "windowState":
         return this.run(database,
           `INSERT INTO window_position_readings (board_id, position, state, device_time, received_at)
@@ -176,8 +179,8 @@ export class ParserEventStore implements ReadingSink
         return this.run(database,
           `INSERT INTO window_automatic_readings
            (board_id, front_open, front_close, side_open, side_close, top_open, top_close, device_time, received_at)
-           VALUES ((SELECT id FROM boards WHERE name = $1 AND deleted_at IS NULL), $2, $3, $4, $5, $6, $7, $8, $9)`,
-          [device, m.frontOpen, m.frontClose, m.sideOpen, m.sideClose, m.topOpen, m.topClose, m.timestamp, receivedAt],
+           VALUES ((SELECT id FROM boards WHERE name = $1 AND deleted_at IS NULL), $2, $3, $4, $5, $6, $7, NULL, $8)`,
+          [device, m.frontOpen, m.frontClose, m.sideOpen, m.sideClose, m.topOpen, m.topClose, receivedAt],
         );
 
       case "deviceInfo":
@@ -189,9 +192,12 @@ export class ParserEventStore implements ReadingSink
 
       case "error":
         return this.run(database,
-          `INSERT INTO device_errors (device, scope, code, description, plant, pump, target_type, target, detail, received_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-          [device, m.scope, m.code, m.description, m.plant, m.pump, m.target, m.targetId, m.detail, receivedAt],
+          `INSERT INTO device_errors
+           (device, scope, code, description, plant, plant_sensor_id, pump, target_type, target, detail,
+            target_is_database_id, received_at)
+           VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, $11)`,
+          [device, m.scope, m.code, m.description, m.scope === "plant" ? m.plant : null,
+            m.pump, m.target, m.targetId, m.detail, m.scope === "environment" && m.targetId !== null, receivedAt],
         );
 
       default:
@@ -280,7 +286,7 @@ export class ParserEventStore implements ReadingSink
     database: Queryable,
     device: string,
     zone: number,
-    equipment: "fan" | "heater" | "humidifier",
+    equipment: "fan" | "heater" | "humidifier" | "light",
     state: "on" | "off",
     stage: number | null,
     deviceTime: number,

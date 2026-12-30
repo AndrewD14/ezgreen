@@ -5,6 +5,7 @@ import { localDay, type SunTimesSettings } from "./sunTimes.ts";
 export interface ZoneSchedule
 {
   zone: number;
+  noticeZone?: number;
   type: "temperature" | "humidity" | "light";
   mode: "automatic" | "manual";
   manualDayStart: string | null;
@@ -53,7 +54,7 @@ export function resolveScheduleTimes(
 ): { start: [number, number]; end: [number, number]; notice?: string } | { notice: string } | null
 {
   if(!Number.isFinite(now.getTime())) throw new Error("Invalid schedule date");
-  if(!Number.isSafeInteger(schedule.zone) || schedule.zone < 0) throw new Error("Invalid schedule zone");
+  if(!Number.isSafeInteger(schedule.zone) || schedule.zone <= 0) throw new Error("Invalid schedule zone");
   if(schedule.mode === "manual")
   {
     if(purpose === "daily") return null;
@@ -88,7 +89,8 @@ export function planSchedules(
   {
     const resolved = resolveScheduleTimes(schedule, sunDays, now, purpose);
     if(!resolved) continue;
-    if(resolved.notice) plan.notices.push({ zone: schedule.zone, type: schedule.type, message: resolved.notice });
+    if(resolved.notice)
+      plan.notices.push({ zone: schedule.noticeZone ?? schedule.zone, type: schedule.type, message: resolved.notice });
     if(!("start" in resolved)) continue;
     const args = [schedule.zone, ...resolved.start, ...resolved.end] as const;
     switch(schedule.type)
@@ -119,13 +121,21 @@ export async function planBoardSchedules(
 ): Promise<BoardSchedulePlan>
 {
   validateScheduleRequest(boardId, location, now);
-  const schedules = await client.query<ZoneSchedule & { zoneId: string }>(`
-    SELECT z.zone_number AS zone, z.id::text AS "zoneId", s.schedule_type AS type, s.mode,
+  const schedules = await client.query<Omit<ZoneSchedule, "zone"> & { zoneId: string; zoneNumber: number }>(`
+    SELECT z.id::text AS "zoneId", z.zone_number AS "zoneNumber", s.schedule_type AS type, s.mode,
            s.manual_day_start::text AS "manualDayStart", s.manual_night_start::text AS "manualNightStart"
     FROM zones z JOIN zone_schedules s ON s.zone_id = z.id
     WHERE z.board_id = $1 AND z.deleted_at IS NULL
     ORDER BY z.zone_number, s.schedule_type
   `, [boardId]);
+  const identities = new Map<number, string>();
+  const plannedSchedules: ZoneSchedule[] = schedules.rows.map((schedule) => {
+    const zone = Number(schedule.zoneId);
+    if(!/^[1-9]\d*$/.test(schedule.zoneId) || !Number.isSafeInteger(zone))
+      throw new Error(`Zone ID ${schedule.zoneId} cannot be represented by the serial protocol`);
+    identities.set(zone, schedule.zoneId);
+    return { ...schedule, zone, noticeZone: schedule.zoneNumber };
+  });
   const sunDays = location ? await client.query<ScheduleSunDay>(`
     SELECT to_char(day, 'YYYY-MM-DD') AS day, sunrise, sunset
     FROM sun_times
@@ -134,8 +144,7 @@ export async function planBoardSchedules(
       AND (sunrise AT TIME ZONE $4)::date = day AND (sunset AT TIME ZONE $4)::date = day
     ORDER BY day DESC LIMIT 1
   `, [location.lat, location.lng, localDay(now), Intl.DateTimeFormat().resolvedOptions().timeZone]) : { rows: [] };
-  const identities = new Map(schedules.rows.map((schedule) => [schedule.zone, schedule.zoneId]));
-  return { ...planSchedules(schedules.rows, sunDays.rows, now, purpose),
+  return { ...planSchedules(plannedSchedules, sunDays.rows, now, purpose),
     zoneIdentities: [...identities].map(([zone, zoneId]) => ({ zone, zoneId })) };
 }
 

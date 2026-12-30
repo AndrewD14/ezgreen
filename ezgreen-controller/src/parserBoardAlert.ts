@@ -10,6 +10,7 @@ interface BoardError
   code: string;
   description: string;
   plant: number | null;
+  sensorId: number | null;
   pump: number | null;
   target: ErrorTarget | null;
   targetId: number | null;
@@ -35,15 +36,27 @@ export interface BoardErrorSource
   scope: BoardError["scope"];
   code: string;
   plant: number | null;
+  sensorId: number | null;
   pump: number | null;
   target: ErrorTarget | null;
   targetId: number | null;
+  targetIdIsDatabaseId: boolean;
 }
 
 function nullableInteger(value: unknown): value is number | null
 {
   return value === null || (typeof value === "number" && Number.isInteger(value) &&
     value >= -2147483648 && value <= 2147483647);
+}
+
+function nullableSensorId(value: unknown): value is number | null
+{
+  return value === null || (typeof value === "number" && Number.isSafeInteger(value) && value > 0);
+}
+
+function nullableTargetId(value: unknown): value is number | null
+{
+  return nullableSensorId(value);
 }
 
 function text(value: unknown): value is string
@@ -75,20 +88,22 @@ export function boardAlert(value: unknown): BoardAlert | null
     detail.code[0] !== { plant: "P", environment: "E", window: "W", board: "U" }[detail.scope] ||
     !("description" in detail) || detail.description !== value.message ||
     !("plant" in detail) || !nullableInteger(detail.plant) ||
+    !("sensorId" in detail) || !nullableSensorId(detail.sensorId) ||
     !("pump" in detail) || !nullableInteger(detail.pump) ||
     !("target" in detail) || !target(detail.target) ||
-    !("targetId" in detail) || !nullableInteger(detail.targetId) ||
+    !("targetId" in detail) || !nullableTargetId(detail.targetId) ||
     (detail.target === null) !== (detail.targetId === null) ||
     !("detail" in detail) || (detail.detail !== null && (typeof detail.detail !== "string" || detail.detail.includes("\0"))) ||
     value.key !== `error:${detail.code}` ||
-    Object.keys(detail).some((key) => !["kind", "scope", "code", "description", "plant", "pump", "target", "targetId", "detail"].includes(key)))
+    Object.keys(detail).some((key) => !["kind", "scope", "code", "description", "plant", "sensorId", "pump", "target", "targetId", "detail"].includes(key)))
     return null;
   return {
     eventId: value.eventId, type: "alert", source: "board", board: value.board, kind: "error",
     key: value.key, message: value.message, at: value.at,
     detail: {
       kind: "error", scope: detail.scope, code: detail.code, description: value.message,
-      plant: detail.plant, pump: detail.pump, target: detail.target, targetId: detail.targetId, detail: detail.detail,
+      plant: detail.plant, sensorId: detail.sensorId, pump: detail.pump, target: detail.target,
+      targetId: detail.targetId, detail: detail.detail,
     },
   };
 }
@@ -102,12 +117,17 @@ export function boardAlertTopics(scope: BoardError["scope"]): string[]
     : scope === "environment" || scope === "window" ? ["environment"] : [];
 }
 
-export async function insertBoardErrorAlert(client: pg.PoolClient, event: BoardAlert): Promise<string | null>
+export async function insertBoardErrorAlert(
+  client: pg.PoolClient,
+  event: BoardAlert,
+  targetIdIsDatabaseId = event.detail.scope === "environment" && event.detail.targetId !== null,
+): Promise<string | null>
 {
   const error = event.detail;
   const source: BoardErrorSource = {
     board: event.board, scope: error.scope, code: error.code,
-    plant: error.plant, pump: error.pump, target: error.target, targetId: error.targetId,
+    plant: error.plant, sensorId: error.sensorId, pump: error.pump, target: error.target, targetId: error.targetId,
+    targetIdIsDatabaseId,
   };
   const result = await client.query<{ id: string }>(`
     INSERT INTO alerts (kind, category, message, board_id, opened_at, parser_error_source)
@@ -152,10 +172,14 @@ export async function storeBoardAlert(pool: pg.Pool, event: BoardAlert): Promise
 
     const error = event.detail;
     const stored = await client.query(`SELECT 1 FROM device_errors WHERE device = $1 AND scope = $2 AND code = $3
-      AND description = $4 AND plant IS NOT DISTINCT FROM $5::integer AND pump IS NOT DISTINCT FROM $6::integer
-      AND target_type IS NOT DISTINCT FROM $7::text AND target IS NOT DISTINCT FROM $8::integer
-      AND detail IS NOT DISTINCT FROM $9::text AND received_at = $10::timestamptz`,
-    [event.board, error.scope, error.code, error.description, error.plant, error.pump, error.target, error.targetId, error.detail, event.at]);
+      AND description = $4 AND plant IS NOT DISTINCT FROM $5::integer
+      AND plant_sensor_id IS NOT DISTINCT FROM $6::bigint AND pump IS NOT DISTINCT FROM $7::integer
+      AND target_type IS NOT DISTINCT FROM $8::text AND target IS NOT DISTINCT FROM $9::bigint
+      AND detail IS NOT DISTINCT FROM $10::text AND received_at = $11::timestamptz
+      AND target_is_database_id = $12`,
+    [event.board, error.scope, error.code, error.description, error.plant, error.sensorId,
+      error.pump, error.target, error.targetId, error.detail, event.at,
+      error.scope === "environment" && error.targetId !== null]);
     if(!stored.rowCount) throw new BoardErrorNotStored("Board error report was not found in the database");
 
     const alertId = await insertBoardErrorAlert(client, event);

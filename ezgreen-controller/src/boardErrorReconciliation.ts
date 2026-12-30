@@ -12,9 +12,11 @@ interface ErrorRow
   code: string;
   description: string;
   plant: number | null;
+  plant_sensor_id: string | null;
   pump: number | null;
   target_type: string | null;
-  target: number | null;
+  target: string | null;
+  target_is_database_id: boolean;
   detail: string | null;
   received_at: string | null;
   cleared_at: Date | null;
@@ -45,8 +47,9 @@ export async function reconcileBoardErrors(pool: pg.Pool): Promise<{ topics: str
     );
     if(!state.rows[0]) throw new Error("Missing board-error reconciliation baseline");
     const { rows } = await client.query<ErrorRow>(`
-      SELECT e.id, e.device, e.scope, e.code, e.description, e.plant, e.pump, e.target_type,
-        e.target, e.detail,
+      SELECT e.id, e.device, e.scope, e.code, e.description, e.plant, e.plant_sensor_id::text AS plant_sensor_id,
+        e.pump, e.target_type,
+        e.target::text AS target, e.target_is_database_id, e.detail,
         CASE WHEN isfinite(e.received_at) THEN
           to_char(e.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
         END AS received_at, e.cleared_at
@@ -61,14 +64,16 @@ export async function reconcileBoardErrors(pool: pg.Pool): Promise<{ topics: str
     for(const row of rows)
     {
       const at = row.received_at && Number.isFinite(Date.parse(row.received_at)) ? row.received_at : null;
+      const sensorId = row.plant_sensor_id === null ? null : Number(row.plant_sensor_id);
+      const targetId = row.target === null ? null : Number(row.target);
       const event = at ? boardAlert({
         eventId: randomUUID(), type: "alert", source: "board", board: row.device, kind: "error",
         key: `error:${row.code}`, message: row.description, at,
         detail: { kind: "error", scope: row.scope, code: row.code, description: row.description,
-          plant: row.plant, pump: row.pump, target: row.target_type, targetId: row.target, detail: row.detail },
+          plant: row.plant, sensorId, pump: row.pump, target: row.target_type, targetId, detail: row.detail },
       }) : null;
       if(!event) failures.push(row.id);
-      else if(row.cleared_at === null && await insertBoardErrorAlert(client, event))
+      else if(row.cleared_at === null && await insertBoardErrorAlert(client, event, row.target_is_database_id))
       {
         topics.add("alert");
         for(const topic of boardAlertTopics(event.detail.scope)) topics.add(topic);

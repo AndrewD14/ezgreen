@@ -310,7 +310,8 @@ identity and matching diagnostic errors.
 (`f`, `s`, or `t`), and an `automatic` boolean. It reserves that board,
 waits for earlier replies, writes and acknowledges both `am` settings in
 order, then requests `sa`. It reports confirmation only when both returned
-flags match; a mismatch, timeout, board error, or interrupted write is
+flags match; the `sa` reply has no board timestamp, so stored device time is
+null and receive time is kept separately. A mismatch, timeout, board error, or interrupted write is
 explicitly unconfirmed. While reserved, other commands and tests are
 rejected and daily clock synchronization waits. This operation does not
 persist settings and must only be invoked after the Controller has committed

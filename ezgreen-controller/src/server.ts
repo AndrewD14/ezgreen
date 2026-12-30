@@ -27,7 +27,9 @@ import { ParserPersistenceAlerts } from "./parser/persistenceAlerts.ts";
 import { loadBoardRegistry } from "./parser/boardRegistry.ts";
 import { PlantAssignmentChanged, savePlantMoistureRange } from "./parser/plantRange.ts";
 import { parseZoneSettings, type ZoneSettingChange } from "./parser/zoneSettings.ts";
-import { saveZoneSchedule, ZoneScheduleAssignmentChanged, ZoneScheduleTimesRequired } from "./parser/zoneSchedule.ts";
+import {
+  saveZoneSchedule, ZoneScheduleAssignmentChanged, ZoneScheduleProtocolIdInvalid, ZoneScheduleTimesRequired,
+} from "./parser/zoneSchedule.ts";
 import type { BoardConfigurationCache, BoardConfigurationSnapshot } from "./parser/configurationCache.ts";
 import type { SunTimesSettings } from "./sun/sunTimes.ts";
 import { environmentReadingChange, environmentReadingTopics, isEnvironmentReadingKind, isStateKind,
@@ -97,7 +99,8 @@ interface PlantStoredMoisture
   value: number;
   moisturePercent: number | null;
   device: string;
-  plantNumber: number;
+  plantNumber: number | null;
+  sensorId: string | null;
   wateringAttempt: number;
   deviceTime: string;
   receivedAt: string;
@@ -112,7 +115,7 @@ interface PlantCurrentRow
   boardName: string | null;
   plantNumber: number;
   boardDisabled: boolean;
-  sensor: { enabled: boolean; hardwareUnassigned: boolean } | null;
+  sensor: { id: string; enabled: boolean; hardwareUnassigned: boolean } | null;
   lastStoredMoisture: PlantStoredMoisture | null;
   [key: string]: unknown;
 }
@@ -135,9 +138,9 @@ function plantReadingStatus(row: PlantCurrentRow, boards: ParserSnapshot["boards
   const connectedAt = Date.parse(board.connectedAt);
   const storedAt = Date.parse(reading.receivedAt);
   if(!Number.isFinite(connectedAt) || !Number.isFinite(storedAt)) return unknown;
-  if(reading.device !== board.device || reading.plantNumber !== row.plantNumber) return unavailable;
+  if(reading.device !== board.device || reading.sensorId === null || reading.sensorId !== row.sensor?.id) return unavailable;
   const current = board.readings.find((item) => isRecord(item) && item.kind === "plantMoisture" && item.plantId === row.id);
-  if(!isRecord(current) || !isRecord(current.message) || current.message.plant !== row.plantNumber ||
+  if(!isRecord(current) || !isRecord(current.message) || String(current.message.plant) !== row.sensor?.id ||
     typeof current.message.value !== "number" || !Number.isFinite(current.message.value) ||
     typeof current.receivedAt !== "string") return unavailable;
   const observedAt = Date.parse(current.receivedAt);
@@ -787,7 +790,10 @@ export async function createServer(
       if(device.boardType !== "plant" || device.plantBoardId !== device.deviceBoardId ||
         device.recordedBoard !== device.boardName || !Number.isSafeInteger(device.plantNumber) || device.plantNumber < 0)
         return reply.code(409).send({ error: { code: "invalid-assignment", message: "Plant and sensor board assignments do not match" } });
-      command = formatCommand("plant.readPlant", device.plantNumber);
+      const sensorId = Number(request.params.id);
+      if(!Number.isSafeInteger(sensorId) || sensorId <= 0)
+        return reply.code(409).send({ error: { code: "invalid-assignment", message: "Sensor ID cannot be sent to the board" } });
+      command = formatCommand("plant.readPlant", sensorId);
     }
     else
     {
@@ -796,14 +802,13 @@ export async function createServer(
         return reply.code(400).send({ error: { code: "validation", message: "Select a measurement supported by this sensor" } });
       if(!device.zoneId || device.zoneDeleted)
         return reply.code(409).send({ error: { code: "unassigned", message: "Sensor is not assigned to an active zone" } });
-      const sensor = device.deviceNumber;
       const id = Number(request.params.id);
       if(device.boardType !== "environment" || device.zoneBoardId !== device.deviceBoardId ||
-        sensor === null || !Number.isSafeInteger(sensor) || sensor < 0 || !Number.isSafeInteger(id))
+        !Number.isSafeInteger(id) || id < 0)
         return reply.code(409).send({ error: { code: "invalid-assignment", message: "Sensor configuration cannot be tested" } });
-      command = body.measurement === "temperature" ? formatCommand("environment.readTemperature", sensor, id) :
-        body.measurement === "humidity" ? formatCommand("environment.readHumidity", sensor, id) :
-          formatCommand("environment.readLuminosity", sensor, id);
+      command = body.measurement === "temperature" ? formatCommand("environment.readTemperature", id) :
+        body.measurement === "humidity" ? formatCommand("environment.readHumidity", id) :
+          formatCommand("environment.readLuminosity", id);
     }
     if(device.serialBus === null || device.expanderBoard === null || device.port === null)
       return reply.code(409).send({ error: { code: "invalid-assignment", message: "Sensor hardware location is incomplete" } });
@@ -1165,8 +1170,10 @@ export async function createServer(
       columns: `id, device AS board, path, line, replace(encode(raw_line, 'base64'), chr(10), '') AS "rawLineBase64",
         reason, gap_ms AS "gapMs", chunk_bytes AS "chunkBytes", received_at AS "receivedAt"` },
     { path: "errors", table: "device_errors", time: "received_at",
-      columns: `id, device AS board, scope, code, description, plant, pump,
-        target_type AS "targetType", target, detail, received_at AS "receivedAt", cleared_at AS "clearedAt",
+      columns: `id, device AS board, scope, code, description, plant, plant_sensor_id::text AS "sensorId", pump,
+        target_type AS "targetType", target::text AS "targetId",
+        target_is_database_id AS "targetIdIsDatabaseId", detail,
+        received_at AS "receivedAt", cleared_at AS "clearedAt",
         (SELECT r.failure FROM parser_error_reconciliation_receipts r WHERE r.error_id = device_errors.id)
           AS "reconciliationFailure"` },
   ] as const;
@@ -1459,8 +1466,7 @@ export async function createServer(
         formatCommand("window.readAutomatic").slice(0, -1), request.params.id);
       if(result.status === "reply" && (result.message.kind !== "windowAutomatic" ||
         !["frontOpen", "frontClose", "sideOpen", "sideClose", "topOpen", "topClose"]
-          .every((key) => typeof result.message[key] === "boolean") ||
-        typeof result.message.timestamp !== "number" || !Number.isSafeInteger(result.message.timestamp)))
+          .every((key) => typeof result.message[key] === "boolean")))
         throw new ParserRequestError("unavailable", "Invalid window automatic state");
       return reply.code(parserTestStatus(result)).send(result);
     }
@@ -1702,11 +1708,11 @@ export async function createServer(
     else return reply.code(400).send({ error: { code: "validation", message: "Invalid zone control" } });
     if(!parserDiagnostics)
       return reply.code(503).send({ error: { code: "parser", message: "Parser command API is not configured" } });
-    let target: { number: number; boardId: string | null; boardName: string | null; available: boolean } | undefined;
+    let target: { zoneId: string; boardId: string | null; boardName: string | null; available: boolean } | undefined;
     try
     {
-      const result = await pool.query<{ number: number; boardId: string | null; boardName: string | null; available: boolean }>(`
-        SELECT z.zone_number AS number, b.id::text AS "boardId", b.name AS "boardName",
+      const result = await pool.query<{ zoneId: string; boardId: string | null; boardName: string | null; available: boolean }>(`
+        SELECT z.id::text AS "zoneId", b.id::text AS "boardId", b.name AS "boardName",
           COALESCE(b.board_type = 'environment' AND b.enabled AND NOT b.maintenance_disabled AND b.deleted_at IS NULL, false) AS available
         FROM zones z LEFT JOIN boards b ON b.id = z.board_id
         WHERE z.id = $1::bigint AND z.deleted_at IS NULL
@@ -1721,10 +1727,13 @@ export async function createServer(
     if(!target) return reply.code(404).send({ error: { code: "not_found", message: "Active zone not found" } });
     if(!target.available || !target.boardId || !target.boardName)
       return reply.code(409).send({ error: { code: "board-unavailable", message: "Zone board is unavailable" } });
+    const zoneId = Number(target.zoneId);
+    if(!/^[1-9]\d*$/.test(target.zoneId) || !Number.isSafeInteger(zoneId))
+      return reply.code(409).send({ error: { code: "invalid-assignment", message: "Zone ID cannot be sent to the board" } });
     try
     {
       await sendParserCommand(parserDiagnostics.url, parserDiagnostics.secret, target.boardName,
-        commandFor(target.number).slice(0, -1), target.boardId, request.params.id);
+        commandFor(zoneId).slice(0, -1), target.boardId, request.params.id);
       return { status: "written" };
     }
     catch(error) { return parserRequestFailure(request, reply, error, "zone control"); }
@@ -1752,17 +1761,17 @@ export async function createServer(
     const change = async (
       refresh?: () => Promise<BoardConfigurationSnapshot>, invalidate?: () => void,
     ): Promise<FastifyReply> => {
-      let number: number;
+      let zoneDatabaseId: string;
       try
       {
-        const zone = (await pool.query<{ number: number }>(`
+        const zone = (await pool.query<{ id: string }>(`
           UPDATE zones SET ${setting.updates.map(([column], index) => `${column} = $${index + 3}`).join(", ")}, updated_at = now()
           WHERE id = $1::bigint AND deleted_at IS NULL AND board_id IS NOT DISTINCT FROM $2::bigint
-          RETURNING zone_number AS number
+          RETURNING id::text AS id
         `, [zoneId, boardId, ...setting.updates.map(([, value]) => value)])).rows[0];
         if(!zone)
           return reply.code(409).send({ error: { code: "assignment_changed", message: "Zone or board assignment changed" } });
-        number = zone.number;
+        zoneDatabaseId = zone.id;
       }
       catch(error)
       {
@@ -1771,6 +1780,10 @@ export async function createServer(
         return reply.code(503).send({ status: "partial_failure", persisted: null,
           error: { code: "database_unavailable", message: "Zone setting could not be saved or confirmed" } });
       }
+      const protocolZoneId = Number(zoneDatabaseId);
+      if(!/^[1-9]\d*$/.test(zoneDatabaseId) || !Number.isSafeInteger(protocolZoneId))
+        return reply.code(502).send({ status: "partial_failure", persisted: true, ...details,
+          error: { code: "configuration", message: "Zone setting was saved, but its ID cannot be sent to the board" } });
       void topicHub.publish(["environment", "dashboard"])
         .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish zone settings refresh"));
       if(!boardId) return reply.send({ status: "unconfigured", persisted: true, ...details });
@@ -1780,11 +1793,11 @@ export async function createServer(
         if(!refresh) throw new Error("Missing board configuration lock");
         const snapshot = await refresh();
         if(snapshot.boardType !== "environment" ||
-          !snapshot.zoneIdentities.some((identity) => identity.zone === number && identity.zoneId === zoneId))
+          !snapshot.zoneIdentities.some((identity) => identity.zone === protocolZoneId && identity.zoneId === zoneId))
           throw new Error("Zone is absent from the board configuration");
         const found = snapshot.commands.find((line) => {
           const parsed = parseCommand("environment", line);
-          return parsed?.name === setting.command && parsed.args[0] === number;
+          return parsed?.name === setting.command && parsed.args[0] === protocolZoneId;
         });
         if(!found || !found.endsWith("\n")) throw new Error("Zone setting is absent from the board configuration");
         command = found.slice(0, -1);
@@ -1879,14 +1892,16 @@ export async function createServer(
     const change = async (
       refresh?: () => Promise<BoardConfigurationSnapshot>, invalidate?: () => void,
     ): Promise<FastifyReply> => {
-      let number: number;
-      try { number = await saveZoneSchedule(pool, zoneId, boardId, type, mode, times); }
+      let protocolZoneId: number;
+      try { protocolZoneId = await saveZoneSchedule(pool, zoneId, boardId, type, mode, times); }
       catch(error)
       {
         if(error instanceof ZoneScheduleAssignmentChanged)
           return reply.code(409).send({ error: { code: "assignment_changed", message: error.message } });
         if(error instanceof ZoneScheduleTimesRequired)
           return reply.code(400).send({ error: { code: "validation", message: error.message } });
+        if(error instanceof ZoneScheduleProtocolIdInvalid)
+          return reply.code(409).send({ error: { code: "invalid_assignment", message: error.message } });
         invalidate?.();
         request.log.error({ code: databaseErrorCode(error) }, "Zone schedule database outcome is unknown");
         return reply.code(503).send({ status: "partial_failure", persisted: null,
@@ -1902,13 +1917,13 @@ export async function createServer(
         if(!refresh || !configurationCache) throw new Error("Missing board configuration lock");
         const snapshot = await refresh();
         if(snapshot.boardType !== "environment" ||
-          !snapshot.zoneIdentities.some((identity) => identity.zone === number && identity.zoneId === zoneId))
+          !snapshot.zoneIdentities.some((identity) => identity.zone === protocolZoneId && identity.zoneId === zoneId))
           throw new Error("Zone is absent from the board configuration");
         const name = type === "temperature" ? "environment.temperatureSchedule" :
           type === "humidity" ? "environment.humiditySchedule" : "environment.lightSchedule";
         const findCommand = (commands: string[]): string | undefined => commands.find((line) => {
           const parsed = parseCommand("environment", line);
-          return parsed?.name === name && parsed.args[0] === number;
+          return parsed?.name === name && parsed.args[0] === protocolZoneId;
         });
         const selected = findCommand(snapshot.commands);
         if(!selected || !selected.endsWith("\n")) throw new Error("Zone schedule is absent from the board configuration");
@@ -2397,7 +2412,7 @@ export async function createServer(
           NULL AS "connectionState",
           (SELECT json_build_object(
             'value', m.value, 'moisturePercent', m.moisture_percent, 'device', m.device,
-            'plantNumber', m.plant, 'wateringAttempt', m.watering_attempt,
+            'plantNumber', m.plant, 'sensorId', m.sensor_id::text, 'wateringAttempt', m.watering_attempt,
             'deviceTime', m.device_time::text, 'receivedAt', m.received_at,
             'calibrationDry', m.calibration_dry, 'calibrationWet', m.calibration_wet
           ) FROM plant_moisture m
@@ -2617,7 +2632,9 @@ export async function createServer(
       let client: pg.PoolClient | undefined;
       let transaction = false;
       let discard = false;
-      let plant: { id: string; boardId: string | null; boardName: string | null; number: number } | undefined;
+      let plant: {
+        id: string; boardId: string | null; boardName: string | null; number: number; sensorId: string | null;
+      } | undefined;
       let alertChanged = false;
       try
       {
@@ -2627,9 +2644,12 @@ export async function createServer(
         transaction = true;
         await lockAlarmReading(activeClient, { measurement: "moisture", resource: "plant", id: request.params.id });
         plant = (await activeClient.query<{
-          id: string; boardId: string | null; boardName: string | null; number: number;
+          id: string; boardId: string | null; boardName: string | null; number: number; sensorId: string | null;
         }>(`
-          SELECT p.id, p.board_id::text AS "boardId", b.name AS "boardName", p.plant AS number
+          SELECT p.id, p.board_id::text AS "boardId", b.name AS "boardName", p.plant AS number,
+            (SELECT d.id::text FROM devices d
+              WHERE d.assigned_plant_id = p.id AND d.device_type = 'moisture_sensor' AND d.deleted_at IS NULL
+              ORDER BY d.id LIMIT 1) AS "sensorId"
           FROM plants p LEFT JOIN boards b ON b.id = p.board_id AND b.deleted_at IS NULL
           WHERE p.id = $1::bigint AND p.deleted_at IS NULL FOR UPDATE OF p
         `, [request.params.id])).rows[0];
@@ -2672,12 +2692,16 @@ export async function createServer(
         .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish plant removal refresh"));
       void topicHub.publish([`plant/${plant.id}`], plant.id)
         .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish plant removal detail refresh"));
-      if(!boardId || !plant.boardName) return reply.send({ id: plant.id, status: "deleted", persisted: true, parser: "unconfigured" });
+      if(!boardId || !plant.boardName || !plant.sensorId)
+        return reply.send({ id: plant.id, status: "deleted", persisted: true, parser: "unconfigured" });
       try
       {
         if(!parserDiagnostics) throw new Error("Parser command API is not configured");
+        const sensorId = Number(plant.sensorId);
+        if(!Number.isSafeInteger(sensorId) || sensorId <= 0)
+          throw new Error("Sensor ID cannot be represented by the serial protocol");
         await removeParserPlant(parserDiagnostics.url, parserDiagnostics.secret,
-          plant.boardName, boardId, plant.number, plant.id);
+          plant.boardName, boardId, sensorId, plant.id);
         return reply.send({ id: plant.id, status: "deleted", persisted: true, parser: "confirmed" });
       }
       catch(error)
@@ -3063,17 +3087,23 @@ export async function createServer(
     const loadTarget = async (): Promise<ClearTarget | null> => {
       const error = (await pool.query<{
         id: string; device: string; boardId: string | null; boardType: string | null; scope: string; code: string;
-        plant: number | null; pump: number | null; targetType: string | null; targetId: number | null;
-        clearedAt: Date | null; plantId: string | null; zoneId: string | null; zoneNumber: number | null;
+        plant: number | null; pump: number | null; targetType: string | null;
+        targetId: string | null; targetIdIsDatabaseId: boolean;
+        sensorId: string | null;
+        clearedAt: Date | null; plantId: string | null; zoneId: string | null;
       }>(`
         SELECT e.id, e.device, b.id::text AS "boardId", b.board_type AS "boardType", e.scope, e.code,
-          e.plant, e.pump, e.target_type AS "targetType", e.target AS "targetId", e.cleared_at AS "clearedAt",
-          p.id::text AS "plantId", z.id::text AS "zoneId", z.zone_number AS "zoneNumber"
+          e.plant, e.plant_sensor_id::text AS "sensorId", e.pump, e.target_type AS "targetType",
+          e.target::text AS "targetId", e.target_is_database_id AS "targetIdIsDatabaseId",
+          e.cleared_at AS "clearedAt",
+          p.id::text AS "plantId", z.id::text AS "zoneId"
         FROM device_errors e
         LEFT JOIN boards b ON b.name = e.device AND b.deleted_at IS NULL AND e.received_at >= b.created_at
-        LEFT JOIN plants p ON p.device = e.device AND p.plant = e.plant AND p.deleted_at IS NULL
+        LEFT JOIN devices ms ON ms.id = e.plant_sensor_id AND ms.device_type = 'moisture_sensor' AND ms.deleted_at IS NULL
+        LEFT JOIN plants p ON p.deleted_at IS NULL AND (p.id = ms.assigned_plant_id OR
+          (e.plant_sensor_id IS NULL AND p.device = e.device AND p.plant = e.plant))
           AND (p.board_id IS NULL OR p.board_id = b.id)
-        LEFT JOIN devices d ON d.board_id = b.id AND d.device_number = e.target AND d.deleted_at IS NULL
+        LEFT JOIN devices d ON e.target_is_database_id AND d.id = e.target AND d.board_id = b.id AND d.deleted_at IS NULL
           AND d.enabled AND d.device_type = CASE e.target_type
             WHEN 'fan' THEN 'fan' WHEN 'heater' THEN 'heater' WHEN 'humidifier' THEN 'humidifier'
             WHEN 'humidityTempSensor' THEN 'humidity_temperature_sensor'
@@ -3090,28 +3120,35 @@ export async function createServer(
       const scope = scopes.find((item) => item === error.scope);
       const targetType = targets.find((item) => item === error.targetType);
       if(!scope || targetType === undefined || (targetType === null) !== (error.targetId === null)) return null;
-      const source: BoardErrorSource = { board: error.device, scope, code: error.code, plant: error.plant,
-        pump: error.pump, target: targetType, targetId: error.targetId };
+      const sensorId = error.sensorId === null ? null : Number(error.sensorId);
+      if(sensorId !== null && (!Number.isSafeInteger(sensorId) || sensorId <= 0)) return null;
+      if(error.targetId !== null &&
+        (!/^[1-9]\d*$/.test(error.targetId) || !Number.isSafeInteger(Number(error.targetId)))) return null;
+      const targetId = error.targetId === null ? null : Number(error.targetId);
+      const source: BoardErrorSource = { board: error.device, scope, code: error.code, plant: error.plant, sensorId,
+        pump: error.pump, target: targetType, targetId, targetIdIsDatabaseId: error.targetIdIsDatabaseId };
+      const zoneProtocolId = Number(error.zoneId);
       let command: string | null = null;
       let target: ClearTarget["target"] = null;
-      if(error.boardType === "plant" && scope === "plant" && error.plant !== null && error.plantId)
+      if(error.boardType === "plant" && scope === "plant" && sensorId !== null && error.plantId)
       {
-        command = formatCommand("plant.clearError", error.plant).slice(0, -1);
+        command = formatCommand("plant.clearError", sensorId).slice(0, -1);
         target = { plantId: error.plantId };
       }
       const selectors = {
         fan: "F", humidifier: "H", humidityTempSensor: "h", light: "L", luminositySensor: "l", heater: "T",
       } as const;
-      if(error.boardType === "environment" && scope === "environment" && targetType && error.targetId !== null &&
-        error.zoneId && error.zoneNumber !== null)
+      if(error.boardType === "environment" && scope === "environment" && error.targetIdIsDatabaseId &&
+        targetType && targetId !== null && error.zoneId !== null &&
+        /^[1-9]\d*$/.test(error.zoneId) && Number.isSafeInteger(zoneProtocolId))
       {
         const selector = targetType === "fan" ? selectors.fan : targetType === "humidifier" ? selectors.humidifier :
           targetType === "humidityTempSensor" ? selectors.humidityTempSensor : targetType === "light" ? selectors.light :
             targetType === "luminositySensor" ? selectors.luminositySensor : targetType === "heater" ? selectors.heater : null;
         if(selector)
         {
-          command = formatCommand("environment.clearError", selector, error.targetId).slice(0, -1);
-          target = { zone: error.zoneNumber, zoneId: error.zoneId };
+          command = formatCommand("environment.clearError", selector, targetId).slice(0, -1);
+          target = { zone: zoneProtocolId, zoneId: error.zoneId };
         }
       }
       return { id: error.id, device: error.device, boardId: error.boardId, command, target, source,
