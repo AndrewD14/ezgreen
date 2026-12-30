@@ -19,6 +19,7 @@ interface PlantRow
   moisture_low: number | null;
   moisture_high: number | null;
   watering_enabled: boolean;
+  watering_sync_pending: boolean;
   pot_size: number | null;
   plant_type: number | null;
 }
@@ -83,7 +84,7 @@ export async function loadPlantConfiguration(pool: pg.Pool, boardId: string, wat
       [boardId],
     );
     const plants = await client.query<PlantRow>(`
-      SELECT id, device, plant, moisture_low, moisture_high, watering_enabled, pot_size, plant_type
+      SELECT id, device, plant, moisture_low, moisture_high, watering_enabled, watering_sync_pending, pot_size, plant_type
       FROM plants WHERE board_id = $1 AND deleted_at IS NULL ORDER BY plant
     `, [boardId]);
     const devices = await client.query<DeviceRow>(`
@@ -173,7 +174,9 @@ export async function loadPlantConfiguration(pool: pg.Pool, boardId: string, wat
         plan.notices.push({ plant: plant.plant, message: "Assigned water valve configuration is incomplete or unavailable on this board" });
       if(plant.watering_enabled)
       {
-        if(!pumpReady || !valveReady)
+        if(plant.watering_sync_pending)
+          plan.notices.push({ plant: plant.plant, message: "Watering is disabled on the board because the last change was not synchronized" });
+        else if(!pumpReady || !valveReady)
           plan.notices.push({ plant: plant.plant, message: "Watering is disabled on the board because pump or valve configuration is incomplete" });
         else if(!wateringEnabled)
           plan.notices.push({ plant: plant.plant, message: "Watering is disabled by the Controller deployment setting" });

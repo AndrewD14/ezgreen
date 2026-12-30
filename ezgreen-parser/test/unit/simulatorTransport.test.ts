@@ -7,6 +7,7 @@ import { SerialPort } from "serialport";
 import { Collector } from "../../src/collector.js";
 import type { ReadingRecord } from "../../src/sinks/sink.js";
 import { SerialDevice, type SerialDeviceConfig } from "../../src/serial/serialUsb.js";
+import { wateringConfigurationFingerprint } from "../../src/serial/commands.js";
 import { simulatorEnabledFromEnv } from "../../src/serial/simulatorTransport.js";
 import { Simulator } from "../../src/simulator/simulator.js";
 
@@ -750,6 +751,75 @@ describe("simulator transport", () =>
     }
   });
 
+  it("guards watering writes by initialized board, plant and unchanged configuration", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100000);
+    await simulator.start();
+    const commands = ["aW;2;1;2;6\n", "ap;1;1;2;3;1;2;40;70\n", "pe;1;0\n",
+      "up;1;w;2\n", "pv;1;3;4;2;5;3\n"];
+    const fingerprint = wateringConfigurationFingerprint(commands);
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      loadConfiguration: async () => ({ boardId: "1", boardType: "plant", commands,
+        notices: [], zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: "42" }],
+        plannedDay: "2026-05-10", staleSchedule: false }),
+      configs: [{ name: "plant", boardId: "1", boardType: "plant",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+    });
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+      await expect(collector.send("plant", "pe;1;1")).rejects.toMatchObject({ code: "unavailable" });
+      await expect(collector.setWatering("plant", "2", 1, "42", true, fingerprint)).rejects.toMatchObject({ code: "unavailable" });
+      await expect(collector.setWatering("plant", "1", 1, "43", true, fingerprint)).rejects.toMatchObject({ code: "unavailable" });
+      await expect(collector.setWatering("plant", "1", 1, "42", true, "0".repeat(64))).rejects.toMatchObject({ code: "unavailable" });
+      await collector.setWatering("plant", "1", 1, "42", true, fingerprint);
+      await collector.setWatering("plant", "1", 1, "42", false);
+      await collector.addPlant("plant", "1", 1, "42", 1, 2, 3, 1, 2, 45, 70);
+      await expect(collector.setWatering("plant", "1", 1, "42", true, fingerprint)).rejects.toMatchObject({ code: "unavailable" });
+      await collector.setWatering("plant", "1", 1, "42", false);
+      await vi.waitFor(() => expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("pe;1;0"));
+    }
+    finally
+    {
+      await collector.stop();
+      await simulator.stop();
+    }
+  });
+
+  it("cancels a queued watering enable when board configuration changes", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100000);
+    await simulator.start();
+    const commands = ["aW;2;1;2;6\n", "ap;1;1;2;3;1;2;40;70\n", "pe;1;0\n",
+      "up;1;w;2\n", "pv;1;3;4;2;5;3\n"];
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      loadConfiguration: async () => ({ boardId: "1", boardType: "plant", commands,
+        notices: [], zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: "42" }],
+        plannedDay: "2026-05-10", staleSchedule: false }),
+      configs: [{ name: "plant", boardId: "1", boardType: "plant",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+    });
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+      const enabled = collector.setWatering("plant", "1", 1, "42", true, wateringConfigurationFingerprint(commands));
+      const changed = collector.command("plant", "pt;60", "1");
+      await expect(enabled).rejects.toThrow("cancelled before it was sent");
+      await changed;
+      await vi.waitFor(() => expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("pt;60"));
+      expect(simulator.boards[0].commandHistory().commands.map((entry) => entry.line)).not.toContain("pe;1;1");
+    }
+    finally
+    {
+      await collector.stop();
+      await simulator.stop();
+    }
+  });
+
   it("disables watering after adding a plant without changing watering on updates", async () =>
   {
     const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100000);
@@ -832,6 +902,9 @@ describe("simulator transport", () =>
       await collector.start();
       await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
       expect(collector.snapshot()[0].connectedAt).toBeInstanceOf(Date);
+      await expect(collector.setWatering("plant", "1", 1, "42", true,
+        wateringConfigurationFingerprint(["ap;1;1;2;3;1;2;40;70\n", "pe;1;0\n", "pt;60\n"])))
+        .rejects.toMatchObject({ code: "unavailable" });
       let history = simulator.boards[0].commandHistory().commands;
       expect(history.map((command) => command.line)).toEqual([
         expect.stringMatching(/^ts;/), "ap;1;1;2;3;1;2;40;70", "pe;1;0", "pt;60", "dn",

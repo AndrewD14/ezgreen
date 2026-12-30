@@ -2296,7 +2296,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       loadConfigs: async () => [{ name: "plant-identity-test", boardId: board, boardType: "plant",
         port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate }],
       loadConfiguration: async () => ({ boardId: board, boardType: "plant",
-        commands: [`ap;${Number(sensor)};1;2;3;1;2;40;70\n`],
+        commands: [`ap;${Number(sensor)};1;2;3;1;2;40;70\n`, `pe;${Number(sensor)};0\n`],
         notices: [], zoneIdentities: [], moistureIdentities: [{ plant: Number(sensor), plantId: initializedPlant }],
         plannedDay: "2026-01-02", staleSchedule: false }),
     });
@@ -2334,6 +2334,112 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
     finally
     {
+      await app.close();
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+      await collector.stop();
+      await simulator.stop();
+    }
+  }, 30000);
+
+  it("persists and guards direct watering changes against the initialized configuration", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant-watering-board", type: "plant", port: 0 }], 0, 100000);
+    await simulator.start();
+    const pool = createPool({ ...settings, database });
+    const board: string = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+      VALUES ('plant-watering-board', 'plant', 'plant-watering-port', 1000000) RETURNING id`)).rows[0].id;
+    const plant: string = (await pool.query(`INSERT INTO plants
+      (name, device, plant, board_id, moisture_low, moisture_high, pot_size, plant_type)
+      VALUES ('plant-watering', 'plant-watering-board', 1, $1, 40, 70, 3, 4) RETURNING id`, [board])).rows[0].id;
+    const devices = await pool.query(`INSERT INTO devices
+      (name, device_type, board_id, assigned_plant_id, serial_bus, expander_board, port, relay, calibration_low, calibration_high)
+      VALUES ('watering-sensor', 'moisture_sensor', $1, $2, 1, 2, 3, NULL, 1, 3),
+             ('watering-valve', 'valve', $1, $2, 1, 2, NULL, 5, NULL, NULL),
+             ('watering-pump', 'water_pump', $1, NULL, 1, 2, NULL, 6, NULL, NULL)
+      RETURNING id, name`, [board, plant]);
+    const id = (name: string): string => devices.rows.find((row) => row.name === name).id;
+    await pool.query("INSERT INTO plant_water_pumps (plant_id, pump_device_id) VALUES ($1, $2)", [plant, id("watering-pump")]);
+    const cache = new BoardConfigurationCache(pool, null, () => {}, true);
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      configs: [{ name: "plant-watering-board", boardId: board, boardType: "plant",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+      loadConfiguration: async () => cache.get(board),
+    });
+    const parserSecret = "p".repeat(32);
+    let loseWateringResponse = false;
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: collector.snapshot(), controllerState: null }),
+      { watering: async (name, boardId, sensor, plantId, enabled, fingerprint) => {
+        await collector.setWatering(name, boardId, sensor, plantId, enabled, fingerprint);
+        if(loseWateringResponse) throw new Error("Simulated lost watering response");
+      } });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const secret = "x".repeat(32);
+    const parserSettings = { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret };
+    const app = await createServer(pool, secret, pool, parserSettings, null, pool, cache);
+    const gatePool = createPool({ ...settings, database });
+    const gated = await createServer(gatePool, secret, gatePool, parserSettings, null, gatePool,
+      new BoardConfigurationCache(gatePool, null, () => {}));
+    try
+    {
+      const user: string = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ('watering-user', true, 'F', false) RETURNING id`)).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'USER' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('USER') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [user, role]);
+      const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
+      const set = (enabled: unknown) => app.inject({ method: "PUT", url: `/internal/plants/${plant}/watering`, headers, payload: { enabled } });
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      expect((await set("true")).statusCode).toBe(400);
+      expect((await gated.inject({ method: "PUT", url: `/internal/plants/${plant}/watering`, headers, payload: { enabled: true } })).statusCode).toBe(409);
+      await pool.query("UPDATE devices SET enabled = false WHERE id = $1", [id("watering-valve")]);
+      expect((await set(true)).statusCode).toBe(409);
+      expect((await pool.query("SELECT watering_enabled FROM plants WHERE id = $1", [plant])).rows[0].watering_enabled).toBe(false);
+      await pool.query("UPDATE devices SET enabled = true WHERE id = $1", [id("watering-valve")]);
+      expect((await set(true)).json()).toEqual({ status: "written", persisted: true, enabled: true });
+      expect((await pool.query("SELECT watering_sync_pending FROM plants WHERE id = $1", [plant])).rows[0].watering_sync_pending).toBe(false);
+      expect((await set(false)).json()).toEqual({ status: "written", persisted: true, enabled: false });
+      await vi.waitFor(() => expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`pe;${id("watering-sensor")};0`));
+      await pool.query("UPDATE devices SET relay = 7 WHERE id = $1", [id("watering-valve")]);
+      const before = simulator.boards[0].commandHistory().commands.length;
+      const mismatch = await set(true);
+      expect(mismatch.statusCode).toBe(502);
+      expect(mismatch.json()).toMatchObject({ status: "partial_failure", persisted: true });
+      expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
+      expect((await pool.query("SELECT watering_sync_pending FROM plants WHERE id = $1", [plant])).rows[0].watering_sync_pending).toBe(true);
+      expect((await cache.get(board)).commands).not.toContain(`pe;${id("watering-sensor")};1\n`);
+      simulator.boards[0].disconnect();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.status).toBe("disconnected"));
+      await collector.sync();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      expect(simulator.boards[0].commandHistory().commands.slice(before).map((entry) => entry.line))
+        .not.toContain(`pe;${id("watering-sensor")};1`);
+      expect((await set(false)).json()).toEqual({ status: "written", persisted: true, enabled: false });
+      await vi.waitFor(async () => {
+        expect((await collector.test("plant-watering-board", `sp;${id("watering-sensor")}`, board, plant)).status).toBe("reply");
+      });
+      loseWateringResponse = true;
+      const uncertain = await set(true);
+      expect(uncertain.statusCode).toBe(502);
+      expect(uncertain.json()).toMatchObject({ status: "partial_failure", persisted: true });
+      await vi.waitFor(() => expect(simulator.boards[0].commandHistory().commands.at(-1)?.line)
+        .toBe(`pe;${id("watering-sensor")};1`));
+      expect((await pool.query("SELECT watering_sync_pending FROM plants WHERE id = $1", [plant])).rows[0].watering_sync_pending).toBe(true);
+      const afterUncertain = simulator.boards[0].commandHistory().commands.length;
+      simulator.boards[0].disconnect();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.status).toBe("disconnected"));
+      await collector.sync();
+      await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
+      expect(simulator.boards[0].commandHistory().commands.slice(afterUncertain).map((entry) => entry.line))
+        .not.toContain(`pe;${id("watering-sensor")};1`);
+    }
+    finally
+    {
+      await gated.close();
       await app.close();
       await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
       await collector.stop();

@@ -319,8 +319,20 @@ saved setting is enabled, both pump and valve configuration are complete, and
 `CONTROLLER_WATERING_ENABLED=1` is explicitly configured. The deployment
 setting defaults to `0`; review existing saved settings and verify the physical
 boards before enabling it.
-Missing required hardware fields fail the snapshot. Direct watering controls
-and physical-board validation remain.
+Missing required hardware fields fail the snapshot. Physical-board validation
+remains.
+
+`PUT /internal/plants/{id}/watering` accepts `{ "enabled": true | false }`
+for either role. Enabling requires the deployment opt-in and complete sensor,
+pump, and valve configuration. The setting is saved before the guarded board
+write. `written` means the serial write drained, not that the board accepted
+it or that hardware moved. A partial failure leaves `wateringSyncPending` set;
+an enabled setting with this flag is not automatically applied on reconnect.
+The user must explicitly request the change again after resolving the problem.
+An uncertain write may already have reached the board, so this flag does not
+prove watering is currently disabled; inspect the hardware when necessary.
+Disabling an unassigned plant is saved as `unconfigured`; a board-associated
+plant whose write cannot be synchronized reports a partial failure.
 
 `GET /internal/history/full` requires the trusted identity headers and permits
 both ADMIN and USER. It streams one consistent PostgreSQL snapshot as UTF-8

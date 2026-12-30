@@ -445,6 +445,15 @@ If snapshot refresh or board application fails, the response reports the saved
 range as a partial failure; uncertain writes are not automatically repeated.
 The mutation signals plant, plant-detail, dashboard, and changed-alert topics.
 
+`PUT /internal/plants/{id}/watering` saves an explicit enable or disable under
+the board configuration lock. Enabling requires deployment opt-in, complete
+sensor, pump and valve configuration, and a parser-side match with the
+initialized plant and configuration. A pending synchronization flag is saved
+before the write and cleared only after the parser reports the serial write
+drained. Pending enabled settings are not applied on reconnect; the client
+must explicitly request the change again. A failed or uncertain write reports
+a persisted partial failure and does not claim physical confirmation.
+
 ## ADMIN diagnostics
 
 `GET /internal/admin/diagnostics/connections`, `/unparsed`, and `/errors` require ADMIN

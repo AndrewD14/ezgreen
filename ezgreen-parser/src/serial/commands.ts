@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { BoardType } from "./boardType.js";
 
 type Field =
@@ -165,6 +166,12 @@ export interface ParsedCommand
 {
   name: CommandName;
   args: (string | number | boolean)[];
+}
+
+export function wateringConfigurationFingerprint(commands: readonly string[]): string
+{
+  const configuration = commands.filter((line) => parseCommand("plant", line)?.name !== "plant.watering");
+  return createHash("sha256").update(JSON.stringify(configuration)).digest("hex");
 }
 
 /** Recognizes canonical commands produced by formatCommand for a specific board. */

@@ -346,7 +346,9 @@ reports partial failures (API-015, API-019).
   starts with watering disabled; the saved enabled setting is applied only
   when its pump and valve are available and complete and the Controller
   deployment opts in. Incomplete assignments or a disabled deployment setting
-  produce notices. Direct watering controls and physical-board validation remain.
+  produce notices. A guarded enable/disable API persists a pending flag before
+  sending and inhibits reconnect enablement after an uncertain write; physical
+  board validation and website/mobile controls remain.
   The confirmed `pv` format intentionally omits the serial bus and carries
   the moisture sensor and valve actuator database IDs. The website will enable
   watering, after which `pe` turns it on for the Arduino.

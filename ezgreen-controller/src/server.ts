@@ -9,7 +9,7 @@ import { databaseConnectionFailure, databaseErrorCode, databaseFailure } from ".
 import { downloadHistory, parseRecentHistoryFilter } from "./history/download.ts";
 import { readParserDiagnostics, type ParserSnapshot } from "./parserDiagnostics.ts";
 import { ParserRequestError, requestParserTest, sendParserCommand, sendParserSchedule, clearParserBoardError,
-  removeParserPlant, setParserMaintenance, setParserWindowMode, moveParserWindow,
+  removeParserPlant, setParserMaintenance, setParserWindowMode, moveParserWindow, setParserWatering,
   type ParserTestResult } from "./parserClient.ts";
 import { TopicHub } from "./topics.ts";
 import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
@@ -17,7 +17,7 @@ import { InitializationBoardNotFound, initializationNotification } from "./parse
 import { DailyScheduleBoardNotFound, dailyScheduleNotification } from "./parserDailySchedule.ts";
 import { reconcileConfigurationAlerts } from "./configurationAlerts.ts";
 import { decodeRecoveryEvent, type RecoveryJournal } from "ezgreen-parser/events";
-import { formatCommand, parseCommand } from "ezgreen-parser/protocol";
+import { formatCommand, parseCommand, wateringConfigurationFingerprint } from "ezgreen-parser/protocol";
 import { ParserEventStore } from "./parser/eventStore.ts";
 import { checkReadingAlarms, lockAlarmReading, type AlarmReading } from "./parser/readingAlarms.ts";
 import { publishParserEvent } from "./parser/eventNotifications.ts";
@@ -2425,6 +2425,7 @@ export async function createServer(
         SELECT p.id, p.name, p.image_url AS "imageUrl", p.board_id AS "boardId", b.name AS "boardName",
           p.device AS "recordedBoard", p.plant AS "plantNumber", p.moisture_low AS "moistureLow",
           p.moisture_high AS "moistureHigh", p.watering_enabled AS "wateringEnabled",
+          p.watering_sync_pending AS "wateringSyncPending",
           p.pot_size AS "potSize", p.plant_type AS "plantType", p.plant_sensor_id AS "legacySensorId",
           b.id IS NULL OR b.deleted_at IS NOT NULL OR NOT COALESCE(b.enabled, false)
             OR COALESCE(b.maintenance_disabled, false) AS "boardDisabled",
@@ -2729,6 +2730,110 @@ export async function createServer(
           "Plant was deleted but board removal was not confirmed");
         return reply.code(502).send({ status: "partial_failure", persisted: true, id: plant.id,
           error: { code: "parser", message: "Plant was deleted, but its board removal was not confirmed" } });
+      }
+    };
+    return boardId && configurationCache ? configurationCache.withBoardLock(boardId, change) : change();
+  });
+  app.put<{ Params: { id: string } }>("/internal/plants/:id/watering", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    const body = request.body;
+    if(!validDatabaseId(request.params.id) || !isRecord(body) ||
+      Object.keys(body).length !== 1 || typeof body.enabled !== "boolean")
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid watering setting" } });
+    const plantId = request.params.id;
+    const enabled = body.enabled;
+    let boardId: string | null;
+    try
+    {
+      const plant = (await pool.query<{ boardId: string | null }>(
+        `SELECT board_id AS "boardId" FROM plants WHERE id = $1::bigint AND deleted_at IS NULL`, [plantId],
+      )).rows[0];
+      if(!plant) return reply.code(404).send({ error: { code: "not_found", message: "Active plant not found" } });
+      boardId = plant.boardId;
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    if(enabled && (!boardId || !configurationCache?.allowsWatering()))
+      return reply.code(409).send({ error: { code: "configuration", message: "Watering is unavailable or disabled by deployment" } });
+    if(boardId && !configurationCache)
+      return reply.code(503).send({ error: { code: "configuration", message: "Board configuration cache is unavailable" } });
+
+    const change = async (
+      refresh?: () => Promise<BoardConfigurationSnapshot>, invalidate?: () => void,
+    ): Promise<FastifyReply> => {
+      if(enabled)
+      {
+        try
+        {
+          if(!refresh) throw new Error("Missing board configuration lock");
+          const snapshot = await refresh();
+          const identity = snapshot.moistureIdentities.find((item) => item.plantId === plantId);
+          const commands = snapshot.commands.map((line) => parseCommand("plant", line));
+          if(snapshot.boardType !== "plant" || !identity ||
+            !commands.some((item) => item?.name === "plant.updatePump" && item.args[0] === identity.plant) ||
+            !commands.some((item) => item?.name === "plant.valve" && item.args[0] === identity.plant))
+            return reply.code(409).send({ error: { code: "configuration", message: "Complete pump, valve and sensor configuration is required" } });
+        }
+        catch(error)
+        {
+          request.log.error({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Watering configuration preflight failed");
+          return reply.code(503).send({ error: { code: "configuration", message: "Watering configuration could not be verified" } });
+        }
+      }
+      try
+      {
+        const result = await pool.query(`UPDATE plants SET watering_enabled = $3,
+          watering_sync_pending = ($2::bigint IS NOT NULL), updated_at = now()
+          WHERE id = $1::bigint AND deleted_at IS NULL AND board_id IS NOT DISTINCT FROM $2::bigint RETURNING id`,
+          [plantId, boardId, enabled]);
+        if(!result.rowCount)
+          return reply.code(409).send({ error: { code: "assignment_changed", message: "Plant or board assignment changed" } });
+      }
+      catch(error)
+      {
+        invalidate?.();
+        request.log.error({ code: databaseErrorCode(error) }, "Watering database outcome is unknown");
+        return reply.code(503).send({ status: "partial_failure", persisted: null,
+          error: { code: "database_unavailable", message: "Watering setting could not be saved or confirmed" } });
+      }
+      void topicHub.publish(["plant", `plant/${plantId}`, "dashboard"], plantId)
+        .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish watering setting refresh"));
+      if(!boardId) return reply.send({ status: "unconfigured", persisted: true, enabled });
+      try
+      {
+        if(!refresh) throw new Error("Missing board configuration lock");
+        const snapshot = await refresh();
+        const identity = snapshot.moistureIdentities.find((item) => item.plantId === plantId);
+        if(!identity) throw new Error("Plant sensor configuration is unavailable");
+        const commands = snapshot.commands.map((line) => parseCommand("plant", line));
+        if(enabled && (!commands.some((command) => command?.name === "plant.updatePump" && command.args[0] === identity.plant) ||
+          !commands.some((command) => command?.name === "plant.valve" && command.args[0] === identity.plant)))
+          throw new Error("Enabled watering configuration is unavailable");
+        const board = (await pool.query<{ name: string }>(
+          "SELECT name FROM boards WHERE id = $1::bigint AND deleted_at IS NULL", [boardId],
+        )).rows[0];
+        if(!board || !parserDiagnostics) throw new Error("Parser or board is unavailable");
+        await setParserWatering(parserDiagnostics.url, parserDiagnostics.secret, board.name, boardId,
+          identity.plant, plantId, enabled, enabled ? wateringConfigurationFingerprint(snapshot.commands) : undefined);
+        const cleared = await pool.query(`UPDATE plants SET watering_sync_pending = false, updated_at = now()
+          WHERE id = $1::bigint AND deleted_at IS NULL AND board_id = $2::bigint
+            AND watering_enabled = $3 AND watering_sync_pending = true RETURNING id`, [plantId, boardId, enabled]);
+        if(!cleared.rowCount) throw new Error("Plant watering setting changed before synchronization was recorded");
+        await refresh();
+        void topicHub.publish(["plant", `plant/${plantId}`, "dashboard"], plantId)
+          .catch((error: unknown) => request.log.error({ err: error }, "Failed to publish watering synchronization refresh"));
+        return reply.send({ status: "written", persisted: true, enabled });
+      }
+      catch(error)
+      {
+        request.log.warn({ code: error instanceof ParserRequestError ? error.code : error instanceof Error ? error.name : "UNKNOWN" },
+          "Saved watering setting was not synchronized");
+        return reply.code(502).send({ status: "partial_failure", persisted: true, enabled,
+          error: { code: "parser", message: "Watering setting was saved, but board synchronization could not be confirmed" } });
       }
     };
     return boardId && configurationCache ? configurationCache.withBoardLock(boardId, change) : change();

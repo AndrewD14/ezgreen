@@ -77,6 +77,8 @@ export class BoardConfigurationCache
       }));
   }
 
+  allowsWatering(): boolean { return this.wateringEnabled; }
+
   maintenance(boardId: string, disabled: boolean): void
   {
     this.registryVersion++;

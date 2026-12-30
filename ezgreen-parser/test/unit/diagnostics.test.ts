@@ -230,6 +230,37 @@ describe("parser diagnostics API", () =>
     finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
   });
 
+  it("authenticates and validates guarded watering requests", async () =>
+  {
+    const watering = vi.fn(async () => {});
+    const server = createDiagnosticsServer(secret, () => ({ boards: [], controllerState: null }), { watering });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const url = `http://127.0.0.1:${address.port}/internal/watering`;
+    const headers = { "x-ezgreen-parser-api-secret": secret, "content-type": "application/json" };
+    const payload = { board: "plant", boardId: "7", plant: 2, plantId: "9", enabled: true, fingerprint: "a".repeat(64) };
+    const send = (body: object, requestHeaders = headers) =>
+      fetch(url, { method: "POST", headers: requestHeaders, body: JSON.stringify(body) });
+    try
+    {
+      expect((await send(payload, { ...headers, "x-ezgreen-parser-api-secret": "wrong" })).status).toBe(401);
+      for(const invalid of [
+        { ...payload, boardId: "0" }, { ...payload, plantId: "01" }, { ...payload, plant: 0 },
+        { ...payload, fingerprint: undefined }, { ...payload, fingerprint: "A".repeat(64) },
+        { ...payload, enabled: false }, { ...payload, extra: true },
+      ]) expect((await send(invalid)).status).toBe(400);
+      expect((await send(payload)).status).toBe(200);
+      expect(watering).toHaveBeenLastCalledWith("plant", "7", 2, "9", true, payload.fingerprint);
+      const { fingerprint: _fingerprint, ...disabled } = { ...payload, enabled: false };
+      expect((await send(disabled)).status).toBe(200);
+      expect(watering).toHaveBeenLastCalledWith("plant", "7", 2, "9", false, undefined);
+      expect(watering).toHaveBeenCalledTimes(2);
+    }
+    finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
+  });
+
   it("authenticates and validates acknowledged plant removals", async () =>
   {
     const removePlant = vi.fn(async () => {});

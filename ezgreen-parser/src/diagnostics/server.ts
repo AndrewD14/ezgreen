@@ -55,6 +55,7 @@ export interface ParserApiHandlers
   removePlant?: (board: string, boardId: string, plant: number, plantId: string) => Promise<void>;
   addPlant?: (board: string, boardId: string, plant: number, plantId: string, bus: number, expander: number,
     port: number, dry: number, wet: number, low: number, high: number) => Promise<void>;
+  watering?: (board: string, boardId: string, plant: number, plantId: string, enabled: boolean, fingerprint?: string) => Promise<void>;
   maintenance?: (board: string, disabled: boolean, boardId?: string) => Promise<void>;
   windowMode?: (board: string, boardId: string, position: "f" | "s" | "t", automatic: boolean,
     guard?: ScheduleGuard) => Promise<WindowModeResult>;
@@ -108,7 +109,8 @@ export function createDiagnosticsServer(
     }
     if(request.method !== "POST" ||
       !["/internal/test", "/internal/command", "/internal/maintenance", "/internal/window-mode", "/internal/window-move",
-        "/internal/schedule", "/internal/clear-error", "/internal/remove-plant", "/internal/add-plant"].includes(request.url ?? ""))
+        "/internal/schedule", "/internal/clear-error", "/internal/remove-plant", "/internal/add-plant",
+        "/internal/watering"].includes(request.url ?? ""))
     {
       request.resume();
       response.writeHead(404);
@@ -140,6 +142,29 @@ export function createDiagnosticsServer(
     {
       response.writeHead(400);
       response.end(JSON.stringify({ error: "Invalid JSON" }));
+      return;
+    }
+    if(request.url === "/internal/watering")
+    {
+      if(!isWateringRequest(value))
+      {
+        response.writeHead(400);
+        response.end(JSON.stringify({ error: "Invalid watering request" }));
+        return;
+      }
+      if(!handlers.watering)
+      {
+        response.writeHead(503);
+        response.end(JSON.stringify({ error: "Watering API unavailable" }));
+        return;
+      }
+      try
+      {
+        await handlers.watering(value.board, value.boardId, value.plant, value.plantId, value.enabled, value.fingerprint);
+        response.writeHead(200);
+        response.end(JSON.stringify({ status: "written" }));
+      }
+      catch(error) { sendCommandError(response, error); }
       return;
     }
     if(request.url === "/internal/schedule")
@@ -365,6 +390,21 @@ export function createDiagnosticsServer(
 export type TestHandler = (board: string, command: string, boardId?: string, plantId?: string) => Promise<BoardTestResult>;
 
 class RequestTooLargeError extends Error {}
+
+function isWateringRequest(value: unknown): value is {
+  board: string; boardId: string; plant: number; plantId: string; enabled: boolean; fingerprint?: string;
+}
+{
+  if(value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const request = value as { [key: string]: unknown };
+  return Object.keys(request).every((key) => ["board", "boardId", "plant", "plantId", "enabled", "fingerprint"].includes(key)) &&
+    isBoardCommand({ board: request.board, boardId: request.boardId, plantId: request.plantId, command: "pe;1;0" }, false) &&
+    validId(request.boardId) && validId(request.plantId) &&
+    typeof request.plant === "number" && Number.isSafeInteger(request.plant) && request.plant > 0 &&
+    typeof request.enabled === "boolean" &&
+    (request.enabled ? typeof request.fingerprint === "string" && /^[0-9a-f]{64}$/.test(request.fingerprint)
+      : request.fingerprint === undefined);
+}
 
 function isAddPlantRequest(value: unknown): value is {
   board: string; boardId: string; plant: number; plantId: string; bus: number; expander: number; port: number;

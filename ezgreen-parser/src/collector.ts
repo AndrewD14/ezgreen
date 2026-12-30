@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { messageKey, parseMessage, type ErrorMessage, type ParsedMessage } from "./serial/serialProtocol.js";
 import { CommandSequencer } from "./serial/commandSequencer.js";
-import { formatCommand, parseCommand, type ParsedCommand } from "./serial/commands.js";
+import { formatCommand, parseCommand, wateringConfigurationFingerprint, type ParsedCommand } from "./serial/commands.js";
 import {
   listPorts,
   SerialDevice,
@@ -126,6 +126,8 @@ interface InitializationState
   identities: Map<number, string>;
   moistureCalibrations: Map<number, { dry: number; wet: number }>;
   moistureLocations: Map<number, { bus: number; expander: number; port: number }>;
+  wateringConfiguration: string | null;
+  wateringReady: Set<number>;
   zoneIdentities: Map<number, string>;
   scheduleGeneration: string | null;
   knownTemperatureSchedules: TemperatureScheduleObservation["temperatures"];
@@ -168,6 +170,7 @@ export class Collector extends EventEmitter<CollectorEvents>
   private readonly loadDailySchedules?: CollectorOptions["loadDailySchedules"];
   private readonly initializationTimeoutMs: number;
   private readonly initialization = new Map<string, InitializationState>();
+  private readonly wateringOperation = Symbol("watering");
   private readonly receipts = new Map<string, ReceiptState>();
   private readonly dailyUpdates = new Map<string, { done: Promise<void> }>();
   private readonly windowOperations = new Map<string, { token: symbol; done: Promise<void> }>();
@@ -287,7 +290,8 @@ export class Collector extends EventEmitter<CollectorEvents>
     const parsed = parseCommand(config.boardType, command);
     if(/[\r\n\0]/.test(command) || !parsed)
       return Promise.reject(new ParserApiRequestError("invalid-command", "Command does not match the board protocol"));
-    if(parsed && deferredWateringCommand(parsed))
+    if(parsed && deferredWateringCommand(parsed) &&
+      !(parsed.name === "plant.watering" && operation === this.wateringOperation))
       return Promise.reject(new ParserApiRequestError("unavailable", "Watering and tank-level controls are not available"));
     const zone = parsed.args[0];
     const matchesZone = (): boolean => {
@@ -310,9 +314,11 @@ export class Collector extends EventEmitter<CollectorEvents>
       const state = this.initialization.get(name);
       const location = typeof zone === "number" ? state?.moistureLocations.get(zone) : undefined;
       const calibration = typeof zone === "number" ? state?.moistureCalibrations.get(zone) : undefined;
-      return expectedBoardId !== undefined && parsed.name === "plant.updatePlant" && typeof zone === "number" &&
-        state === initialization && state?.device === device && state.status === "initialized" &&
-        state.identities.get(zone) === expectedPlantId && location?.bus === parsed.args[1] &&
+      if(expectedBoardId === undefined || typeof zone !== "number" || state !== initialization ||
+        state?.device !== device || state.status !== "initialized" || state.identities.get(zone) !== expectedPlantId)
+        return false;
+      if(parsed.name === "plant.watering") return operation === this.wateringOperation;
+      return parsed.name === "plant.updatePlant" && location?.bus === parsed.args[1] &&
         location.expander === parsed.args[2] && location.port === parsed.args[3] &&
         calibration?.dry === parsed.args[4] && calibration.wet === parsed.args[5];
     };
@@ -327,6 +333,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       }
       if(parsed.name === "plant.initialize")
       {
+        initialization.wateringConfiguration = null;
         initialization.identities.clear();
         initialization.moistureCalibrations.clear();
         initialization.moistureLocations.clear();
@@ -334,6 +341,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       else if(parsed.name === "plant.addPlant" || (parsed.name === "plant.updatePlant" && expectedPlantId === undefined) ||
         parsed.name === "plant.removePlant")
       {
+        initialization.wateringConfiguration = null;
         const plant = parsed.args[0];
         if(typeof plant === "number")
         {
@@ -342,6 +350,8 @@ export class Collector extends EventEmitter<CollectorEvents>
           initialization.moistureLocations.delete(plant);
         }
       }
+      else if(parsed.name === "plant.updatePlant" || parsed.name === "plant.interval" ||
+        parsed.name === "plant.relayExpanders") initialization.wateringConfiguration = null;
       else if((parsed.name === "environment.addZone" || parsed.name === "environment.removeZone") && typeof zone === "number")
         initialization.zoneIdentities.delete(zone);
     }
@@ -612,6 +622,22 @@ export class Collector extends EventEmitter<CollectorEvents>
         throw new ParserApiRequestError("unavailable", "Device disconnected or disabled before command was sent");
       throw error;
     }
+  }
+
+  async setWatering(
+    name: string, boardId: string, plant: number, plantId: string, enabled: boolean, fingerprint?: string,
+  ): Promise<void>
+  {
+    const state = this.initialization.get(name);
+    if(!Number.isSafeInteger(plant) || plant <= 0 || !state?.device.isOpen ||
+      state.boardId !== boardId || state.identities.get(plant) !== plantId ||
+      (enabled && (!fingerprint || !/^[0-9a-f]{64}$/.test(fingerprint) ||
+        state.wateringConfiguration !== fingerprint || !state.wateringReady.has(plant))))
+      throw new ParserApiRequestError("unavailable", "Initialized watering configuration does not match");
+    const guard = (): boolean => this.initialization.get(name) === state &&
+      (!enabled || state.wateringConfiguration === fingerprint);
+    await this.send(name, formatCommand("plant.watering", plant, enabled).slice(0, -1), boardId, undefined,
+      this.wateringOperation, guard, plantId);
   }
 
   async maintenance(name: string, disabled: boolean, expectedBoardId?: string): Promise<void>
@@ -896,6 +922,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       if(!receipts || receipts.device !== device) throw new Error("Board command receipts are unavailable");
       await this.waitForReceipts(name, receipts);
       if(!matches()) throw new Error("Board or plant identity changed");
+      state.wateringConfiguration = null;
       sending = true;
       await this.initializationExchange(name, state,
         `${formatCommand("plant.removePlant", plant)}`, "acknowledged", false, matches);
@@ -955,6 +982,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       const command = existing
         ? formatCommand("plant.updatePlant", plant, bus, expander, port, dry, wet, low, high)
         : formatCommand("plant.addPlant", plant, bus, expander, port, dry, wet, low, high);
+      state.wateringConfiguration = null;
       sending = true;
       await this.initializationExchange(name, state, command, "acknowledged", false, matches);
       if(!existing)
@@ -1272,7 +1300,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     }
     const state: InitializationState = {
       device, boardId: config.boardId, status: "waiting", readyTimer: null, waiter: null, identities: new Map(), moistureCalibrations: new Map(),
-      moistureLocations: new Map(),
+      moistureLocations: new Map(), wateringConfiguration: null, wateringReady: new Set(),
       zoneIdentities: new Map(),
       scheduleGeneration: null, knownTemperatureSchedules: [],
       confirmed: false, pendingReadings: [],
@@ -1317,6 +1345,16 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(!this.running || this.initialization.get(config.name) !== state || state.status !== "initializing")
       throw new Error("Board disconnected or initialization failed");
     state.identities = new Map(snapshot.moistureIdentities.map((identity) => [identity.plant, identity.plantId]));
+    if(config.boardType === "plant")
+    {
+      state.wateringConfiguration = wateringConfigurationFingerprint(snapshot.commands);
+      const parsed = snapshot.commands.map((command) => parseCommand("plant", command));
+      const pumps = new Set(parsed.filter((command) => command?.name === "plant.updatePump")
+        .map((command) => command?.args[0]));
+      state.wateringReady = new Set(parsed.filter((command) =>
+        command?.name === "plant.valve" && typeof command.args[0] === "number" && pumps.has(command.args[0]))
+        .map((command) => command!.args[0]).filter((plant): plant is number => typeof plant === "number"));
+    }
     for(const command of snapshot.commands)
     {
       const parsed = parseCommand(config.boardType, command);
