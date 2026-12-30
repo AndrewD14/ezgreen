@@ -45,7 +45,8 @@ export interface DailySchedulePlan
 }
 
 const configurationCommands: ReadonlySet<CommandName> = new Set([
-  "plant.addPlant", "plant.addWaterLevelSensor", "plant.interval", "plant.relayExpanders",
+  "plant.addPlant", "plant.addWaterLevelSensor", "plant.addPump", "plant.updatePump", "plant.valve", "plant.watering",
+  "plant.interval", "plant.relayExpanders",
   "environment.addFan", "environment.addDht22", "environment.addCht832x", "environment.addSht45",
   "environment.addHumidifier", "environment.addLuminositySensor", "environment.addLight", "environment.addHeater",
   "environment.addZone", "environment.autoCooling", "environment.autoHeating", "environment.autoHumidity",
@@ -82,6 +83,65 @@ function validDay(value: unknown): value is string
   if(typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(`${value}T00:00:00.000Z`);
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+export function validatePlantWateringPlan(commands: readonly string[]): void
+{
+  const plants = new Set<number>();
+  const pumps = new Set<number>();
+  const pumpAssignments = new Set<number>();
+  const disabledWatering = new Set<number>();
+  const enabledWatering = new Set<number>();
+  const valveAssignments = new Set<number>();
+  const valves = new Set<number>();
+  for(const line of commands)
+  {
+    const command = parseCommand("plant", line);
+    if(!command) continue;
+    const sensor = command.args[0];
+    if(command.name === "plant.addPlant" || command.name === "plant.addPump")
+    {
+      const targets = command.name === "plant.addPlant" ? plants : pumps;
+      if(typeof sensor !== "number" || sensor <= 0 || targets.has(sensor))
+        throw new Error("Controller returned invalid plant or pump configuration");
+      targets.add(sensor);
+    }
+    else if(command.name === "plant.updatePump")
+    {
+      const pump = command.args[1];
+      if(typeof sensor !== "number" || typeof pump !== "number" ||
+        !plants.has(sensor) || !pumps.has(pump) || pumpAssignments.has(sensor) || enabledWatering.has(sensor))
+        throw new Error("Controller returned invalid water-pump assignment");
+      pumpAssignments.add(sensor);
+    }
+    else if(command.name === "plant.valve")
+    {
+      const valve = command.args[5];
+      if(typeof sensor !== "number" || typeof valve !== "number" || valve <= 0 ||
+        !disabledWatering.has(sensor) || valveAssignments.has(sensor) || valves.has(valve) || enabledWatering.has(sensor))
+        throw new Error("Controller returned invalid water-valve assignment");
+      valveAssignments.add(sensor);
+      valves.add(valve);
+    }
+    else if(command.name === "plant.watering")
+    {
+      const enabled = command.args[1];
+      if(typeof sensor !== "number" || typeof enabled !== "boolean" || !plants.has(sensor))
+        throw new Error("Controller returned invalid watering configuration");
+      if(!enabled)
+      {
+        if(disabledWatering.has(sensor)) throw new Error("Controller returned duplicate watering configuration");
+        disabledWatering.add(sensor);
+      }
+      else
+      {
+        if(!disabledWatering.has(sensor) || !pumpAssignments.has(sensor) ||
+          !valveAssignments.has(sensor) || enabledWatering.has(sensor))
+          throw new Error("Controller returned unsafe watering configuration");
+        enabledWatering.add(sensor);
+      }
+    }
+  }
 }
 
 export class ParserControllerClient
@@ -236,6 +296,7 @@ export class ParserControllerClient
     }
     const plants = new Set<number>();
     const waterSensors = new Set<number>();
+    const pumps = new Set<number>();
     const zones = new Set<number>();
     const commands: string[] = [];
     const rawCommands: unknown[] = body.commands;
@@ -250,7 +311,7 @@ export class ParserControllerClient
       if(command.name === "plant.addPlant")
       {
         const plant = command.args[0];
-        if(typeof plant !== "number" || plants.has(plant)) throw new Error("Controller returned duplicate plant configuration");
+        if(typeof plant !== "number" || plant <= 0 || plants.has(plant)) throw new Error("Controller returned invalid plant configuration");
         plants.add(plant);
       }
       if(command.name === "plant.addWaterLevelSensor")
@@ -260,12 +321,20 @@ export class ParserControllerClient
           throw new Error("Controller returned invalid water-level sensor configuration");
         waterSensors.add(sensor);
       }
+      if(command.name === "plant.addPump")
+      {
+        const pump = command.args[0];
+        if(typeof pump !== "number" || pump <= 0 || pumps.has(pump))
+          throw new Error("Controller returned invalid water-pump configuration");
+        pumps.add(pump);
+      }
       if(command.name === "environment.addZone")
       {
         const zone = command.args[0];
         if(typeof zone !== "number" || zones.has(zone)) throw new Error("Controller returned duplicate zone configuration");
         zones.add(zone);
       }
+      if(boardType === "plant") validatePlantWateringPlan(commands);
     }
     const identities = new Set<number>();
     const plantIds = new Set<string>();

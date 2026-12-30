@@ -29,7 +29,7 @@ async function main(): Promise<void>
   const subscriptionPool = createPool(config.database, 4, 2000);
   const configurationCache = new BoardConfigurationCache(pool, sunTimesSettings, (board, error) => {
     console.error(`[configuration] ${board}:`, error instanceof Error ? error.message : error);
-  });
+  }, config.wateringEnabled);
   try { await configurationCache.warm(); }
   catch(error)
   {

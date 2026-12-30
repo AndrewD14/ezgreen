@@ -13,7 +13,8 @@ describe("parser Controller client", () =>
     let path: string | undefined;
     let auth: string | undefined;
     const snapshot = {
-      boardId: "12", boardType: "plant", commands: ["ap;1;1;1;1;1;2;40;70\n", "pt;60\n", "aw;15;1;2;3;0.5;2.5\n"],
+      boardId: "12", boardType: "plant", commands: ["ap;1;1;1;1;1;2;40;70\n", "pt;60\n", "aw;15;1;2;3;0.5;2.5\n",
+        "aW;16;1;2;4\n", "pe;1;0\n", "up;1;w;16\n", "pv;1;3;4;2;5;17\n", "pe;1;1\n"],
       notices: ["notice"], zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: "99" }],
       plannedDay: "2026-05-10", staleSchedule: false,
     };
@@ -42,7 +43,15 @@ describe("parser Controller client", () =>
         { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "aw;1;1;1;1\n"] },
         { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "aw;0;1;2;3;1;2\n"] },
         { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "aw;15;1;2;3;1;2\n", "aw;15;1;2;4;1;2\n"] },
-        { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "aW;1;1;1;1\n"] },
+        { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "aW;0;1;1;1\n"] },
+        { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "aW;16;1;1;1\n", "aW;16;1;1;2\n"] },
+        { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "up;1;w;16\n"] },
+        { ...snapshot, commands: ["aW;16;1;2;4\n", "up;1;w;16\n", "ap;1;1;1;1;1;2;40;70\n"] },
+        { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "aW;16;1;2;4\n", "up;1;w;16\n", "up;1;w;16\n"] },
+        { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "pv;1;3;4;2;5;17\n"] },
+        { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "pe;1;0\n", "pv;1;3;4;2;5;17\n", "pe;1;1\n"] },
+        { ...snapshot, commands: ["ap;1;1;1;1;1;2;40;70\n", "aW;16;1;2;4\n", "pe;1;0\n", "up;1;w;16\n", "pe;1;1\n"] },
+        { ...snapshot, commands: [...snapshot.commands, "pv;1;3;4;2;5;17\n"] },
         { ...snapshot, commands: ["pe;1;1\nsp;1\n"] },
         { ...snapshot, zoneIdentities: [], moistureIdentities: [] },
         { ...snapshot, zoneIdentities: [], moistureIdentities: [{ plant: 1, plantId: "99" }, { plant: 1, plantId: "100" }] },

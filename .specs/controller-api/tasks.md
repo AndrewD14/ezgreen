@@ -340,8 +340,13 @@ reports partial failures (API-015, API-019).
   disabled; existing values are preserved. Enabled tank-level sensors are
   included in plant-board snapshots using their stored locations and calibrations;
   incomplete sensor configuration fails explicitly. PostgreSQL-to-simulator
-  reading persistence is tested. Pump, valve, and watering configuration and
-  physical-board validation remain.
+  reading persistence is tested. Enabled pumps with complete stored locations
+  are registered and assigned to configured plants. Valve settings use the
+  saved valve ID, pot and plant types, board, and relay. Each configured plant
+  starts with watering disabled; the saved enabled setting is applied only
+  when its pump and valve are available and complete and the Controller
+  deployment opts in. Incomplete assignments or a disabled deployment setting
+  produce notices. Direct watering controls and physical-board validation remain.
   The confirmed `pv` format intentionally omits the serial bus and carries
   the moisture sensor and valve actuator database IDs. The website will enable
   watering, after which `pe` turns it on for the Arduino.

@@ -50,6 +50,7 @@ export class BoardConfigurationCache
   private readonly pool: pg.Pool;
   private readonly location: SunTimesSettings | null;
   private readonly report: (board: string, error: unknown) => void;
+  private readonly wateringEnabled: boolean;
   private registryVersion = 0;
   private registryPending: Promise<void> | null = null;
 
@@ -57,11 +58,13 @@ export class BoardConfigurationCache
     pool: pg.Pool,
     location: SunTimesSettings | null,
     report: (board: string, error: unknown) => void,
+    wateringEnabled = false,
   )
   {
     this.pool = pool;
     this.location = location;
     this.report = report;
+    this.wateringEnabled = wateringEnabled;
   }
 
   async warm(now = new Date()): Promise<void>
@@ -230,7 +233,7 @@ export class BoardConfigurationCache
     {
       case "plant":
       {
-        const plan = await loadPlantConfiguration(this.pool, boardId);
+        const plan = await loadPlantConfiguration(this.pool, boardId, this.wateringEnabled);
         commands = plan.commands;
         notices = plan.notices.map((notice) => `Plant ${notice.plant}: ${notice.message}`);
         moistureIdentities = plan.moistureIdentities;

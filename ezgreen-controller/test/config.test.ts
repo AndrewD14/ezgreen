@@ -18,6 +18,14 @@ describe("controller configuration", () =>
     expect(config.parserApiSecret).toBeNull();
     expect(config.parserNotificationSecret).toBeNull();
     expect(config.recoveryDirectory).toBeNull();
+    expect(config.wateringEnabled).toBe(false);
+  });
+
+  it("requires explicit opt-in for watering", () =>
+  {
+    expect(configFromEnv({ ...valid, CONTROLLER_WATERING_ENABLED: "1" }).wateringEnabled).toBe(true);
+    for(const value of ["", "true", "yes", "2"])
+      expect(() => configFromEnv({ ...valid, CONTROLLER_WATERING_ENABLED: value })).toThrow("CONTROLLER_WATERING_ENABLED");
   });
 
   it("accepts only an absolute recovery directory when configured", () =>

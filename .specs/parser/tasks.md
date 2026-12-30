@@ -94,7 +94,10 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   historical stored errors.
   Progress: `E022` and `E023` parse and simulate the documented zone ID.
   `E027` reports the automatic timer-mode fallback and its recovery; previously
-  stored descriptions and queued records remain unchanged.
+  stored descriptions and queued records remain unchanged. Current plant
+  and environmental error descriptions use the documented sensor, actuator,
+  and ID terminology, including the E026 recovery instruction; previously
+  queued descriptions remain replayable.
 - [x] **PT-032 Zone configuration reply.** Parse `dZ` with documented field
   order, scaling, time and mode validation, and flags. Existing recovery
   records retain their original raw representation. Revalidate against the
@@ -146,7 +149,8 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   The simulator retains `aw` calibration fields and answers `di;w`; broader
   reconciliation with the updated protocol and physical boards remains.
   Plant relay expander counts, read interval, watering flags, and valve actuator
-  IDs are retained by the simulator. Pump-assignment updates remain unsupported.
+  IDs are retained by the simulator. Pump assignments can be updated and
+  reported for configured plants and pumps.
   Environmental temperature, humidity, and lighting schedules are retained
   per zone and removed with their zone or when the board reconnects.
   Per-zone automatic cooling, heating, humidity, and lighting flags are
@@ -201,8 +205,10 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   Progress: plant-board settings and active assignments can be loaded as a
   consistent, validated command plan with the corresponding planned moisture
   identities; missing moisture sensors are omitted and reported. Enabled
-  water-level sensors with complete stored configuration are included; automated
-  watering hardware is not yet included. A separate environmental
+  water-level sensors, pumps, plant assignments, and valve settings are included.
+  Watering is enabled only after a complete configuration and explicit Controller
+  deployment opt-in; physical-board
+  validation remains. A separate environmental
   configuration planner combines zones, expanders, sensors, equipment, settings,
   and schedules in one database snapshot. Missing settings or unusable automatic
   schedule times fail explicitly; fallback sun times and omitted hardware are
@@ -271,8 +277,11 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   Controller supplies committed configuration; the website and mobile app do
   not expose controls to populate it yet. Enabled tank sensors now initialize
   from stored locations and calibrations, with PostgreSQL-to-simulator reading
-  persistence tested. Pump, valve, and watering configuration and physical-board
-  validation remain.
+  persistence tested. Enabled pumps and available plant assignments and valve
+  settings are configured. Watering is first disabled, then enabled only when
+  saved as enabled, both pump and valve configuration are complete, and the
+  Controller deployment explicitly opts in.
+  Direct watering controls and physical-board validation remain.
   The confirmed `pv` format intentionally omits the serial bus. It identifies
   the moisture sensor and valve actuator by their database IDs. The website
   will enable watering, after which `pe` turns it on for the Arduino.

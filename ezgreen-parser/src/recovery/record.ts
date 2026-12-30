@@ -53,6 +53,54 @@ function legacyLightingError(line: string): ErrorMessage | null
   return { ...message, description: "Sensor-based automatic lighting was disabled; set the zone to timer mode" };
 }
 
+const legacyPlantDescriptions: Record<string, string> = {
+  P001: "Plant not found",
+  P003: "Water pump not found",
+  P004: "Plant does not have the specified water pump assigned",
+  P005: "Moisture sensor for plant not found",
+  P006: "Moisture sensor reading failed its range check",
+  P007: "Moisture sensor is disconnected or open",
+  P008: "Moisture sensor voltage is high or shorted to voltage",
+  P009: "Moisture sensor voltage is low or shorted to ground",
+  P010: "Watering attempts exceeded the threshold; watering is disabled for the plant",
+  P011: "Unable to add plant; maximum plant count reached",
+  P012: "Unable to add plant; plant number already exists",
+  P014: "Unable to add water-level sensor; sensor number already exists",
+  P016: "Unable to add water pump; pump number already exists",
+  P017: "Unable to update plant; plant not found",
+  P018: "Unable to assign water valve; plant not found",
+};
+
+const legacyEnvironmentDescriptions: Record<string, string> = {
+  E003: "Unable to add zone; zone number already exists",
+  E004: "Fan not found",
+  E005: "Unable to add fan; maximum fan count reached",
+  E006: "Unable to add fan; fan number already exists",
+  E007: "Heater not found",
+  E008: "Unable to add heater; maximum heater count reached",
+  E009: "Unable to add heater; heater number already exists",
+  E010: "Humidifier not found",
+  E011: "Unable to add humidifier; maximum humidifier count reached",
+  E012: "Unable to add humidifier; humidifier number already exists",
+  E014: "Unable to add humidity/temperature sensor; maximum sensor count reached",
+  E015: "Unable to add humidity/temperature sensor; sensor number already exists",
+  E016: "Luminosity sensor not found",
+  E017: "Unable to add luminosity sensor; maximum sensor count reached",
+  E018: "Unable to add luminosity sensor; sensor number already exists",
+  E019: "Light not found",
+  E020: "Unable to add light; maximum light count reached",
+  E021: "Unable to add light; light number already exists",
+  E025: "Unable to read luminosity sensor",
+  E026: "Automatic heating, cooling, or humidity control was disabled because no valid sensor reading was available",
+};
+
+function legacyErrorDescription(line: string, board: BoardType, descriptions: Record<string, string>): ErrorMessage | null
+{
+  const message = parseMessage(line, board);
+  if(message.kind !== "error" || !Object.hasOwn(descriptions, message.code)) return null;
+  return { ...message, description: descriptions[message.code] };
+}
+
 export function decodeRecoveryEvent(serialized: string): RecoveryEvent
 {
   const value: unknown = JSON.parse(serialized);
@@ -101,7 +149,9 @@ export function decodeRecoveryEvent(serialized: string): RecoveryEvent
     const boardTypes: (BoardType | undefined)[] = [undefined, "plant", "environment", "window"];
     const expected = JSON.stringify(record.message);
     const message = [...boardTypes.map((type) => parseMessage(line, type)), parseLegacyZoneInfo(line),
-      parseLegacyTypedZoneInfo(line), parseLegacyZoneHeat(line), legacyTemperatureError(line), legacyLightingError(line)]
+      parseLegacyTypedZoneInfo(line), parseLegacyZoneHeat(line), legacyTemperatureError(line), legacyLightingError(line),
+      legacyErrorDescription(line, "plant", legacyPlantDescriptions),
+      legacyErrorDescription(line, "environment", legacyEnvironmentDescriptions)]
       .find((candidate) => candidate !== null && (legacyCfgok
         ? candidate.kind === "configurationComplete"
         : JSON.stringify(candidate) === expected));

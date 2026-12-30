@@ -29,6 +29,7 @@ interface SimulatedPlant
   high: number;
   watering: boolean | null;
   valve: { potSize: number; plantType: number; board: number; relay: number; actuatorId: number } | null;
+  pump: number | null;
 }
 
 interface SimulatedSensor
@@ -323,7 +324,7 @@ export class SimulatedBoard
         const id = numberArg(command, 0);
 
         if(this.plants.has(id)) this.output(`P012;${id}`);
-        else this.plants.set(id, { ...this.plantConfig(command), watering: null, valve: null });
+        else this.plants.set(id, { ...this.plantConfig(command), watering: null, valve: null, pump: null });
         break;
       }
       case "plant.updatePlant":
@@ -332,7 +333,7 @@ export class SimulatedBoard
 
         const previous = this.plants.get(id);
         if(!previous) this.output(`P017;${id}`);
-        else this.plants.set(id, { ...this.plantConfig(command), watering: previous.watering, valve: previous.valve });
+        else this.plants.set(id, { ...this.plantConfig(command), watering: previous.watering, valve: previous.valve, pump: previous.pump });
         break;
       }
       case "plant.removePlant":
@@ -366,7 +367,10 @@ export class SimulatedBoard
         }
         const plant = this.plants.get(id);
 
-        if(kind !== "p" && kind !== "s")
+        if(kind === "V" && plant?.pump !== null && plant?.pump !== undefined)
+          this.output(`dw;${id};${plant.pump}`);
+        else if(kind === "V" && !plant) this.output(`P001;${id}`);
+        else if(kind !== "p" && kind !== "s")
         {
           console.warn(`[sim:${this.config.name}] unsupported device information ${kind}`);
           this.output(`U101;${line}`);
@@ -441,6 +445,16 @@ export class SimulatedBoard
         if(!plant) this.output(`P018;${id}`);
         else plant.valve = { potSize: numberArg(command, 1), plantType: numberArg(command, 2),
           board: numberArg(command, 3), relay: numberArg(command, 4), actuatorId: numberArg(command, 5) };
+        break;
+      }
+      case "plant.updatePump":
+      {
+        const id = numberArg(command, 0);
+        const pumpId = numberArg(command, 1);
+        const plant = this.plants.get(id);
+        if(!plant) this.output(`P017;${id}`);
+        else if(!this.pumps.has(pumpId)) this.output(`P003;${pumpId}`);
+        else plant.pump = pumpId;
         break;
       }
       case "plant.done":
@@ -715,7 +729,7 @@ export class SimulatedBoard
     for(const response of responses) this.output(response);
   }
 
-  private plantConfig(command: ParsedCommand): Omit<SimulatedPlant, "watering" | "valve">
+  private plantConfig(command: ParsedCommand): Omit<SimulatedPlant, "watering" | "valve" | "pump">
   {
     return {
       serialBus: numberArg(command, 1), board: numberArg(command, 2), port: numberArg(command, 3),

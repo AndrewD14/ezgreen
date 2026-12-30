@@ -1075,8 +1075,8 @@ describe("simulator transport", () =>
     }
   });
 
-  it.each(["pe;1;1\n", "aw;1;1;2;3\n", "aW;1;1;2;3\n"])(
-    "fails initialization rather than sending deferred command %s", async (command) =>
+  it.each(["pe;1;1\n", "aw;1;1;2;3\n", "aW;1;1;2\n"])(
+    "fails initialization rather than sending invalid or unsafe command %s", async (command) =>
   {
     const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100000);
     await simulator.start();
@@ -1095,7 +1095,7 @@ describe("simulator transport", () =>
     {
       await collector.start();
       await vi.waitFor(() => expect(issues).toHaveBeenCalledWith(
-        expect.objectContaining({ message: expect.stringContaining("deferred command") }),
+        expect.objectContaining({ message: expect.stringContaining("Board initialization failed") }),
       ));
       expect(simulator.boards[0].commandHistory().commands.map((entry) => entry.line))
         .toEqual([expect.stringMatching(/^ts;/)]);

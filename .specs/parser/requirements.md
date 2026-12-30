@@ -19,8 +19,8 @@ the documented watering and tank-level configuration when it is explicitly
 present in PostgreSQL; absent configuration must not produce invented hardware
 or settings. The website and mobile app will not expose controls for populating
 those settings yet. A tank-level sensor measures water in the supply tank, not
-moisture in a plant's soil. The current implementation does not yet include
-the watering and tank hardware in its configuration plans.
+moisture in a plant's soil. Configured hardware and watering settings are
+included in initialization plans; physical-board validation remains.
 
 ## Confirmed constraints
 

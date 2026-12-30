@@ -1087,7 +1087,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         kind: message.kind, line, message, receivedAt: new Date() }, eventId)).toBe(true);
       await vi.waitFor(async () => {
         const alerts = await pool.query("SELECT message, category, parser_error_source FROM alerts WHERE parser_error_source->>'board' = 'parser-alert-board'");
-        expect(alerts.rows).toEqual([{ message: "parser-alert-board: Moisture sensor is disconnected or open",
+        expect(alerts.rows).toEqual([{ message: "parser-alert-board: Plant moisture sensor is disconnected or open",
           category: "reading_errors", parser_error_source: expect.objectContaining({
             code: "P007", plant: null, sensorId: 1,
           }) }]);

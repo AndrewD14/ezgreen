@@ -311,9 +311,16 @@ and complete live refresh are not provided.
 New plants default to watering disabled. Migration 023 changes the default
 without changing any existing plant's saved setting; review existing settings
 before enabling watering support on a non-fresh deployment.
-Plant-board initialization includes enabled water-level sensors with their stored
-locations and calibrations. Missing required sensor configuration fails the
-snapshot; pump, valve, and watering configuration are not yet initialized.
+Plant-board initialization includes enabled water-level sensors and pumps with
+their stored locations and sensor calibrations. Available pumps and valves are
+associated with plant sensors; unavailable or incomplete assignments are
+reported. Each plant's watering is disabled first and re-enabled only when its
+saved setting is enabled, both pump and valve configuration are complete, and
+`CONTROLLER_WATERING_ENABLED=1` is explicitly configured. The deployment
+setting defaults to `0`; review existing saved settings and verify the physical
+boards before enabling it.
+Missing required hardware fields fail the snapshot. Direct watering controls
+and physical-board validation remain.
 
 `GET /internal/history/full` requires the trusted identity headers and permits
 both ADMIN and USER. It streams one consistent PostgreSQL snapshot as UTF-8

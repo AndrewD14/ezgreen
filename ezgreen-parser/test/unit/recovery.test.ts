@@ -257,6 +257,41 @@ describe("recovery records", () =>
     expect(decodeRecoveryEvent(JSON.stringify(event)).record).toEqual(event.record);
   });
 
+  it.each([
+    ["P007;42", "Moisture sensor is disconnected or open"],
+    ["P011", "Unable to add plant; maximum plant count reached"],
+    ["P004;42;7", "Plant does not have the specified water pump assigned"],
+  ])("preserves the former description for %s", (line, description) =>
+  {
+    const current = parseMessage(line, "plant");
+    if(current.kind !== "error") throw new Error("Expected an error");
+    const message = { ...current, description };
+    const event = { id: randomUUID(), type: "reading", record: {
+      device: "board", key: messageKey(message), kind: message.kind, line, message,
+      receivedAt: new Date("2026-01-02T03:04:05.000Z"),
+    } };
+    expect(decodeRecoveryEvent(JSON.stringify(event)).record).toEqual(event.record);
+    expect(() => decodeRecoveryEvent(JSON.stringify({ ...event,
+      record: { ...event.record, message: { ...message, description: "Invented description" } } })))
+      .toThrow("no longer matches");
+  });
+
+  it.each([
+    ["E003;42", "Unable to add zone; zone number already exists"],
+    ["E016;7", "Luminosity sensor not found"],
+    ["E026;42", "Automatic heating, cooling, or humidity control was disabled because no valid sensor reading was available"],
+  ])("preserves the former environmental description for %s", (line, description) =>
+  {
+    const current = parseMessage(line, "environment");
+    if(current.kind !== "error") throw new Error("Expected an error");
+    const message = { ...current, description };
+    const event = { id: randomUUID(), type: "reading", record: {
+      device: "board", key: messageKey(message), kind: message.kind, line, message,
+      receivedAt: new Date("2026-01-02T03:04:05.000Z"),
+    } };
+    expect(decodeRecoveryEvent(JSON.stringify(event)).record).toEqual(event.record);
+  });
+
   it("replays legacy temperature errors without inventing a zone identity", () =>
   {
     for(const code of ["E022", "E023"])

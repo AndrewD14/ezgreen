@@ -9,6 +9,7 @@ export interface ControllerConfig
   parserNotificationSecret: string | null;
   websiteSecret: string;
   recoveryDirectory: string | null;
+  wateringEnabled: boolean;
   database: { host: string; port: number; database: string; user: string; password: string };
 }
 
@@ -65,6 +66,9 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ControllerC
   const recoveryDirectory = env.CONTROLLER_RECOVERY_DIR || null;
   if(recoveryDirectory && (!isAbsolute(recoveryDirectory) || recoveryDirectory.includes("\0")))
     throw new Error("CONTROLLER_RECOVERY_DIR must be an absolute path");
+  const wateringEnabled = env.CONTROLLER_WATERING_ENABLED ?? "0";
+  if(wateringEnabled !== "0" && wateringEnabled !== "1")
+    throw new Error("CONTROLLER_WATERING_ENABLED must be 0 or 1");
   const databaseHost = required(env, "PGHOST");
   const localSocket = databaseHost.startsWith("/") && !databaseHost.startsWith("//") && !databaseHost.includes("\0");
   if(!["localhost", "127.0.0.1", "::1"].includes(databaseHost) && !localSocket)
@@ -79,6 +83,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ControllerC
     parserNotificationSecret,
     websiteSecret,
     recoveryDirectory,
+    wateringEnabled: wateringEnabled === "1",
     database: {
       host: databaseHost, port: port(env.PGPORT ?? "5432", "PGPORT"),
       database: required(env, "PGDB"), user: required(env, "PGUSER"), password: required(env, "PGPASS"),
