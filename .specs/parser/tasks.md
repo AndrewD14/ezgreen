@@ -10,10 +10,10 @@ the local Controller API. Physical and full-stack checks are in the
 
 ## Milestone 1: Protocol and simulator
 
-- [ ] **PT-030 Protocol module.** Format every command and parse every reply in [GreenhouseCommands.md](../GreenhouseCommands.md), including scaling, receive time, and board timestamps; export the module for the Controller (PAR-005, PAR-014, API-016).
-- [ ] **PT-031 Error codes.** Parse documented `P###`, `E###`, `W###`, and `U###` codes with their parameters and current descriptions, including E026/E027 recovery, without reinterpreting historical errors (PAR-014).
-- [ ] **PT-034 Protocol identity.** Use database sensor, actuator, and zone IDs throughout initialization, event submission, test correlation, error clearing, removal, and diagnostic caches. Handle stale assignments, reassignment, reconnects, and delayed events without inferring plant associations from old identities.
-- [ ] **PT-041 Simulator.** Simulate plant, environmental, and window boards and their documented commands, configuration, replies, readings, and equipment states. Provide a local control API for injected readings/errors, disconnects, silence, and missing `cfgok`.
+- [x] **PT-030 Protocol module.** Format every command and parse every reply in [GreenhouseCommands.md](../GreenhouseCommands.md), including scaling, receive time, and board timestamps; export the module for the Controller (PAR-005, PAR-014, API-016).
+- [x] **PT-031 Error codes.** Parse documented `P###`, `E###`, `W###`, and `U###` codes with their parameters and current descriptions, including E026/E027 recovery, without reinterpreting historical errors (PAR-014).
+- [x] **PT-034 Protocol identity.** Use database sensor, actuator, and zone IDs throughout initialization, event submission, test correlation, error clearing, removal, and diagnostic caches. Handle stale assignments, reassignment, reconnects, and delayed events without inferring plant associations from old identities.
+- [x] **PT-041 Simulator.** Simulate plant, environmental, and window boards and their documented commands, configuration, replies, readings, and equipment states. Provide a local control API for injected readings/errors, disconnects, silence, and missing `cfgok`.
 
 ## Milestone 2: Board operation
 

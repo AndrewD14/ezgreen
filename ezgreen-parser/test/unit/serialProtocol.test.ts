@@ -77,6 +77,8 @@ describe("parseMessage", () =>
     for(const line of [
       "gw;1;700;2;extra", "pm;1;100;2", "gZ;1;0x20;3", "gt;1;1e3;3",
       "gh;9007199254740992;1;3", "wc;constructor;o;1", "toString;1", "constructor;1",
+      "pm;-1;100;0;123", "gw;-1;700;123", "cs;4321;-7", "gZ;-1;7012;123",
+      "zF;-1;on;123",
     ])
     {
       expect(parseMessage(line).kind).toBe("unknown");
@@ -149,6 +151,7 @@ describe("parseMessage", () =>
     }
     expect(parseMessage(fields.slice(0, -1).join(";"), "environment").kind).toBe("unknown");
     expect(parseMessage(`${fields.join(";")};extra`, "environment").kind).toBe("unknown");
+    expect(parseMessage(fields.join(";"), "plant").kind).toBe("unknown");
   });
 
   it.each([

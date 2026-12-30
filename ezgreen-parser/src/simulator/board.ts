@@ -617,6 +617,57 @@ export class SimulatedBoard
       {
         const kind = stringArg(command, 0);
         const id = numberArg(command, 1);
+        if(kind === "z")
+        {
+          if(!this.zones.has(id))
+          {
+            this.output(`E001;${id}`);
+            break;
+          }
+          const schedule = (type: "temperature" | "humidity" | "light") =>
+            [...this.schedules.values()].find((item) => item.zone === id && item.type === type);
+          const light = schedule("light");
+          const temperature = schedule("temperature");
+          const humidity = schedule("humidity");
+          const setting = (type: SimulatedZoneSetting["type"]) =>
+            [...this.zoneSettings.values()].find((item) => item.zone === id && item.type === type);
+          const cooling = setting("cooling");
+          const heating = setting("heating");
+          const humiditySetting = setting("humidity");
+          const lightThreshold = setting("lightThreshold");
+          const stage2 = [...this.equipment.entries()].some(([key, fields]) =>
+            key.startsWith("T:") && fields[1] >= 2 && fields[2] === id);
+          const control = (type: "cooling" | "heating" | "humidity" | "lighting") =>
+            [...this.automaticControls.values()].find((item) => item.zone === id && item.type === type)?.enabled ?? false;
+          const scaled = (value: number | undefined): number => value === undefined ? 0 : Math.round(value * 100);
+          const pair = (item: SimulatedSchedule | undefined): number[] =>
+            item ? [item.startHour, item.startMinute, item.endHour, item.endMinute] : [0, 0, 0, 0];
+          const lightTimes = pair(light);
+          const temperatureTimes = pair(temperature);
+          const humidityTimes = pair(humidity);
+          const coolingValues = cooling?.values ?? [0, 0, 0, 0];
+          const heatingValues = heating?.values ?? [0, 0, 0, 0, 0, 0];
+          const humidityValues = humiditySetting?.values ?? [0, 0];
+          const fields = [
+            ...lightTimes,
+            ...temperatureTimes,
+            ...humidityTimes,
+            scaled(lightThreshold?.values[0]),
+            ...coolingValues.slice(0, 4).map(scaled),
+            ...heatingValues.slice(0, 4).map(scaled),
+            scaled(heatingValues[4]),
+            heatingValues[5] === undefined ? 0 : Math.round(heatingValues[5]),
+            scaled(humidityValues[0]),
+            scaled(humidityValues[1]),
+            control("cooling") ? 1 : 0,
+            control("heating") ? 1 : 0,
+            control("humidity") ? 1 : 0,
+            control("lighting") ? 0 : 2,
+            stage2 ? 1 : 0,
+          ];
+          this.output(`dZ;${id};${fields.join(";")}`);
+          break;
+        }
         if(kind === "h" || kind === "l")
         {
           const sensor = (kind === "h" ? this.climateSensors : this.lightSensors).get(id);

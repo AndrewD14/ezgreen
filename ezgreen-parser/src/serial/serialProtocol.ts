@@ -200,6 +200,13 @@ function int(fields: string[], index: number, label: string): number
   return n;
 }
 
+function uint(fields: string[], index: number, label: string): number
+{
+  const value = int(fields, index, label);
+  if(value < 0) throw new FieldError(`${label} must be unsigned: "${fields[index]}"`);
+  return value;
+}
+
 // Arduino sends floats as int(float * 100).
 function scaled(fields: string[], index: number, label: string): number
 {
@@ -267,7 +274,7 @@ function parseError(code: string, fields: string[]): ParsedMessage
   {
     const index = i + 1;
 
-    const value = int(fields, index, param);
+    const value = uint(fields, index, param);
 
     if(param === "plant") message.plant = value;
     else if(param === "pump") message.pump = value;
@@ -285,8 +292,10 @@ function parseDeviceInfo(prefix: string, f: string[], boardType?: BoardType, leg
 {
   if(prefix === "dZ")
   {
+    if(boardType !== undefined && boardType !== "environment")
+      throw new FieldError("zone information is only documented for environmental boards");
     if(f.length !== 32) throw new FieldError("expected 30 zone information fields");
-    const id = int(f, 1, "id");
+    const id = uint(f, 1, "id");
     if(!legacyZone && id <= 0) throw new FieldError("zone id must be positive");
     const values: (number | boolean)[] = [];
     for(let i = 2; i < 32; i++)
@@ -312,7 +321,7 @@ function parseDeviceInfo(prefix: string, f: string[], boardType?: BoardType, leg
       }
       else
       {
-        const value = int(f, i, label);
+        const value = uint(f, i, label);
         if(i === 30 && (value < 0 || value > 2)) throw new FieldError(`${label} must be 0, 1, or 2`);
         values.push(value);
       }
@@ -334,7 +343,7 @@ function parseDeviceInfo(prefix: string, f: string[], boardType?: BoardType, leg
     const field = index + 2;
     const label = `field ${index + 1}`;
 
-    if(type === "integer") return int(f, field, label);
+    if(type === "integer") return uint(f, field, label);
     if(type === "scaled") return scaled(f, field, label);
     if(type === "i2c")
     {
@@ -345,7 +354,7 @@ function parseDeviceInfo(prefix: string, f: string[], boardType?: BoardType, leg
     if(!/^[\x20-\x7e]$/.test(f[field])) throw new FieldError(`${label} must be a printable character`);
     return f[field];
   });
-  return { kind: "deviceInfo", device: info.device, id: int(f, 1, "id"), fields };
+  return { kind: "deviceInfo", device: info.device, id: uint(f, 1, "id"), fields };
 }
 
 function parseFields(prefix: string, f: string[], boardType?: BoardType): ParsedMessage
@@ -360,7 +369,7 @@ function parseFields(prefix: string, f: string[], boardType?: BoardType): Parsed
       return { kind: "acknowledged" };
 
     case "cs":
-      return { kind: "sensorTest", value: scaled(f, 1, "value"), sensor: int(f, 2, "sensor") };
+      return { kind: "sensorTest", value: scaled(f, 1, "value"), sensor: uint(f, 2, "sensor") };
 
     case "ready":
       if(f.length !== 1) throw new FieldError("unexpected ready fields");
@@ -379,54 +388,54 @@ function parseFields(prefix: string, f: string[], boardType?: BoardType): Parsed
     case "pm":
       return {
         kind: "plantMoisture",
-        plant: int(f, 1, "plant"),
+        plant: uint(f, 1, "plant"),
         value: scaled(f, 2, "value"),
-        wateringAttempt: int(f, 3, "wateringAttempt"),
-        timestamp: int(f, 4, "timestamp"),
+        wateringAttempt: uint(f, 3, "wateringAttempt"),
+        timestamp: uint(f, 4, "timestamp"),
       };
 
     case "gw":
-      return { kind: "waterLevel", sensor: int(f, 1, "sensor"), value: scaled(f, 2, "value"), timestamp: int(f, 3, "timestamp") };
+      return { kind: "waterLevel", sensor: uint(f, 1, "sensor"), value: scaled(f, 2, "value"), timestamp: uint(f, 3, "timestamp") };
 
     case "gh":
-      return { kind: "humidity", sensor: int(f, 1, "sensor"), value: scaled(f, 2, "value"), timestamp: int(f, 3, "timestamp") };
+      return { kind: "humidity", sensor: uint(f, 1, "sensor"), value: scaled(f, 2, "value"), timestamp: uint(f, 3, "timestamp") };
 
     case "gl":
-      return { kind: "light", sensor: int(f, 1, "sensor"), value: scaled(f, 2, "value"), timestamp: int(f, 3, "timestamp") };
+      return { kind: "light", sensor: uint(f, 1, "sensor"), value: scaled(f, 2, "value"), timestamp: uint(f, 3, "timestamp") };
 
     case "gt":
-      return { kind: "temperature", sensor: int(f, 1, "sensor"), value: scaled(f, 2, "value"), timestamp: int(f, 3, "timestamp") };
+      return { kind: "temperature", sensor: uint(f, 1, "sensor"), value: scaled(f, 2, "value"), timestamp: uint(f, 3, "timestamp") };
 
     case "gZ":
-      return { kind: "zoneTemperature", zone: int(f, 1, "zone"), value: scaled(f, 2, "value"), timestamp: int(f, 3, "timestamp") };
+      return { kind: "zoneTemperature", zone: uint(f, 1, "zone"), value: scaled(f, 2, "value"), timestamp: uint(f, 3, "timestamp") };
 
     case "gH":
-      return { kind: "zoneHumidity", zone: int(f, 1, "zone"), value: scaled(f, 2, "value"), timestamp: int(f, 3, "timestamp") };
+      return { kind: "zoneHumidity", zone: uint(f, 1, "zone"), value: scaled(f, 2, "value"), timestamp: uint(f, 3, "timestamp") };
 
     case "gL":
-      return { kind: "zoneLight", zone: int(f, 1, "zone"), value: scaled(f, 2, "value"), timestamp: int(f, 3, "timestamp") };
+      return { kind: "zoneLight", zone: uint(f, 1, "zone"), value: scaled(f, 2, "value"), timestamp: uint(f, 3, "timestamp") };
 
     case "zF":
-      return { kind: "zoneFan", zone: int(f, 1, "zone"), state: onOff(f, 2, "state"), timestamp: int(f, 3, "timestamp") };
+      return { kind: "zoneFan", zone: uint(f, 1, "zone"), state: onOff(f, 2, "state"), timestamp: uint(f, 3, "timestamp") };
 
     case "zH":
-      return { kind: "zoneHumidifier", zone: int(f, 1, "zone"), state: onOff(f, 2, "state"), timestamp: int(f, 3, "timestamp") };
+      return { kind: "zoneHumidifier", zone: uint(f, 1, "zone"), state: onOff(f, 2, "state"), timestamp: uint(f, 3, "timestamp") };
 
     case "zL":
-      return { kind: "zoneLightState", zone: int(f, 1, "zone"), state: onOff(f, 2, "state"), timestamp: int(f, 3, "timestamp") };
+      return { kind: "zoneLightState", zone: uint(f, 1, "zone"), state: onOff(f, 2, "state"), timestamp: uint(f, 3, "timestamp") };
 
     case "zT":
     {
       if(f.length !== 4) throw new FieldError("expected heater stage fields");
-      const stage = int(f, 2, "stage");
+      const stage = uint(f, 2, "stage");
       if(stage !== 0 && stage !== 1 && stage !== 2) throw new FieldError("stage must be 0, 1, or 2");
 
       return {
         kind: "zoneHeat",
-        zone: int(f, 1, "zone"),
+        zone: uint(f, 1, "zone"),
         state: stage === 0 ? "off" : "on",
         stage: stage === 0 ? null : stage,
-        timestamp: int(f, 3, "timestamp"),
+        timestamp: uint(f, 3, "timestamp"),
       };
     }
 
@@ -448,7 +457,7 @@ function parseFields(prefix: string, f: string[], boardType?: BoardType): Parsed
         kind: "windowState",
         position: lookup(WINDOW_POSITION, f, 1, "position"),
         state: lookup(WINDOW_STATE, f, 2, "state"),
-        timestamp: int(f, 3, "timestamp"),
+        timestamp: uint(f, 3, "timestamp"),
       };
 
     default:
@@ -534,7 +543,7 @@ export function parseLegacyZoneInfo(line: string): ParsedMessage | null
   if(fields[0] !== "dZ") return null;
   try
   {
-    return { kind: "deviceInfo", device: "zone", id: int(fields, 1, "id"), fields: fields.slice(2) };
+    return { kind: "deviceInfo", device: "zone", id: uint(fields, 1, "id"), fields: fields.slice(2) };
   }
 
   catch(err)
@@ -566,13 +575,13 @@ export function parseLegacyZoneHeat(line: string): ParsedMessage | null
   if(fields[0] !== "zT") return null;
   try
   {
-    const zone = int(fields, 1, "zone");
+    const zone = uint(fields, 1, "zone");
     if(fields.length === 4 && fields[2] === "off")
-      return { kind: "zoneHeat", zone, state: "off", stage: null, timestamp: int(fields, 3, "timestamp") };
+      return { kind: "zoneHeat", zone, state: "off", stage: null, timestamp: uint(fields, 3, "timestamp") };
     if(fields.length !== 5 || fields[3] !== "on") return null;
-    const stage = int(fields, 2, "stage");
+    const stage = uint(fields, 2, "stage");
     if(stage !== 1 && stage !== 2) return null;
-    return { kind: "zoneHeat", zone, state: "on", stage, timestamp: int(fields, 4, "timestamp") };
+    return { kind: "zoneHeat", zone, state: "on", stage, timestamp: uint(fields, 4, "timestamp") };
   }
   catch(err)
   {

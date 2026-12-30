@@ -557,6 +557,39 @@ describe("board simulator", () =>
     }
   });
 
+  it("reports environmental zone configuration with dZ", async () =>
+  {
+    const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 1000);
+    await simulator.start();
+    const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const lines: string[] = [];
+    const reader = createInterface({ input: socket });
+    reader.on("line", (line) => lines.push(line));
+    try
+    {
+      await once(socket, "connect");
+      socket.write("az;2\nsL;2;6;15;20;45\nTt;2;7;20;19;30\nHt;2;8;10;18;40\nsD;2;250.5\n" +
+        "sC;2;80;75;78;73\nsH;2;65;70;60;65;2.5;120\nsM;2;55;60\nec;2;1\neh;2;1\neH;2;1\neL;2;1\n" +
+        "aT;4;2;2;3;4;8;3;4;9\ndi;z;2\n");
+      await vi.waitFor(() => {
+        const reply = lines.find((line) => line.startsWith("dZ;2;"));
+        expect(reply).toBeDefined();
+        expect(parseMessage(reply!, "environment")).toMatchObject({ kind: "deviceInfo", device: "zone", id: 2 });
+      });
+      const reply = lines.find((line) => line.startsWith("dZ;2;"))!;
+      expect(reply.split(";")).toHaveLength(32);
+      expect(reply).toContain(";25050;");
+      socket.write("di;z;99\n");
+      await vi.waitFor(() => expect(lines).toContain("E001;99"));
+    }
+    finally
+    {
+      reader.close();
+      socket.destroy();
+      await simulator.stop();
+    }
+  });
+
   it("reports I2C sensor information and DHT22's blank address field", async () =>
   {
     const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 1000);
