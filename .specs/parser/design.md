@@ -267,7 +267,7 @@ submitted through this event path.
 
 ### Controller/API commands
 
-An opt-in read-only API listens on `127.0.0.1` at `PARSER_API_PORT` (default
+An opt-in API listens on `127.0.0.1` at `PARSER_API_PORT` (default
 8782) when `PARSER_API_ENABLED=1`. `GET /internal/diagnostics` requires exactly
 one `x-ezgreen-parser-api-secret` header matching `PARSER_API_SECRET`, a
 separate random secret from `PARSER_NOTIFICATION_SECRET`. It returns `boards`
@@ -293,19 +293,21 @@ this API, and it must authorize its own callers before forwarding requests.
 Invalid commands return 400; unavailable boards return 409.
 When a test includes a board ID, the parser rejects a mismatch before writing,
 rechecks it at the queued write, and does not report a reply for a replacement board.
-An expected plant ID additionally requires a plant moisture test whose number
-matches that plant in the parser's initialized configuration. This describes
-the current implementation, not the updated wire protocol: the guard and test
-must instead verify the assigned database sensor ID and board generation.
+An expected plant ID additionally requires a plant moisture test whose database
+sensor ID matches that plant in the parser's initialized configuration.
 `POST /internal/clear-error` accepts a board ID, a supported clear command, and
 the matching initialized plant or zone identity. It serializes against other
 board operations, waits for the board acknowledgement, and removes matching
 reported errors from the parser's diagnostic snapshot only after confirmation.
-`POST /internal/remove-plant` currently accepts a board ID, plant number, and
-matching initialized plant identity. It must be reconciled to use the assigned
-moisture sensor ID in `rd;p;#`, preserving identity checks across reassignment
-and removal. Acknowledgement is required before removing the initialized sensor
-identity and matching diagnostic errors.
+`POST /internal/remove-plant` accepts a board ID, moisture sensor ID, and
+matching initialized plant identity. Acknowledgement is required before
+removing the initialized sensor identity and matching diagnostic errors.
+`POST /internal/watering` accepts the board and plant identities, moisture
+sensor ID, and an enabled flag. Enabling also requires a fingerprint of the
+committed configuration, matching the initialized board configuration, and
+complete initialized pump and valve assignments. These guards are rechecked
+before the queued write. The response means only that the write drained, not
+that watering or hardware movement was confirmed.
 `POST /internal/window-mode` accepts a board name and ID, one position
 (`f`, `s`, or `t`), and an `automatic` boolean. It reserves that board,
 waits for earlier replies, writes and acknowledges both `am` settings in

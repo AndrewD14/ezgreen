@@ -333,8 +333,9 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   environmental sensor test actions; other device-specific test actions remain.
   Direct moisture and water-level `cs` tests correlate errors by sensor type
   and database ID. Read-only tank, pump, valve, and pump-assignment queries
-  are available through the parser test API; physical watering controls
-  remain blocked.
+  are available through the parser test API. Generic physical watering
+  commands remain blocked; the guarded watering endpoint is described in
+  PT-059.
   Environmental sensor replies and sensor errors match the first command
   argument (`s#`). Device test requests may carry an expected board ID, checked
   before and at the queued write; a same-name replacement is rejected. A
