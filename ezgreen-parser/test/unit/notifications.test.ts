@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RecoveryJournal } from "../../src/recovery/journal.js";
 import { RecoveryQueue } from "../../src/recovery/queue.js";
+import { ControllerEventSink } from "../../src/controller/eventSink.js";
+import { ParserControllerClient } from "../../src/controller/client.js";
 
 const notificationSecret = "test-parser-notification-secret-0123456789";
 
@@ -17,6 +19,24 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("Controller notification client", () =>
 {
+  it("does not publish a direct sensor test reply as a stored change", async () =>
+  {
+    const controller = new ParserControllerClient("http://127.0.0.1:8781", notificationSecret);
+    const submit = vi.spyOn(controller, "submitEvent");
+    const sink = new ControllerEventSink(controller);
+    const send = vi.fn();
+    const processor = new EventProcessor(sink, { send });
+    const message = parseMessage("cs;725;42", "plant");
+    const record = { device: "board", key: messageKey(message), kind: message.kind,
+      line: "cs;725;42", message, receivedAt: new Date("2026-01-01T00:00:00Z") };
+
+    expect(await processor.reading(record)).toBe(true);
+    expect(processor.controllerLinkState).toBeNull();
+    expect(await sink.reading(record)).toBe(false);
+    expect(submit).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("reports plant sensor IDs separately from legacy plant numbers", async () =>
   {
     const sink = {

@@ -10,7 +10,7 @@ export class ControllerEventSink implements ReadingSink
 
   reading(record: ReadingRecord, eventId?: string): Promise<boolean | ControllerEventResult>
   {
-    if(record.message.kind === "sensorTest") return Promise.resolve(true);
+    if(record.message.kind === "sensorTest") return Promise.resolve(false);
     return this.controller.submitEvent({ id: eventId ?? randomUUID(), type: "reading", record });
   }
 

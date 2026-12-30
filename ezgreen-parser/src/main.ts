@@ -93,7 +93,8 @@ async function main(): Promise<void>
   };
   const stage = (event: RecoveryEvent): void => { void recovery?.stage(event).catch(reportFailure); };
   collector.on("reading", (record) => {
-    if(record.message.kind === "acknowledged" || record.message.kind === "configurationRequested") return;
+    if(record.message.kind === "acknowledged" || record.message.kind === "configurationRequested" ||
+      record.message.kind === "sensorTest") return;
     if(recovery) stage({ id: randomUUID(), type: "reading", record });
     else void processor.reading(record).catch(reportFailure);
   });

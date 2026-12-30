@@ -94,7 +94,8 @@ export class EventProcessor
 
   async reading(record: ReadingRecord, eventId?: string): Promise<boolean>
   {
-    if(record.message.kind === "acknowledged" || record.message.kind === "configurationRequested") return true;
+    if(record.message.kind === "acknowledged" || record.message.kind === "configurationRequested" ||
+      record.message.kind === "sensorTest") return true;
     const id = eventId ?? randomUUID();
     const stored = await this.write(record.device, record.kind, record.key, (eventSink) => eventSink.reading(record, id));
 
