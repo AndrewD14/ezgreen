@@ -951,11 +951,14 @@ export class Collector extends EventEmitter<CollectorEvents>
       if(!receipts || receipts.device !== device) throw new Error("Board command receipts are unavailable");
       await this.waitForReceipts(name, receipts);
       if(!matches()) throw new Error("Board or plant identity changed");
-      const command = state.identities.has(plant)
+      const existing = state.identities.has(plant);
+      const command = existing
         ? formatCommand("plant.updatePlant", plant, bus, expander, port, dry, wet, low, high)
         : formatCommand("plant.addPlant", plant, bus, expander, port, dry, wet, low, high);
       sending = true;
       await this.initializationExchange(name, state, command, "acknowledged", false, matches);
+      if(!existing)
+        await this.initializationExchange(name, state, formatCommand("plant.watering", plant, false), "acknowledged", false, matches);
       state.identities.set(plant, plantId);
       state.moistureCalibrations.set(plant, { dry, wet });
       state.moistureLocations.set(plant, { bus, expander, port });

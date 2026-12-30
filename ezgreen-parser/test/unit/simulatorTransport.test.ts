@@ -750,6 +750,70 @@ describe("simulator transport", () =>
     }
   });
 
+  it("disables watering after adding a plant without changing watering on updates", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100000);
+    await simulator.start();
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      loadConfiguration: async () => ({ boardId: "1", boardType: "plant", commands: [],
+        notices: [], zoneIdentities: [], moistureIdentities: [], plannedDay: "2026-05-10", staleSchedule: false }),
+      configs: [{ name: "plant", boardId: "1", boardType: "plant",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+    });
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+      await collector.addPlant("plant", "1", 1, "42", 1, 2, 3, 1, 2, 40, 70);
+      expect(simulator.boards[0].commandHistory().commands.map((entry) => entry.line).slice(-2))
+        .toEqual(["ap;1;1;2;3;1;2;40;70", "pe;1;0"]);
+      expect(simulator.boards[0].plantConfiguration().plants[0]).toMatchObject({ number: 1, watering: false });
+      await collector.addPlant("plant", "1", 1, "42", 1, 2, 3, 1, 2, 45, 70);
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe("up;1;p;1;2;3;1;2;45;70");
+    }
+    finally
+    {
+      await collector.stop();
+      await simulator.stop();
+    }
+  });
+
+  it("reports failure when the board rejects watering disable after adding a plant", async () =>
+  {
+    const server = createServer((peer) => {
+      createInterface({ input: peer }).on("line", (line) => {
+        if(line === "dn") peer.write("ok\ncfgok\n");
+        else if(line === "pe;1;0") peer.write("P001;1\n");
+        else peer.write("ok\n");
+      });
+      peer.write("ready\n");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if(!address || typeof address === "string") throw new Error("Expected TCP address");
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      loadConfiguration: async () => ({ boardId: "1", boardType: "plant", commands: [],
+        notices: [], zoneIdentities: [], moistureIdentities: [], plannedDay: "2026-05-10", staleSchedule: false }),
+      configs: [{ name: "plant", boardId: "1", boardType: "plant",
+        port: `sim://127.0.0.1:${address.port}`, baudRate: 1000000 }],
+    });
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+      await expect(collector.addPlant("plant", "1", 1, "42", 1, 2, 3, 1, 2, 40, 70)).rejects.toThrow("P001");
+      expect(collector.snapshot()[0].initialization).not.toBe("initialized");
+    }
+    finally
+    {
+      await collector.stop();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it("initializes on every plant connection before collecting and captures plant identity", async () =>
   {
     const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100000);
