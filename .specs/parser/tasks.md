@@ -395,15 +395,16 @@ before the parser is considered done:
 
 - [ ] **PT-090** Every documented reply and error code parses to the right
   result and description, including scaled values and malformed lines.
-- [ ] **PT-091** Every documented command formats exactly as the command
-  reference shows, including case and field order.
-- [ ] **PT-093** Daily schedule logic: automatic schedules get today's sun
+- [x] **PT-091** Every documented command formats exactly as the command
+  reference shows, including case and field order. The command catalog is
+  covered by exact-output and round-trip tests.
+- [x] **PT-093** Daily schedule logic: automatic schedules get today's sun
   times, manual schedules keep their times, and the missing-sun-times
   fallback works.
-  Progress: selection, fallback, and location-specific data retrieval were
-  tested against the previous local-time behavior. UTC and date-boundary
-  handling remain to be verified. Daily outcomes reach the Controller;
-  configured recovery journals retain daily status during outages.
+  Verified in Controller schedule tests for UTC dates, cross-midnight sun
+  times, process time-zone changes, manual schedules, and missing-sun-time
+  fallback. Daily outcomes reach the Controller; configured recovery journals
+  retain daily status during outages.
 - [x] **PT-094** Controller client delivery: authenticate loopback requests,
   time out without blocking serial reads, and report failed delivery.
 
