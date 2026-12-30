@@ -9,6 +9,7 @@ import { BoardConfigurationCache } from "./parser/configurationCache.ts";
 import { stat } from "node:fs/promises";
 import { RecoveryJournal } from "ezgreen-parser/events";
 import { WindowAutomaticMonitor } from "./windowAutomatic.ts";
+import { DataRetentionTask } from "./dataRetention.ts";
 
 async function main(): Promise<void>
 {
@@ -64,6 +65,12 @@ async function main(): Promise<void>
     : null;
   if(windowAutomatic) app.addHook("onClose", async () => { await windowAutomatic.close(); });
   else app.log.warn("Automatic window scheduling is disabled because parser diagnostics are not configured");
+  const dataRetention = config.archiveDirectory
+    ? new DataRetentionTask(pool, config.archiveDirectory,
+      (error) => app.log.error({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Data retention failed"))
+    : null;
+  if(dataRetention) app.addHook("onClose", async () => { await dataRetention.close(); });
+  else app.log.warn("Data retention is disabled because CONTROLLER_ARCHIVE_DIR is not configured");
   try
   {
     await app.listen({ host: config.host, port: config.port });
@@ -71,6 +78,7 @@ async function main(): Promise<void>
     boardErrors.start();
     configurationAlerts.start();
     windowAutomatic?.start();
+    dataRetention?.start();
     if(sunTimes) void sunTimes.start();
   }
   catch(error)

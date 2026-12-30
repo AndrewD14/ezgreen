@@ -18,6 +18,7 @@ describe("controller configuration", () =>
     expect(config.parserApiSecret).toBeNull();
     expect(config.parserNotificationSecret).toBeNull();
     expect(config.recoveryDirectory).toBeNull();
+    expect(config.archiveDirectory).toBeNull();
     expect(config.wateringEnabled).toBe(false);
   });
 
@@ -31,6 +32,13 @@ describe("controller configuration", () =>
   it("accepts only an absolute recovery directory when configured", () =>
   {
     expect(() => configFromEnv({ ...valid, CONTROLLER_RECOVERY_DIR: "relative" })).toThrow("CONTROLLER_RECOVERY_DIR");
+  });
+
+  it("accepts only an absolute archive directory when configured", () =>
+  {
+    expect(() => configFromEnv({ ...valid, CONTROLLER_ARCHIVE_DIR: "relative" })).toThrow("CONTROLLER_ARCHIVE_DIR");
+    expect(configFromEnv({ ...valid, CONTROLLER_ARCHIVE_DIR: "/var/lib/ezgreen/archive" }).archiveDirectory)
+      .toBe("/var/lib/ezgreen/archive");
   });
 
   it.each(["0.0.0.0", "localhost", "::", "192.168.1.1"])("rejects a non-supported bind host %s", (host) =>

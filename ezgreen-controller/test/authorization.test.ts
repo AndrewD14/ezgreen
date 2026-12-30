@@ -242,4 +242,52 @@ describe("trusted identity and roles", () =>
       await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
     }
   });
+
+  it("rejects unapproved Google identities and lets ADMIN approve an identity", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const client = {
+      query: vi.fn()
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ count: 1 }] })
+        .mockResolvedValueOnce({ rows: [] }),
+      release: vi.fn(),
+    };
+    const connect = vi.spyOn(pool, "connect").mockResolvedValue(client as never);
+    const app = await createServer(pool, secret);
+    try
+    {
+      const resolve = await app.inject({
+        method: "POST",
+        url: "/internal/auth/google/resolve",
+        headers: { "x-ezgreen-secret": secret },
+        payload: { subject: "google-subject-1", displayName: "Approved User" },
+      });
+      expect(resolve.statusCode).toBe(403);
+      expect(resolve.json()).toEqual({
+        error: { code: "identity_not_approved", message: "Google identity is not approved" },
+      });
+      expect(connect).toHaveBeenCalledOnce();
+
+      const query = vi.spyOn(pool, "query")
+        .mockResolvedValueOnce({ rows: [{ allowed: true }] })
+        .mockResolvedValueOnce({ rows: [{ id: "12" }] })
+        .mockResolvedValueOnce({ rows: [] });
+      const approved = await app.inject({
+        method: "POST",
+        url: "/internal/admin/users/12/google-identity",
+        headers: trusted,
+        payload: { subject: "google-subject-1" },
+      });
+      expect(approved.statusCode).toBe(200);
+      expect(approved.json()).toEqual({ userId: "12", approved: true });
+      expect(query.mock.calls[0]?.[1]).toEqual(["12", "ADMIN"]);
+    }
+    finally
+    {
+      await app.close();
+    }
+  });
 });

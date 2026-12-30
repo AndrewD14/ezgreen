@@ -24,9 +24,11 @@ export interface ParserScheduleGuard
 
 export class ParserRequestError extends Error
 {
-  readonly code: "busy" | "board-unavailable" | "invalid-command" | "unavailable" | "schedule-guard-rejected";
+  readonly code: "busy" | "board-unavailable" | "invalid-command" | "unavailable" | "schedule-guard-rejected" |
+    "timeout" | "disconnected" | "board-error";
 
-  constructor(code: "busy" | "board-unavailable" | "invalid-command" | "unavailable" | "schedule-guard-rejected", message: string)
+  constructor(code: "busy" | "board-unavailable" | "invalid-command" | "unavailable" | "schedule-guard-rejected" |
+    "timeout" | "disconnected" | "board-error", message: string)
   {
     super(message);
     this.code = code;
@@ -201,6 +203,10 @@ export async function moveParserWindow(
 
 function throwParserRejection(body: Record<string, unknown>, fallback: string): never
 {
+  if(body.status === "timeout") throw new ParserRequestError("timeout", "Parser command timed out waiting for the board");
+  if(body.status === "disconnected") throw new ParserRequestError("disconnected", "Board is disconnected");
+  if(body.status === "boardError" && isRecord(body.message))
+    throw new ParserRequestError("board-error", "Board reported an operation error");
   if(isRecord(body.error) && typeof body.error.code === "string")
   {
     if(body.error.code === "busy") throw new ParserRequestError("busy", "A parser operation is already in progress");
@@ -212,66 +218,66 @@ function throwParserRejection(body: Record<string, unknown>, fallback: string): 
 
 export async function sendParserCommand(
   baseUrl: URL, secret: string, board: string, command: string, boardId?: string, zoneId?: string, plantId?: string,
-): Promise<void>
+): Promise<{ status: "written" }>
 {
   const { response, body } = await postParserOperation(baseUrl, secret, "command", {
     board, command, ...(boardId === undefined ? {} : { boardId }), ...(zoneId === undefined ? {} : { zoneId }),
     ...(plantId === undefined ? {} : { plantId }),
   });
-  if(response.status === 200 && body.status === "written") return;
+  if(response.status === 200 && body.status === "written") return { status: "written" };
   throwParserRejection(body, "Parser command was rejected");
 }
 
 export async function setParserWatering(
   baseUrl: URL, secret: string, board: string, boardId: string, plant: number, plantId: string,
   enabled: boolean, fingerprint?: string,
-): Promise<void>
+): Promise<{ status: "written" }>
 {
   const { response, body } = await postParserOperation(baseUrl, secret, "watering",
     { board, boardId, plant, plantId, enabled, ...(fingerprint === undefined ? {} : { fingerprint }) });
-  if(response.status === 200 && body.status === "written") return;
+  if(response.status === 200 && body.status === "written") return { status: "written" };
   throwParserRejection(body, "Parser watering write is unavailable or uncertain");
 }
 
 export async function sendParserSchedule(
   baseUrl: URL, secret: string, board: string, boardId: string, zoneId: string, command: string, day: string,
-): Promise<void>
+): Promise<{ status: "confirmed" }>
 {
   const { response, body } = await postParserOperation(baseUrl, secret, "schedule",
     { board, boardId, zoneId, command, day }, 65000);
-  if(response.status === 200 && body.status === "confirmed") return;
+  if(response.status === 200 && body.status === "confirmed") return { status: "confirmed" };
   throwParserRejection(body, "Parser schedule outcome is unavailable");
 }
 
 export async function clearParserBoardError(
   baseUrl: URL, secret: string, board: string, boardId: string, command: string,
   target: { plantId: string } | { zone: number; zoneId: string },
-): Promise<void>
+): Promise<{ status: "confirmed" }>
 {
   const { response, body } = await postParserOperation(baseUrl, secret, "clear-error",
     { board, boardId, command, ...target }, 65000);
-  if(response.status === 200 && body.status === "confirmed") return;
+  if(response.status === 200 && body.status === "confirmed") return { status: "confirmed" };
   throwParserRejection(body, "Parser board error clear outcome is unavailable");
 }
 
 export async function removeParserPlant(
   baseUrl: URL, secret: string, board: string, boardId: string, plant: number, plantId: string,
-): Promise<void>
+): Promise<{ status: "confirmed" }>
 {
   const { response, body } = await postParserOperation(baseUrl, secret, "remove-plant",
     { board, boardId, plant, plantId }, 65000);
-  if(response.status === 200 && body.status === "confirmed") return;
+  if(response.status === 200 && body.status === "confirmed") return { status: "confirmed" };
   throwParserRejection(body, "Parser plant removal outcome is unavailable");
 }
 
 export async function addParserPlant(
   baseUrl: URL, secret: string, board: string, boardId: string, plant: number, plantId: string,
   bus: number, expander: number, port: number, dry: number, wet: number, low: number, high: number,
-): Promise<void>
+): Promise<{ status: "confirmed" }>
 {
   const { response, body } = await postParserOperation(baseUrl, secret, "add-plant",
     { board, boardId, plant, plantId, bus, expander, port, dry, wet, low, high }, 65000);
-  if(response.status === 200 && body.status === "confirmed") return;
+  if(response.status === 200 && body.status === "confirmed") return { status: "confirmed" };
   throwParserRejection(body, "Parser plant add outcome is unavailable");
 }
 

@@ -98,6 +98,15 @@ database-outage notice. The parser's separate journal is still needed for
 Controller outages. Linux storage and sustained throughput require deployment
 testing; user configuration staging and board synchronization remain unfinished.
 
+Set `CONTROLLER_ARCHIVE_DIR` to an absolute base directory for data retention.
+The Controller creates a private `table_name/YYYY` directory structure beneath
+it. On the first UTC day of every month, historical rows older than six months
+are moved transactionally from approved append-only tables to matching
+`archive_<table>` tables. In January, May, and September, rows older than one
+year are written as JSON Lines files and removed from the archive only after
+the file has been successfully renamed into place. Repeated runs use UTC
+month keys and do not repeat completed moves or exports.
+
 The Controller warms an in-memory board configuration cache at startup.
 The authenticated parser route `GET /internal/parser/boards/{id}/configuration`
 returns cached commands and notices; a stale environmental schedule is marked

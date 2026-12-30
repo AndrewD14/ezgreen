@@ -336,6 +336,15 @@ function parserRequestFailure(request: FastifyRequest, reply: FastifyReply, erro
 {
   if(error instanceof ParserRequestError)
   {
+    if(error.code === "timeout")
+      return reply.code(504).send({ status: "no_reply", reason: "timeout",
+        error: { code: "no_reply", message: "Board did not reply before the parser timeout" } });
+    if(error.code === "disconnected")
+      return reply.code(409).send({ status: "no_reply", reason: "disconnected",
+        error: { code: "board_unavailable", message: "Board is disconnected" } });
+    if(error.code === "board-error")
+      return reply.code(422).send({ status: "board_error",
+        error: { code: "board_error", message: "Board reported an operation error" } });
     const status = error.code === "invalid-command" ? 400 :
       error.code === "busy" || error.code === "board-unavailable" ? 409 : 503;
     if(status === 503) request.log.warn({ code: error.code }, `Parser ${action} unavailable`);
@@ -699,6 +708,134 @@ export async function createServer(
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;
     return { userId };
+  });
+  app.post("/internal/auth/google/resolve", async (request, reply) => {
+    if(!hasTrustedSecret(request, "x-ezgreen-secret", websiteSecret))
+      return reply.code(401).send({ error: { code: "unauthorized", message: "Trusted website identity is required" } });
+    const body = request.body;
+    if(!isRecord(body) || Object.keys(body).length !== 2 ||
+      typeof body.subject !== "string" || body.subject.length < 1 || body.subject.length > 255 ||
+      /[\0\r\n]/.test(body.subject) ||
+      typeof body.displayName !== "string" || body.displayName.length < 1 || body.displayName.length > 128 ||
+      !body.displayName.trim())
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid Google identity" } });
+    let client: pg.PoolClient | undefined;
+    let transaction = false;
+    try
+    {
+      client = await pool.connect();
+      await client.query("BEGIN");
+      transaction = true;
+      await client.query("SELECT pg_advisory_xact_lock(20261227, 3)");
+      const identity = (await client.query<{ userId: string; enabled: boolean; deleted: boolean }>(`
+        SELECT u.id AS "userId", u.enabled, u.deleted_at IS NOT NULL AS deleted
+        FROM google_identity gi JOIN app_users u ON u.id = gi.app_user_id
+        WHERE gi.subject = $1 AND gi.deleted_at IS NULL
+      `, [body.subject])).rows[0];
+      if(identity)
+      {
+        if(!identity.enabled || identity.deleted)
+        {
+          await client.query("ROLLBACK");
+          transaction = false;
+          return reply.code(403).send({ error: { code: "identity_not_allowed", message: "Google identity is disabled or not approved" } });
+        }
+        const role = (await client.query<{ code: "ADMIN" | "USER" | null }>(`
+          SELECT CASE WHEN bool_or(r.code = 'ADMIN') THEN 'ADMIN'
+                      WHEN bool_or(r.code = 'USER') THEN 'USER'
+                      ELSE NULL END AS code
+          FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+          WHERE ur.user_id = $1::bigint AND ur.deleted_at IS NULL AND r.deleted_at IS NULL
+        `, [identity.userId])).rows[0];
+        if(!role?.code)
+        {
+          await client.query("ROLLBACK");
+          transaction = false;
+          return reply.code(403).send({ error: { code: "identity_not_allowed", message: "Google identity has no active role" } });
+        }
+        await client.query("COMMIT");
+        transaction = false;
+        return { userId: identity.userId, role: role.code };
+      }
+      const admins = (await client.query<{ count: number }>(`
+        SELECT count(DISTINCT u.id)::integer AS count
+        FROM app_users u JOIN user_roles ur ON ur.user_id = u.id AND ur.deleted_at IS NULL
+        JOIN roles r ON r.id = ur.role_id AND r.deleted_at IS NULL
+        WHERE u.enabled AND u.deleted_at IS NULL AND r.code = 'ADMIN'
+      `)).rows[0]?.count ?? 0;
+      if(admins !== 0)
+      {
+        await client.query("ROLLBACK");
+        transaction = false;
+        return reply.code(403).send({ error: { code: "identity_not_approved", message: "Google identity is not approved" } });
+      }
+      const user = (await client.query<{ id: string }>(`
+        INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ($1, true, 'F', false) RETURNING id
+      `, [body.displayName.trim()])).rows[0];
+      if(!user) throw new Error("Missing bootstrapped user");
+      const role = (await client.query<{ id: string }>(`
+        INSERT INTO roles (code) VALUES ('ADMIN')
+        ON CONFLICT (code) WHERE deleted_at IS NULL DO UPDATE SET code = EXCLUDED.code
+        RETURNING id
+      `)).rows[0];
+      if(!role) throw new Error("Missing bootstrap role");
+      await client.query(
+        "INSERT INTO user_roles (user_id, role_id) VALUES ($1::bigint, $2::bigint)",
+        [user.id, role.id],
+      );
+      await client.query(
+        "INSERT INTO google_identity (subject, app_user_id) VALUES ($1, $2::bigint)",
+        [body.subject, user.id],
+      );
+      await client.query("COMMIT");
+      transaction = false;
+      return { userId: user.id, role: "ADMIN" as const, bootstrapped: true };
+    }
+    catch(error)
+    {
+      if(transaction)
+      {
+        try { await client?.query("ROLLBACK"); } catch {}
+      }
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+    finally
+    {
+      client?.release();
+    }
+  });
+  app.post<{ Params: { id: string } }>("/internal/admin/users/:id/google-identity", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid user ID" } });
+    const body = request.body;
+    if(!isRecord(body) || Object.keys(body).length !== 1 ||
+      typeof body.subject !== "string" || body.subject.length < 1 || body.subject.length > 255 ||
+      /[\0\r\n]/.test(body.subject))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid Google subject" } });
+    try
+    {
+      const existing = await pool.query<{ id: string }>(`
+        SELECT id FROM app_users WHERE id = $1::bigint AND enabled AND deleted_at IS NULL
+      `, [request.params.id]);
+      if(!existing.rows[0])
+        return reply.code(404).send({ error: { code: "not_found", message: "Enabled active user not found" } });
+      await pool.query(`
+        INSERT INTO google_identity (subject, app_user_id)
+        VALUES ($1, $2::bigint)
+        ON CONFLICT (subject) DO UPDATE
+          SET app_user_id = EXCLUDED.app_user_id, deleted_at = NULL, updated_at = now()
+      `, [body.subject, request.params.id]);
+      return { userId: request.params.id, approved: true };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
   });
   app.get("/internal/admin/diagnostics/live", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");

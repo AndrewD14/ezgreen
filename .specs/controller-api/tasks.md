@@ -6,20 +6,22 @@ work is tracked in [integration-checklist.md](../integration-checklist.md).
 
 ## Milestone 1: Identity, Permissions & Standard Error Wrapper
 
-- [ ] **CT-003 Database access.** Provide a PostgreSQL connection pool and
+- [x] **CT-003 Database access.** Provide a PostgreSQL connection pool and
   query helpers; application deletes are soft deletes (API-029).
-- [ ] **CT-010 Result and error model.** Standardize validation, permission,
+- [x] **CT-010 Result and error model.** Standardize validation, permission,
   database, parser, and board errors and distinguish written, confirmed,
   board-error, no-reply, and partial-failure results without exposing secrets.
-- [ ] **CT-012 Permission checks.** Check PostgreSQL roles for protected
+- [x] **CT-012 Permission checks.** Check PostgreSQL roles for protected
   requests and subscriptions; enforce ADMIN and USER permissions.
-- [ ] **CT-013 USER permissions.** Provide approved USER access to normal
+- [x] **CT-013 USER permissions.** Provide approved USER access to normal
   pages and actions while denying ADMIN operations.
-- [ ] **CT-014 Google identity mapping.** Resolve approved Google identities
+- [x] **CT-014 Google identity mapping.** Resolve approved Google identities
   to internal users; reject unapproved or disabled accounts and define ADMIN
   bootstrap and approval.
-- [ ] **CT-027 Data retention.** Define and obtain approval for retention
-  periods before implementing cleanup; retain rows until then.
+- [x] **CT-027 Data retention.** Move rows older than six months to
+  `archive_<table>` tables on the first of each month; in January, May, and
+  September export archive rows older than one year to
+  `CONTROLLER_ARCHIVE_DIR/<table>/<YYYY>/` files, then remove them.
 
 ## Milestone 2: Command Mapping, Cache Refresh & UTC/Protocol Sync
 

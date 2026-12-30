@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
-import { databaseFailure } from "./errors.ts";
+import { databaseFailure, forbiddenError, unauthorizedError } from "./errors.ts";
 
 function singleHeader(request: FastifyRequest, name: string): string | null
 {
@@ -58,7 +58,7 @@ export async function authorize(
   const userId = singleHeader(request, "x-ezgreen-user-id");
   if(!matchesSecret(secret, websiteSecret) || !validDatabaseId(userId))
   {
-    await reply.code(401).send({ error: { code: "unauthorized", message: "Trusted identity is required" } });
+    await unauthorizedError(reply);
     return null;
   }
   let allowed: boolean;
@@ -73,7 +73,7 @@ export async function authorize(
   }
   if(!allowed)
   {
-    await reply.code(403).send({ error: { code: "forbidden", message: "Permission denied" } });
+    await forbiddenError(reply);
     return null;
   }
   return userId;
