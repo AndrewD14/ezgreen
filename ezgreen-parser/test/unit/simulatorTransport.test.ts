@@ -207,7 +207,7 @@ describe("simulator transport", () =>
     }
   });
 
-  it("initializes and monitors a board with only a water-level sensor", async () =>
+  it("does not enable the watchdog for a board with only a water-level sensor", async () =>
   {
     const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100000);
     await simulator.start();
@@ -224,7 +224,7 @@ describe("simulator transport", () =>
     {
       await collector.start();
       await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
-      expect(collector.snapshot()[0].outputStatus).toBe("normal");
+      expect(collector.snapshot()[0].outputStatus).toBeNull();
       simulator.boards[0].send("gw;42;725;1");
       await vi.waitFor(() => expect(collector.snapshot()[0].readings)
         .toContainEqual(expect.objectContaining({ kind: "waterLevel", message: expect.objectContaining({ sensor: 42, value: 7.25 }) })));
@@ -301,6 +301,21 @@ describe("simulator transport", () =>
       expect(collector.snapshot()[0].outputStatus).toBe("normal");
       await vi.advanceTimersByTimeAsync(1);
       expect(collector.snapshot()[0].outputStatus).toBe("warning");
+      const removing = once(peer, "data");
+      const removal = collector.removePlant("plant", "1", 1, "42");
+      await removing;
+      peer.write("ok\n");
+      await removal;
+      expect(collector.snapshot()[0].outputStatus).toBeNull();
+      const adding = once(peer, "data");
+      const addition = collector.addPlant("plant", "1", 1, "42", 1, 2, 3, 1, 2, 40, 70);
+      await adding;
+      peer.write("ok\n");
+      const watering = once(peer, "data");
+      await watering;
+      peer.write("ok\n");
+      await addition;
+      expect(collector.snapshot()[0].outputStatus).toBe("normal");
       await collector.stop();
       expect(collector.snapshot()[0].outputStatus).toBeNull();
       await vi.advanceTimersByTimeAsync(60000);

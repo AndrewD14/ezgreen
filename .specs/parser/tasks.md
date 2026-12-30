@@ -17,9 +17,9 @@ the local Controller API. Physical and full-stack checks are in the
 
 ## Milestone 2: Board operation
 
-- [ ] **PT-058 Board output watchdog.** For connected, initialized boards with enabled in-scope sensors, warn after 30 seconds without output or test initiation and alert after another 30 seconds. Reset on initialization, output, or test initiation; suppress the watchdog during tests, keep test timeouts requester-only, and refresh eligibility when configuration changes (PAR-034).
-- [ ] **PT-059 Watering and tank configuration.** Support documented commands and readings for explicitly configured tank sensors, pumps, assignments, and valves without inventing settings; retain the safeguards for watering enablement and uncertain configuration.
-- [ ] **PT-072 Test-request replies.** Return the matching reply, board error, disconnect, or 30-second timeout to the requesting test after `ok`; serialize tests per board without a timeout alert or automatic reconnect (PAR-019). Correlate documented device-specific tests by board and database identity.
+- [x] **PT-058 Board output watchdog.** For connected, initialized boards with enabled in-scope sensors, warn after 30 seconds without output or test initiation and alert after another 30 seconds. Reset on initialization, output, or test initiation; suppress the watchdog during tests, keep test timeouts requester-only, and refresh eligibility when configuration changes (PAR-034).
+- [x] **PT-059 Watering and tank configuration.** Support documented commands and readings for explicitly configured tank sensors, pumps, assignments, and valves without inventing settings; retain the safeguards for watering enablement and uncertain configuration.
+- [x] **PT-072 Test-request replies.** Return the matching reply, board error, disconnect, or 30-second timeout to the requesting test after `ok`; serialize tests per board without a timeout alert or automatic reconnect (PAR-019). Correlate documented device-specific tests by board and database identity.
 
 ## Milestone 3: Controller events and integration checks
 

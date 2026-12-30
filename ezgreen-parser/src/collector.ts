@@ -129,6 +129,7 @@ interface InitializationState
   wateringConfiguration: string | null;
   wateringReady: Set<number>;
   zoneIdentities: Map<number, string>;
+  outputSensorIds: Set<string>;
   scheduleGeneration: string | null;
   knownTemperatureSchedules: TemperatureScheduleObservation["temperatures"];
   confirmed: boolean;
@@ -364,6 +365,20 @@ export class Collector extends EventEmitter<CollectorEvents>
         matchesZone() && matchesPlant() && (!guard || guard());
       if(allowed && expectedPlantId !== undefined && typeof zone === "number")
         plantWriteStarted = true;
+      if(allowed && initialization?.device === device)
+      {
+        if(parsed.name === "plant.addPlant" && typeof zone === "number")
+          initialization.outputSensorIds.add(`plant:${zone}`);
+        if(parsed.name === "plant.removePlant" && typeof zone === "number")
+          initialization.outputSensorIds.delete(`plant:${zone}`);
+        if(["environment.addDht22", "environment.addCht832x", "environment.addSht45",
+          "environment.addLuminositySensor"].includes(parsed.name) && typeof zone === "number")
+          initialization.outputSensorIds.add(`environment:${zone}`);
+        if(["environment.removeHumiditySensor", "environment.removeLuminositySensor"].includes(parsed.name) &&
+          typeof zone === "number")
+          initialization.outputSensorIds.delete(`environment:${zone}`);
+        this.refreshOutputWatchdogEligibility(name, initialization);
+      }
       if(allowed && receipt?.entry && this.receipts.get(name) === receipt.state && !receipt.state.uncertain)
       {
         receipt.entry.timer = setTimeout(() => {
@@ -929,6 +944,8 @@ export class Collector extends EventEmitter<CollectorEvents>
       state.identities.delete(plant);
       state.moistureCalibrations.delete(plant);
       state.moistureLocations.delete(plant);
+      state.outputSensorIds.delete(`plant:${plant}`);
+      this.refreshOutputWatchdogEligibility(name, state);
       const errors = this.errorsByDevice.get(name);
       for(const [key, record] of errors ?? [])
         if(record.message.kind === "error" && record.message.scope === "plant" && record.message.plant === plant)
@@ -990,6 +1007,8 @@ export class Collector extends EventEmitter<CollectorEvents>
       state.identities.set(plant, plantId);
       state.moistureCalibrations.set(plant, { dry, wet });
       state.moistureLocations.set(plant, { bus, expander, port });
+      state.outputSensorIds.add(`plant:${plant}`);
+      this.refreshOutputWatchdogEligibility(name, state);
       const errors = this.errorsByDevice.get(name);
       for(const [key, record] of errors ?? [])
         if(record.message.kind === "error" && record.message.scope === "plant" && record.message.plant === plant)
@@ -1301,7 +1320,7 @@ export class Collector extends EventEmitter<CollectorEvents>
     const state: InitializationState = {
       device, boardId: config.boardId, status: "waiting", readyTimer: null, waiter: null, identities: new Map(), moistureCalibrations: new Map(),
       moistureLocations: new Map(), wateringConfiguration: null, wateringReady: new Set(),
-      zoneIdentities: new Map(),
+      zoneIdentities: new Map(), outputSensorIds: new Set(),
       scheduleGeneration: null, knownTemperatureSchedules: [],
       confirmed: false, pendingReadings: [],
     };
@@ -1321,7 +1340,6 @@ export class Collector extends EventEmitter<CollectorEvents>
     if(snapshot.staleSchedule) notices.push(`Using cached schedules from ${snapshot.plannedDay}`);
     for(const notice of notices)
       this.emit("initializationIssue", { device: config.name, message: notice });
-    let hasOutputSensor = false;
     if(config.boardType === "plant") validatePlantWateringPlan(snapshot.commands);
     for(const command of snapshot.commands)
     {
@@ -1330,8 +1348,6 @@ export class Collector extends EventEmitter<CollectorEvents>
         parsed.name !== "plant.addWaterLevelSensor" && parsed.name !== "plant.addPump" &&
         parsed.name !== "plant.updatePump" && parsed.name !== "plant.valve" && parsed.name !== "plant.watering"))
         throw new Error("Board configuration contains an invalid or deferred command");
-      if(["plant.addPlant", "plant.addWaterLevelSensor", "environment.addDht22", "environment.addCht832x",
-        "environment.addSht45", "environment.addLuminositySensor"].includes(parsed.name)) hasOutputSensor = true;
     }
     const scheduleObservation = config.boardType === "environment"
       ? temperatureScheduleObservation(config.boardId, snapshot.commands, snapshot.zoneIdentities) : undefined;
@@ -1368,6 +1384,17 @@ export class Collector extends EventEmitter<CollectorEvents>
         state.moistureLocations.set(plant, { bus, expander, port });
     }
     state.zoneIdentities = new Map(snapshot.zoneIdentities.map((identity) => [identity.zone, identity.zoneId]));
+    state.outputSensorIds.clear();
+    for(const command of snapshot.commands)
+    {
+      const parsed = parseCommand(config.boardType, command);
+      if(!parsed) continue;
+      if(parsed.name === "plant.addPlant" && typeof parsed.args[0] === "number")
+        state.outputSensorIds.add(`plant:${parsed.args[0]}`);
+      if(["environment.addDht22", "environment.addCht832x", "environment.addSht45",
+        "environment.addLuminositySensor"].includes(parsed.name) && typeof parsed.args[0] === "number")
+        state.outputSensorIds.add(`environment:${parsed.args[0]}`);
+    }
     if(scheduleObservation)
     {
       state.knownTemperatureSchedules = scheduleObservation.temperatures.map((schedule) => ({ ...schedule }));
@@ -1376,11 +1403,7 @@ export class Collector extends EventEmitter<CollectorEvents>
       scheduleObservation.currentTemperatures = state.knownTemperatureSchedules.map((schedule) => ({ ...schedule }));
     }
     state.status = "initialized";
-    if(hasOutputSensor)
-    {
-      this.outputWatchdogs.set(config.name, { device: state.device, state: "normal", timer: null });
-      this.resetOutputWatchdog(config.name);
-    }
+    this.refreshOutputWatchdogEligibility(config.name, state);
     for(const pending of state.pendingReadings)
       this.handleLine(config.name, state.device, pending.line, config.boardType, pending.receivedAt);
     state.pendingReadings.length = 0;
@@ -1438,6 +1461,20 @@ export class Collector extends EventEmitter<CollectorEvents>
     return boardType === "plant" ? formatCommand("plant.clock", ...args) :
       boardType === "environment" ? formatCommand("environment.clock", ...args) :
         formatCommand("window.clock", ...args);
+  }
+
+  private refreshOutputWatchdogEligibility(name: string, state: InitializationState): void
+  {
+    if(state.status !== "initialized" || state.outputSensorIds.size === 0)
+    {
+      this.stopOutputWatchdog(name);
+      return;
+    }
+    if(!this.outputWatchdogs.has(name))
+    {
+      this.outputWatchdogs.set(name, { device: state.device, state: "normal", timer: null });
+      this.resetOutputWatchdog(name);
+    }
   }
 
   private resetOutputWatchdog(name: string): void
