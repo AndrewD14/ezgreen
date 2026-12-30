@@ -28,7 +28,7 @@ interface SimulatedPlant
   low: number;
   high: number;
   watering: boolean | null;
-  valve: { potSize: number; plantType: number; board: number; relay: number; pump: number } | null;
+  valve: { potSize: number; plantType: number; board: number; relay: number; actuatorId: number } | null;
 }
 
 interface SimulatedSensor
@@ -104,7 +104,7 @@ export class SimulatedBoard
   private readonly relayExpanders = new Map<string, { serialBus: number; board: number; count: number }>();
   private readonly actuators = new Map<string, { serialBus: number; board: number; relay: number; enabled: boolean }>();
   private plantInterval: number | null = null;
-  private readonly waterSensors = new Set<number>();
+  private readonly waterSensors = new Map<number, { serialBus: number; board: number; port: number; empty: number; full: number }>();
   private readonly pumps = new Map<number, [number, number, number]>();
   private readonly zones = new Set<number>();
   private readonly schedules = new Map<string, SimulatedSchedule>();
@@ -314,8 +314,8 @@ export class SimulatedBoard
       case "plant.clock":
       case "environment.clock":
       case "window.clock":
-        this.clockOffsetMs = new Date(numberArg(command, 0), numberArg(command, 1) - 1, numberArg(command, 2),
-          numberArg(command, 3), numberArg(command, 4), numberArg(command, 5)).getTime() - Date.now();
+        this.clockOffsetMs = Date.UTC(numberArg(command, 0), numberArg(command, 1) - 1, numberArg(command, 2),
+          numberArg(command, 3), numberArg(command, 4), numberArg(command, 5)) - Date.now();
         break;
       case "plant.initialize": this.plants.clear(); this.configured = false; break;
       case "plant.addPlant":
@@ -357,6 +357,13 @@ export class SimulatedBoard
           else this.output(`dW;${id};${pump.join(";")}`);
           break;
         }
+        if(kind === "w")
+        {
+          const sensor = this.waterSensors.get(id);
+          if(!sensor) this.output(`P002;${id}`);
+          else this.output(`dl;${id};${sensor.serialBus};${sensor.board};${sensor.port};${Math.round(sensor.empty * 100)};${Math.round(sensor.full * 100)}`);
+          break;
+        }
         const plant = this.plants.get(id);
 
         if(kind !== "p" && kind !== "s")
@@ -374,7 +381,8 @@ export class SimulatedBoard
         const id = numberArg(command, 0);
 
         if(this.waterSensors.has(id)) this.output(`P014;${id}`);
-        else this.waterSensors.add(id);
+        else this.waterSensors.set(id, { serialBus: numberArg(command, 1), board: numberArg(command, 2),
+          port: numberArg(command, 3), empty: numberArg(command, 4), full: numberArg(command, 5) });
         break;
       }
       case "plant.removeWaterLevelSensor":
@@ -430,11 +438,9 @@ export class SimulatedBoard
       {
         const id = numberArg(command, 0);
         const plant = this.plants.get(id);
-        const pump = numberArg(command, 5);
         if(!plant) this.output(`P018;${id}`);
-        else if(!this.pumps.has(pump)) this.output(`P003;${pump}`);
         else plant.valve = { potSize: numberArg(command, 1), plantType: numberArg(command, 2),
-          board: numberArg(command, 3), relay: numberArg(command, 4), pump };
+          board: numberArg(command, 3), relay: numberArg(command, 4), actuatorId: numberArg(command, 5) };
         break;
       }
       case "plant.done":
@@ -530,13 +536,13 @@ export class SimulatedBoard
         if(command.name === "environment.coolingTemperatures" &&
           (values[0] <= values[1] || values[2] <= values[3]))
         {
-          this.output("E023");
+          this.output(`E023;${zone}`);
           break;
         }
         if(command.name === "environment.heatingTemperatures" &&
           (values[0] >= values[1] || values[2] >= values[3]))
         {
-          this.output("E022");
+          this.output(`E022;${zone}`);
           break;
         }
         const type = command.name === "environment.coolingTemperatures" ? "cooling" :
@@ -661,7 +667,7 @@ export class SimulatedBoard
         if(command.name === "environment.heating")
         {
           const stage = numberArg(command, 1);
-          this.output(stage ? `zT;${zone};${stage};on;${time}` : `zT;${zone};off;${time}`);
+          this.output(`zT;${zone};${stage};${time}`);
         }
         else
         {
@@ -755,7 +761,7 @@ export class SimulatedBoard
     if(this.config.type === "plant" && this.configured)
     {
       for(const plant of this.plants.keys()) this.plantReading(plant, time);
-      for(const sensor of this.waterSensors) this.waterReading(sensor, time);
+      for(const sensor of this.waterSensors.keys()) this.waterReading(sensor, time);
     }
     else if(this.config.type === "environment" && this.configured)
     {

@@ -63,10 +63,10 @@ describe("parseMessage", () =>
 
   it("only accepts documented heater states", () =>
   {
-    expect(parseMessage("zT;1;off;12")).toMatchObject({ kind: "zoneHeat", state: "off", stage: null });
-    expect(parseMessage("zT;1;1;on;13")).toMatchObject({ kind: "zoneHeat", state: "on", stage: 1 });
-    expect(parseMessage("zT;1;2;on;13")).toMatchObject({ kind: "zoneHeat", state: "on", stage: 2 });
-    for(const line of ["zT;1;0;on;12", "zT;1;1;off;12", "zT;1;off;12;extra"])
+    expect(parseMessage("zT;1;0;12")).toMatchObject({ kind: "zoneHeat", state: "off", stage: null });
+    expect(parseMessage("zT;1;1;13")).toMatchObject({ kind: "zoneHeat", state: "on", stage: 1 });
+    expect(parseMessage("zT;1;2;13")).toMatchObject({ kind: "zoneHeat", state: "on", stage: 2 });
+    for(const line of ["zT;1;3;12", "zT;1;-1;12", "zT;1;off;12", "zT;1;1;on;12"])
     {
       expect(parseMessage(line).kind).toBe("unknown");
     }
@@ -133,13 +133,15 @@ describe("parseMessage", () =>
         false, false, false, 0, false],
     });
     const fields = line.split(";");
+    fields[1] = "1002";
     fields[2] = "23"; fields[3] = "59"; fields[27] = "1"; fields[30] = "2"; fields[31] = "1";
     const message = parseMessage(fields.join(";"), "environment");
-    expect(message).toMatchObject({ kind: "deviceInfo", fields: [
+    expect(message).toMatchObject({ kind: "deviceInfo", id: 1002, fields: [
       23, 59, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 90, 80, 90, 80, 67, 70, 67, 70, 5, 600, 0, 0,
       true, false, false, 2, true,
     ] });
-    for(const [index, invalid] of [[2, "24"], [3, "60"], [14, "1.5"], [27, "true"], [30, "3"], [31, "2"]] as const)
+    for(const [index, invalid] of [[1, "0"], [1, "-1"], [1, "9007199254740992"], [2, "24"], [3, "60"],
+      [14, "1.5"], [15, "-1"], [22, "-1"], [27, "true"], [30, "3"], [31, "2"]] as const)
     {
       const bad = [...fields];
       bad[index] = invalid;
@@ -189,12 +191,12 @@ describe("parseMessage", () =>
     ["E019", "Light not found", "light"],
     ["E020", "Unable to add light; maximum light count reached", "light"],
     ["E021", "Unable to add light; light number already exists", "light"],
-    ["E022", "Heating temperature not set; heat-on temperature must be lower than heat-off temperature", ""],
-    ["E023", "Cooling temperature not set; cooling-on temperature must be greater than cooling-off temperature", ""],
+    ["E022", "Heating temperature not set; heat-on temperature must be lower than heat-off temperature", "zone"],
+    ["E023", "Cooling temperature not set; cooling-on temperature must be greater than cooling-off temperature", "zone"],
     ["E024", "Unable to read humidity/temperature sensor", "humidityTempSensor"],
     ["E025", "Unable to read luminosity sensor", "luminositySensor"],
     ["E026", "Automatic heating, cooling, or humidity control was disabled because no valid sensor reading was available", "zone"],
-    ["E027", "Sensor-based automatic lighting was disabled; set the zone to timer mode", "zone"],
+    ["E027", "Automatically switched to timer mode; clear the sensor error and use eL to re-enable sensor-and-timer automatic lighting", "zone"],
     ["E028", "Unable to add humidity/temperature sensor; sensor type is invalid", "humidityTempSensor"],
     ["W001", "Window open temperature must be greater than close temperature", ""],
     ["U100", "Message timed out because no newline was received", ""],

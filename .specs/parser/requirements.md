@@ -87,7 +87,7 @@ Supports the developer troubleshooting page (previously the `testsite-old` Monit
 
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
-| PAR-028 | The Controller/API shall fetch sunrise and sunset times for the greenhouse location from api.sunrise-sunset.org and store them, keeping a rolling 30 days starting today. It shall check once a day, fetch only days not already stored, and retry days that fail. The parser shall request required sun-time data through the Controller/API. Google sign-in is a separate permitted internet use (API-021). Parser collection and board operation shall keep working without internet; local user access follows API-021. | A new database gets the next 30 days on first start-up, and each day the newest day is added. Losing internet access does not stop data collection or board operation; sun-time fetching resumes when access returns. |
+| PAR-028 | The Controller/API shall fetch sunrise and sunset times for the greenhouse location from api.sunrise-sunset.org, convert them to UTC, and store them, keeping a rolling 30 UTC days starting today. It shall check once a day, fetch only days not already stored, and retry days that fail. The parser shall request required sun-time data through the Controller/API. Google sign-in is a separate permitted internet use (API-021). Parser collection and board operation shall keep working without internet; local user access follows API-021. | A new database gets the next 30 days on first start-up, and each day the newest day is added. Losing internet access does not stop data collection or board operation; sun-time fetching resumes when access returns. |
 | PAR-029 | Wherever sun times are shown, the website shall display the attribution link required by sunrise-sunset.org. | Every view using sun times links to sunrise-sunset.org. |
 
 ## Current behavior gaps
@@ -103,8 +103,7 @@ Recorded from `ezgreen-parser` for later tasks; not requirements by themselves.
 - Existing protocol parsing, command formatting, board plans, identity guards,
   simulator behavior, and error handling were built against earlier command
   semantics and require reconciliation with the updated reference before
-  deployment. Existing clock and schedule code uses local time rather than
-  the required UTC.
+  deployment. Clock commands, solar-day selection, and schedule times use UTC.
 
 ### Historical error-code migration
 
@@ -136,7 +135,9 @@ P001, P003–P011 match apart from wording. P016 "Water-level sensor not found" 
 | --- | --- |
 | Event submission endpoint | Final Controller/API routes and payloads for configuration snapshots and durable event submission (PAR-017, PAR-032, PAR-033); tracked by CT-026. |
 | Database retention | Table-specific retention periods and cleanup are owned by the Controller/API (CT-027). Until approved, rows are retained; parser code performs no database cleanup. |
-| UTC midnight | Confirm and test environmental-board schedule behavior when the UTC sunrise and following sunset fall on different UTC dates. The board has no time-zone concept; UTC conversion alone does not establish how firmware compares clock times that cross midnight. |
+
+The board treats a schedule whose end is earlier than its start as crossing
+midnight. Physical-board verification remains necessary.
 
 ## Verification expectations
 

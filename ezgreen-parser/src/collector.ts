@@ -671,7 +671,7 @@ export class Collector extends EventEmitter<CollectorEvents>
         if(!receipts || receipts.device !== device) throw new Error("Board disconnected before the daily schedule update");
         await this.waitForReceipts(config.name, receipts);
         const plan = await loadDailySchedules(config.boardId);
-        if(plan.boardId !== config.boardId || plan.plannedDay !== localDay(new Date()))
+        if(plan.boardId !== config.boardId || plan.plannedDay !== utcDay(new Date()))
           throw new Error("Controller returned a daily schedule for a different board or day");
         for(const command of plan.commands)
         {
@@ -694,7 +694,7 @@ export class Collector extends EventEmitter<CollectorEvents>
           if(!this.running || this.devices.get(config.name) !== device || this.initialization.get(config.name) !== state ||
             state.status !== "initialized" || this.maintenanceDisabled.has(config.name))
             throw new Error("Board disconnected or was disabled during the daily schedule update");
-          if(plan.plannedDay !== localDay(new Date()))
+          if(plan.plannedDay !== utcDay(new Date()))
             throw new Error("Daily schedule plan is no longer for today");
           const zone = parseCommand("environment", command)?.args[0];
           const identity = plan.zoneIdentities.find((item) => item.zone === zone);
@@ -703,7 +703,7 @@ export class Collector extends EventEmitter<CollectorEvents>
           sending = true;
           await this.initializationExchange(config.name, state, command, "acknowledged", false,
             () => this.devices.get(config.name) === device && state.zoneIdentities.get(identity.zone) === identity.zoneId &&
-              plan.plannedDay === localDay(new Date()));
+              plan.plannedDay === utcDay(new Date()));
           sending = false;
           applied = true;
         }
@@ -744,13 +744,13 @@ export class Collector extends EventEmitter<CollectorEvents>
     const zone = parsed?.args[0];
     if(/[\r\n\0]/.test(command) || !parsed ||
       !["environment.temperatureSchedule", "environment.humiditySchedule", "environment.lightSchedule"].includes(parsed.name) ||
-      typeof zone !== "number" || day !== localDay(new Date()))
+      typeof zone !== "number" || day !== utcDay(new Date()))
       throw new ParserApiRequestError("invalid-command", "Invalid zone schedule");
     const matches = (): boolean => this.running && this.devices.get(name) === device &&
       this.initialization.get(name) === state && state?.status === "initialized" &&
       state.device === device && state.boardId === boardId && state.zoneIdentities.get(zone) === zoneId &&
       this.configs.find((item) => item.name === name)?.boardId === boardId &&
-      !this.maintenanceDisabled.has(name) && day === localDay(new Date());
+      !this.maintenanceDisabled.has(name) && day === utcDay(new Date());
     if(config?.boardType !== "environment" || !device?.isOpen || !state || !matches())
       throw new ParserApiRequestError("unavailable", "Initialized zone schedule target is unavailable");
     if(this.dailyUpdates.has(name) || this.scheduleGuards.has(name) || this.tests.has(name))
@@ -1294,9 +1294,9 @@ export class Collector extends EventEmitter<CollectorEvents>
     for(const command of snapshot.commands)
     {
       const parsed = parseCommand(config.boardType, command);
-      if(!parsed || deferredWateringCommand(parsed))
+      if(!parsed || (deferredWateringCommand(parsed) && parsed.name !== "plant.addWaterLevelSensor"))
         throw new Error("Board configuration contains an invalid or deferred command");
-      if(["plant.addPlant", "environment.addDht22", "environment.addCht832x",
+      if(["plant.addPlant", "plant.addWaterLevelSensor", "environment.addDht22", "environment.addCht832x",
         "environment.addSht45", "environment.addLuminositySensor"].includes(parsed.name)) hasOutputSensor = true;
     }
     const scheduleObservation = config.boardType === "environment"
@@ -1389,8 +1389,8 @@ export class Collector extends EventEmitter<CollectorEvents>
   private clockCommand(boardType: BoardType): string
   {
     const now = new Date();
-    const args = [now.getFullYear(), now.getMonth() + 1, now.getDate(),
-      now.getHours(), now.getMinutes(), now.getSeconds()] as const;
+    const args = [now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate(),
+      now.getUTCHours(), now.getUTCMinutes(), now.getUTCSeconds()] as const;
     return boardType === "plant" ? formatCommand("plant.clock", ...args) :
       boardType === "environment" ? formatCommand("environment.clock", ...args) :
         formatCommand("window.clock", ...args);
@@ -1741,9 +1741,9 @@ export class Collector extends EventEmitter<CollectorEvents>
   }
 }
 
-function localDay(now: Date): string
+function utcDay(now: Date): string
 {
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-${String(now.getUTCDate()).padStart(2, "0")}`;
 }
 
 function deferredWateringCommand(command: ParsedCommand): boolean
@@ -1780,7 +1780,8 @@ function testReplyMatcher(command: ParsedCommand): ((message: ParsedMessage) => 
     case "plant.testWaterLevelSensor":
       responseKey = `sensorTest:${command.args[3]}`;
       errorMatches = (error) => error.scope === "plant" &&
-        (String(error.plant) === command.args[3] || String(error.targetId) === command.args[3]);
+        (command.name === "plant.testMoistureSensor" ? error.plant === command.args[3] :
+          error.target === "waterLevelSensor" && error.targetId === command.args[3]);
       break;
     case "plant.readPlant":
       responseKey = `plantMoisture:${first}`;

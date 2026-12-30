@@ -22,7 +22,7 @@ export interface SunTimesOptions
   batchSize?: number;
   /** Pause between batches. */
   batchPauseMs?: number;
-  /** Re-run delay when some days failed to fetch (the regular run is after local midnight). */
+  /** Re-run delay when some days failed to fetch (the regular run is after UTC midnight). */
   retryDelayMs?: number;
   requestTimeoutMs?: number;
   endpoint?: string;
@@ -92,12 +92,12 @@ export function sunTimesSettingsFromEnv(env: NodeJS.ProcessEnv = process.env): S
   return { lat, lng };
 }
 
-/** YYYY-MM-DD in the process's local time zone. */
-export function localDay(date: Date): string
+/** YYYY-MM-DD in UTC. */
+export function utcDay(date: Date): string
 {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(date.getUTCDate()).padStart(2, "0");
 
   return `${y}-${m}-${d}`;
 }
@@ -106,14 +106,14 @@ function addDays(date: Date, days: number): Date
 {
   const next = new Date(date);
 
-  next.setDate(next.getDate() + days);
+  next.setUTCDate(next.getUTCDate() + days);
 
   return next;
 }
 
-function msUntilNextLocalMidnight(now: Date): number
+function msUntilNextUtcMidnight(now: Date): number
 {
-  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+  const midnight = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
 
   return midnight.getTime() - now.getTime();
 }
@@ -154,7 +154,7 @@ export class SunTimesUpdater
     this.endpoint = options.endpoint ?? DEFAULT_ENDPOINT;
   }
 
-  /** Syncs now, then once a day shortly after local midnight. */
+  /** Syncs now, then once a day shortly after UTC midnight. */
   start(): Promise<void>
   {
     if(this.running) return this.running;
@@ -202,7 +202,7 @@ export class SunTimesUpdater
     if(this.stopped) return;
 
     // A minute past midnight so the new 30th day is fetched soon after it comes into range.
-    const delay = complete ? msUntilNextLocalMidnight(new Date()) + 60_000 : this.retryDelayMs;
+    const delay = complete ? msUntilNextUtcMidnight(new Date()) + 60_000 : this.retryDelayMs;
 
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -214,8 +214,8 @@ export class SunTimesUpdater
   private async doSync(): Promise<boolean>
   {
     const today = new Date();
-    const wanted = Array.from({ length: this.daysAhead }, (_, i) => localDay(addDays(today, i)));
-    const stored = await this.storedDays(localDay(today), localDay(addDays(today, this.daysAhead - 1)));
+    const wanted = Array.from({ length: this.daysAhead }, (_, i) => utcDay(addDays(today, i)));
+    const stored = await this.storedDays(utcDay(today), utcDay(addDays(today, this.daysAhead - 1)));
     const missing = wanted.filter((day) => !stored.has(day));
 
     if(missing.length === 0)
@@ -269,8 +269,10 @@ export class SunTimesUpdater
        FROM sun_times
        WHERE lat = $1 AND lng = $2 AND day BETWEEN $3::date AND $4::date
          AND (sun_status <> 'normal' OR (sunrise IS NOT NULL AND sunset IS NOT NULL AND sunrise < sunset
-           AND (sunrise AT TIME ZONE $5)::date = day AND (sunset AT TIME ZONE $5)::date = day))`,
-      [this.settings.lat, this.settings.lng, from, to, Intl.DateTimeFormat().resolvedOptions().timeZone],
+           AND sunset - sunrise < interval '24 hours'
+           AND sunrise >= (day::timestamp AT TIME ZONE 'UTC') - interval '1 day'
+           AND sunset < (day::timestamp AT TIME ZONE 'UTC') + interval '2 days'))`,
+      [this.settings.lat, this.settings.lng, from, to],
     );
 
     return new Set(rows.map((row) => row.day));
@@ -312,10 +314,14 @@ export class SunTimesUpdater
       throw new Error("Invalid sun status");
     if(body.sun_status === "normal")
     {
-      const sunrise = typeof body.sunrise === "string" ? new Date(body.sunrise) : new Date(NaN);
-      const sunset = typeof body.sunset === "string" ? new Date(body.sunset) : new Date(NaN);
+      const timestamp = (value: unknown): Date =>
+        typeof value === "string" && /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? new Date(value) : new Date(NaN);
+      const sunrise = timestamp(body.sunrise);
+      const sunset = timestamp(body.sunset);
+      const start = Date.parse(`${day}T00:00:00Z`);
       if(!Number.isFinite(sunrise.getTime()) || !Number.isFinite(sunset.getTime()) ||
-        sunrise >= sunset || localDay(sunrise) !== day || localDay(sunset) !== day)
+        sunrise >= sunset || sunset.getTime() - sunrise.getTime() >= 86_400_000 ||
+        sunrise.getTime() < start - 86_400_000 || sunset.getTime() >= start + 2 * 86_400_000)
         throw new Error(`Invalid sunrise or sunset for ${day}`);
     }
 
@@ -375,8 +381,9 @@ export class SunTimesUpdater
           EXCLUDED.moonrise, EXCLUDED.moonset, EXCLUDED.moon_phase, EXCLUDED.moon_illumination, EXCLUDED.raw, now())
        WHERE sun_times.sun_status = 'normal' AND
          (sun_times.sunrise IS NULL OR sun_times.sunset IS NULL OR sun_times.sunrise >= sun_times.sunset
-          OR (sun_times.sunrise AT TIME ZONE $34)::date <> sun_times.day
-          OR (sun_times.sunset AT TIME ZONE $34)::date <> sun_times.day)`,
+          OR sun_times.sunset - sun_times.sunrise >= interval '24 hours'
+          OR sun_times.sunrise < (sun_times.day::timestamp AT TIME ZONE 'UTC') - interval '1 day'
+          OR sun_times.sunset >= (sun_times.day::timestamp AT TIME ZONE 'UTC') + interval '2 days')`,
       [
         day, lat, lng, d.tzid, d.utc_offset, d.sun_status,
         d.sun_status === "normal" && d.sunrise !== null ? new Date(d.sunrise) : d.sunrise,
@@ -391,7 +398,7 @@ export class SunTimesUpdater
         d.solar_position?.sunrise_azimuth ?? null, d.solar_position?.sunset_azimuth ?? null,
         d.solar_position?.solar_noon_azimuth ?? null, d.solar_position?.solar_noon_altitude ?? null,
         d.moonrise, d.moonset, d.moon_phase, d.moon_illumination,
-        JSON.stringify(d), Intl.DateTimeFormat().resolvedOptions().timeZone,
+        JSON.stringify(d),
       ],
     );
   }

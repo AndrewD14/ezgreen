@@ -127,12 +127,12 @@ export const ENVIRONMENT_ERRORS: Record<string, ErrorCode> = {
   E019: { description: "Light not found", params: ["light"] },
   E020: { description: "Unable to add light; maximum light count reached", params: ["light"] },
   E021: { description: "Unable to add light; light number already exists", params: ["light"] },
-  E022: { description: "Heating temperature not set; heat-on temperature must be lower than heat-off temperature", params: [] },
-  E023: { description: "Cooling temperature not set; cooling-on temperature must be greater than cooling-off temperature", params: [] },
+  E022: { description: "Heating temperature not set; heat-on temperature must be lower than heat-off temperature", params: ["zone"] },
+  E023: { description: "Cooling temperature not set; cooling-on temperature must be greater than cooling-off temperature", params: ["zone"] },
   E024: { description: "Unable to read humidity/temperature sensor", params: ["humidityTempSensor"] },
   E025: { description: "Unable to read luminosity sensor", params: ["luminositySensor"] },
   E026: { description: "Automatic heating, cooling, or humidity control was disabled because no valid sensor reading was available", params: ["zone"] },
-  E027: { description: "Sensor-based automatic lighting was disabled; set the zone to timer mode", params: ["zone"] },
+  E027: { description: "Automatically switched to timer mode; clear the sensor error and use eL to re-enable sensor-and-timer automatic lighting", params: ["zone"] },
   E028: { description: "Unable to add humidity/temperature sensor; sensor type is invalid", params: ["humidityTempSensor"] },
 };
 
@@ -281,11 +281,13 @@ function parseError(code: string, fields: string[]): ParsedMessage
   return message;
 }
 
-function parseDeviceInfo(prefix: string, f: string[], boardType?: BoardType): ParsedMessage | null
+function parseDeviceInfo(prefix: string, f: string[], boardType?: BoardType, legacyZone = false): ParsedMessage | null
 {
   if(prefix === "dZ")
   {
     if(f.length !== 32) throw new FieldError("expected 30 zone information fields");
+    const id = int(f, 1, "id");
+    if(!legacyZone && id <= 0) throw new FieldError("zone id must be positive");
     const values: (number | boolean)[] = [];
     for(let i = 2; i < 32; i++)
     {
@@ -297,7 +299,12 @@ function parseDeviceInfo(prefix: string, f: string[], boardType?: BoardType): Pa
         if(value < 0 || value > maximum) throw new FieldError(`${label} is outside 0-${maximum}`);
         values.push(value);
       }
-      else if((i >= 14 && i <= 23) || i === 25 || i === 26) values.push(scaled(f, i, label));
+      else if((i >= 14 && i <= 23) || i === 25 || i === 26)
+      {
+        const value = int(f, i, label);
+        if(!legacyZone && i >= 15 && i <= 22 && value < 0) throw new FieldError(`${label} must be unsigned`);
+        values.push(value / 100);
+      }
       else if(i === 27 || i === 28 || i === 29 || i === 31)
       {
         if(f[i] !== "0" && f[i] !== "1") throw new FieldError(`${label} must be 0 or 1`);
@@ -310,7 +317,7 @@ function parseDeviceInfo(prefix: string, f: string[], boardType?: BoardType): Pa
         values.push(value);
       }
     }
-    return { kind: "deviceInfo", device: "zone", id: int(f, 1, "id"), fields: values };
+    return { kind: "deviceInfo", device: "zone", id, fields: values };
   }
   let info = Object.hasOwn(DEVICE_INFO, prefix) ? DEVICE_INFO[prefix] : undefined;
 
@@ -410,24 +417,16 @@ function parseFields(prefix: string, f: string[], boardType?: BoardType): Parsed
 
     case "zT":
     {
-      // zT;zone;off;timestamp  |  zT;zone;stage;on;timestamp
-      if(f[2] === "off")
-      {
-        if(f.length !== 4) throw new FieldError("expected heat-off fields");
-        return { kind: "zoneHeat", zone: int(f, 1, "zone"), state: "off", stage: null, timestamp: int(f, 3, "timestamp") };
-      }
-
-      if(f.length !== 5 || f[3] !== "on") throw new FieldError("expected heat-on fields");
+      if(f.length !== 4) throw new FieldError("expected heater stage fields");
       const stage = int(f, 2, "stage");
-
-      if(stage !== 1 && stage !== 2) throw new FieldError("stage must be 1 or 2");
+      if(stage !== 0 && stage !== 1 && stage !== 2) throw new FieldError("stage must be 0, 1, or 2");
 
       return {
         kind: "zoneHeat",
         zone: int(f, 1, "zone"),
-        state: "on",
-        stage,
-        timestamp: int(f, 4, "timestamp"),
+        state: stage === 0 ? "off" : "on",
+        stage: stage === 0 ? null : stage,
+        timestamp: int(f, 3, "timestamp"),
       };
     }
 
@@ -536,6 +535,44 @@ export function parseLegacyZoneInfo(line: string): ParsedMessage | null
   try
   {
     return { kind: "deviceInfo", device: "zone", id: int(fields, 1, "id"), fields: fields.slice(2) };
+  }
+
+  catch(err)
+  {
+    if(err instanceof FieldError) return null;
+    throw err;
+  }
+}
+
+/** Reads the previous typed dZ representation only when validating existing recovery records. */
+export function parseLegacyTypedZoneInfo(line: string): ParsedMessage | null
+{
+  if(line.includes("\0")) return null;
+  const fields = messageFields(line);
+  if(fields[0] !== "dZ") return null;
+  try { return parseDeviceInfo("dZ", fields, undefined, true); }
+  catch(err)
+  {
+    if(err instanceof FieldError) return null;
+    throw err;
+  }
+}
+
+/** Reads previous heater replies only when validating existing recovery records. */
+export function parseLegacyZoneHeat(line: string): ParsedMessage | null
+{
+  if(line.includes("\0")) return null;
+  const fields = messageFields(line);
+  if(fields[0] !== "zT") return null;
+  try
+  {
+    const zone = int(fields, 1, "zone");
+    if(fields.length === 4 && fields[2] === "off")
+      return { kind: "zoneHeat", zone, state: "off", stage: null, timestamp: int(fields, 3, "timestamp") };
+    if(fields.length !== 5 || fields[3] !== "on") return null;
+    const stage = int(fields, 2, "stage");
+    if(stage !== 1 && stage !== 2) return null;
+    return { kind: "zoneHeat", zone, state: "on", stage, timestamp: int(fields, 4, "timestamp") };
   }
   catch(err)
   {

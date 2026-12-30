@@ -206,6 +206,35 @@ describe("simulator transport", () =>
     }
   });
 
+  it("initializes and monitors a board with only a water-level sensor", async () =>
+  {
+    const simulator = new Simulator([{ name: "plant", type: "plant", port: 0 }], 0, 100000);
+    await simulator.start();
+    const collector = new Collector({
+      simulatorEnabled: true, discoveryIntervalMs: 100000,
+      loadConfiguration: async () => ({
+        boardId: "1", boardType: "plant", commands: ["aw;42;1;2;3;0.5;2.5\n"], notices: [],
+        zoneIdentities: [], moistureIdentities: [], plannedDay: "2026-05-10", staleSchedule: false,
+      }),
+      configs: [{ name: "plant", boardId: "1", boardType: "plant",
+        port: `sim://127.0.0.1:${simulator.boards[0].port}`, baudRate: 1000000 }],
+    });
+    try
+    {
+      await collector.start();
+      await vi.waitFor(() => expect(collector.snapshot()[0].initialization).toBe("initialized"));
+      expect(collector.snapshot()[0].outputStatus).toBe("normal");
+      simulator.boards[0].send("gw;42;725;1");
+      await vi.waitFor(() => expect(collector.snapshot()[0].readings)
+        .toContainEqual(expect.objectContaining({ kind: "waterLevel", message: expect.objectContaining({ sensor: 42, value: 7.25 }) })));
+    }
+    finally
+    {
+      await collector.stop();
+      await simulator.stop();
+    }
+  });
+
   it("monitors board-wide raw output and suppresses inactivity alerts during a test", async () =>
   {
     const server = createServer();
@@ -290,7 +319,7 @@ describe("simulator transport", () =>
     const address = server.address();
     if(!address || typeof address === "string") throw new Error("Expected TCP address");
     const now = new Date();
-    const plannedDay = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const plannedDay = now.toISOString().slice(0, 10);
     const loadDailySchedules = vi.fn(async () => ({
       boardId: "1", plannedDay, commands: ["Tt;1;6;20;20;40\n", "sL;1;6;20;20;40\n"], notices: [],
       zoneIdentities: [{ zone: 1, zoneId: "10" }],
@@ -385,7 +414,7 @@ describe("simulator transport", () =>
     const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 100000);
     await simulator.start();
     const now = new Date();
-    const plannedDay = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const plannedDay = now.toISOString().slice(0, 10);
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000,
       loadConfiguration: async () => ({
@@ -429,7 +458,7 @@ describe("simulator transport", () =>
     const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 100000);
     await simulator.start();
     const now = new Date();
-    const plannedDay = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const plannedDay = now.toISOString().slice(0, 10);
     const identities = [{ zone: 1, zoneId: "10" }, { zone: 2, zoneId: "11" }];
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000,
@@ -519,7 +548,7 @@ describe("simulator transport", () =>
     const address = server.address();
     if(!address || typeof address === "string") throw new Error("Expected TCP address");
     const now = new Date();
-    const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const day = now.toISOString().slice(0, 10);
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000, initializationTimeoutMs: 300,
       loadConfiguration: async () => ({ boardId: "1", boardType: "environment",
@@ -650,7 +679,7 @@ describe("simulator transport", () =>
       socket.write("ready\n");
     });
     const now = new Date();
-    const plannedDay = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const plannedDay = now.toISOString().slice(0, 10);
     const identities = [{ zone: 1, zoneId: "10" }];
     const daily = vi.fn(async () => ({ boardId: "1", plannedDay, zoneIdentities: identities,
       commands: ["Tt;1;8;0;20;0\n"], notices: [] }));
@@ -1198,6 +1227,16 @@ describe("simulator transport", () =>
         });
       }
 
+      for(const [command, code] of [["cs;m;1;2;3;2", "P007"], ["cs;w;1;2;3;2", "P002"]])
+      {
+        const errorRequest = collector.test("board", command);
+        await once(peer!, "data");
+        peer!.write(`ok\n${code};2\n`);
+        await expect(errorRequest).resolves.toMatchObject({
+          status: "boardError", message: { kind: "error", code },
+        });
+      }
+
       const writtenCommand = once(peer!, "data");
       await collector.command("board", "ap;1;1;1;1;1.2;3.1;40;70");
       const [commandData] = await writtenCommand;
@@ -1640,6 +1679,13 @@ describe("simulator transport", () =>
 
   it("sets the board clock on every open and can sync connected clocks", async () =>
   {
+    const expectUtcClock = (data: Buffer): void => {
+      const fields = data.toString().trim().split(";");
+      expect(fields).toHaveLength(7);
+      expect(fields[0]).toBe("ts");
+      const [year, month, day, hour, minute, second] = fields.slice(1).map(Number);
+      expect(Math.abs(Date.now() - Date.UTC(year, month - 1, day, hour, minute, second))).toBeLessThan(10000);
+    };
     const server = createServer();
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -1661,12 +1707,12 @@ describe("simulator transport", () =>
       await collector.start();
       [peer] = await connection;
       const [connectedClock] = await once(peer, "data");
-      expect(connectedClock.toString()).toMatch(/^ts;\d{4};\d{1,2};\d{1,2};\d{1,2};\d{1,2};\d{1,2}\n$/);
+      expectUtcClock(connectedClock);
 
       const dailyClock = once(peer, "data");
       await collector.syncClocks();
       const [daily] = await dailyClock;
-      expect(daily.toString()).toMatch(/^ts;\d{4};\d{1,2};\d{1,2};\d{1,2};\d{1,2};\d{1,2}\n$/);
+      expectUtcClock(daily);
 
       const reconnectClock = new Promise<Buffer>((resolve) => {
         server.once("connection", (socket) => {
@@ -1678,7 +1724,7 @@ describe("simulator transport", () =>
       await vi.waitFor(() => expect(collector.snapshot()[0].status).toBe("disconnected"));
       await collector.sync();
       const reconnected = await reconnectClock;
-      expect(reconnected.toString()).toMatch(/^ts;\d{4};\d{1,2};\d{1,2};\d{1,2};\d{1,2};\d{1,2}\n$/);
+      expectUtcClock(reconnected);
     }
     finally
     {

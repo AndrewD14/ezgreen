@@ -772,7 +772,7 @@ export async function createServer(
       return reply;
     }
     if(!device) return reply.code(404).send({ error: { code: "not_found", message: "Device not found" } });
-    if(!["moisture_sensor", "humidity_temperature_sensor", "luminosity_sensor"].includes(device.type))
+    if(!["moisture_sensor", "water_level_sensor", "humidity_temperature_sensor", "luminosity_sensor"].includes(device.type))
       return reply.code(409).send({ error: { code: "unsupported-device", message: "Device test is not available for this type" } });
     if(!device.enabled)
       return reply.code(409).send({ error: { code: "disabled", message: "Device is disabled" } });
@@ -794,6 +794,17 @@ export async function createServer(
       if(!Number.isSafeInteger(sensorId) || sensorId <= 0)
         return reply.code(409).send({ error: { code: "invalid-assignment", message: "Sensor ID cannot be sent to the board" } });
       command = formatCommand("plant.readPlant", sensorId);
+    }
+    else if(device.type === "water_level_sensor")
+    {
+      if(body.measurement !== undefined)
+        return reply.code(400).send({ error: { code: "validation", message: "Water-level sensor test does not accept a measurement" } });
+      const sensorId = Number(request.params.id);
+      if(device.boardType !== "plant" || !Number.isSafeInteger(sensorId) || sensorId <= 0)
+        return reply.code(409).send({ error: { code: "invalid-assignment", message: "Sensor configuration cannot be tested" } });
+      if(device.serialBus === null || device.expanderBoard === null || device.port === null)
+        return reply.code(409).send({ error: { code: "invalid-assignment", message: "Sensor hardware location is incomplete" } });
+      command = formatCommand("plant.testWaterLevelSensor", device.serialBus, device.expanderBoard, device.port, sensorId);
     }
     else
     {
@@ -2101,7 +2112,7 @@ export async function createServer(
     if(userId === null) return reply;
     if(!isRecord(request.query) || Object.keys(request.query).length)
       return reply.code(400).send({ error: { code: "validation", message: "Invalid dashboard sun request" } });
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const timeZone = "UTC";
     try
     {
       const { rows } = await pool.query<{
@@ -2115,8 +2126,9 @@ export async function createServer(
         SELECT period."asOf", to_char(period.day, 'YYYY-MM-DD') AS day, s.sun_status AS status,
           s.sunrise, s.sunset,
           COALESCE(s.sun_status = 'normal' AND s.sunrise IS NOT NULL AND s.sunset IS NOT NULL
-            AND s.sunrise < s.sunset AND (s.sunrise AT TIME ZONE $1)::date = period.day
-            AND (s.sunset AT TIME ZONE $1)::date = period.day, false) AS usable
+            AND s.sunrise < s.sunset AND s.sunset - s.sunrise < interval '24 hours'
+            AND s.sunrise >= (period.day::timestamp AT TIME ZONE $1) - interval '1 day'
+            AND s.sunset < (period.day::timestamp AT TIME ZONE $1) + interval '2 days', false) AS usable
         FROM period LEFT JOIN sun_times s ON s.day = period.day AND s.lat = $2::double precision AND s.lng = $3::double precision
       `, [timeZone, sunTimesSettings?.lat ?? null, sunTimesSettings?.lng ?? null]);
       const row = rows[0];
@@ -2137,7 +2149,7 @@ export async function createServer(
     if(userId === null) return reply;
     if(!validDatabaseId(request.params.id) || !isRecord(request.query) || Object.keys(request.query).length)
       return reply.code(400).send({ error: { code: "validation", message: "Invalid zone climate history request" } });
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const timeZone = "UTC";
     try
     {
       const { rows } = await pool.query<{
@@ -2150,14 +2162,17 @@ export async function createServer(
           SELECT period.today - n AS day, period."asOf",
             s.sunrise, s.sunset,
             COALESCE(s.sun_status = 'normal' AND s.sunrise IS NOT NULL AND s.sunset IS NOT NULL
-              AND s.sunrise < s.sunset AND (s.sunrise AT TIME ZONE $2)::date = period.today - n
-              AND (s.sunset AT TIME ZONE $2)::date = period.today - n, false) AS usable
+              AND s.sunrise < s.sunset AND s.sunset - s.sunrise < interval '24 hours'
+              AND s.sunrise >= ((period.today - n)::timestamp AT TIME ZONE $2) - interval '1 day'
+              AND s.sunset < ((period.today - n)::timestamp AT TIME ZONE $2) + interval '2 days', false) AS usable
           FROM period CROSS JOIN generate_series(0, 29) AS n
           LEFT JOIN sun_times s ON s.day = period.today - n AND s.lat = $3::double precision AND s.lng = $4::double precision
         ), boundaries AS (
           SELECT day, "asOf", NOT usable AS fallback,
-            CASE WHEN usable THEN sunrise ELSE (day::timestamp + interval '6 hours') AT TIME ZONE $2 END AS sunrise,
-            CASE WHEN usable THEN sunset ELSE (day::timestamp + interval '18 hours') AT TIME ZONE $2 END AS sunset
+            CASE WHEN usable THEN (day + (sunrise AT TIME ZONE $2)::time) AT TIME ZONE $2
+              ELSE (day::timestamp + interval '6 hours') AT TIME ZONE $2 END AS sunrise,
+            CASE WHEN usable THEN (day + (sunset AT TIME ZONE $2)::time) AT TIME ZONE $2
+              ELSE (day::timestamp + interval '18 hours') AT TIME ZONE $2 END AS sunset
           FROM days
         ), readings AS (
           SELECT 'temperature' AS kind, value, received_at FROM temperature, period
@@ -2167,14 +2182,18 @@ export async function createServer(
           SELECT 'humidity' AS kind, value, received_at FROM humidity, period
           WHERE zone_id = $1::bigint AND received_at >= ((period.today - 29)::timestamp AT TIME ZONE $2)
             AND received_at < period."asOf"
-        ), summaries AS (
-          SELECT b.day, b.sunrise, b.sunset, b.fallback,
-            avg(r.value) FILTER (WHERE r.kind = 'temperature' AND r.received_at >= b.sunrise AND r.received_at < b.sunset) AS temp_day,
-            avg(r.value) FILTER (WHERE r.kind = 'temperature' AND (r.received_at < b.sunrise OR r.received_at >= b.sunset)) AS temp_night,
-            avg(r.value) FILTER (WHERE r.kind = 'humidity' AND r.received_at >= b.sunrise AND r.received_at < b.sunset) AS humidity_day,
-            avg(r.value) FILTER (WHERE r.kind = 'humidity' AND (r.received_at < b.sunrise OR r.received_at >= b.sunset)) AS humidity_night
+        ), classified AS (
+          SELECT b.*, r.kind, r.value,
+            CASE WHEN b.sunrise < b.sunset THEN r.received_at >= b.sunrise AND r.received_at < b.sunset
+              ELSE r.received_at >= b.sunrise OR r.received_at < b.sunset END AS is_day
           FROM boundaries b LEFT JOIN readings r ON (r.received_at AT TIME ZONE $2)::date = b.day
-          GROUP BY b.day, b.sunrise, b.sunset, b.fallback
+        ), summaries AS (
+          SELECT day, sunrise, sunset, fallback,
+            avg(value) FILTER (WHERE kind = 'temperature' AND is_day) AS temp_day,
+            avg(value) FILTER (WHERE kind = 'temperature' AND NOT is_day) AS temp_night,
+            avg(value) FILTER (WHERE kind = 'humidity' AND is_day) AS humidity_day,
+            avg(value) FILTER (WHERE kind = 'humidity' AND NOT is_day) AS humidity_night
+          FROM classified GROUP BY day, sunrise, sunset, fallback
         )
         SELECT z.id, z.name, z.deleted_at AS "deletedAt", period."asOf",
           ((period.today - 29)::timestamp AT TIME ZONE $2) AS "from",
@@ -2558,7 +2577,7 @@ export async function createServer(
             GROUP BY (m.received_at AT TIME ZONE $3)::date
           ) summary), '[]'::json) AS daily
         FROM plants p CROSS JOIN period WHERE p.id = $1::bigint
-      `, [request.params.id, query.before ?? null, Intl.DateTimeFormat().resolvedOptions().timeZone]);
+      `, [request.params.id, query.before ?? null, "UTC"]);
       const result = rows[0];
       if(!result) return reply.code(404).send({ error: { code: "not_found", message: "Plant not found" } });
       if(!result.validCursor) return reply.code(400).send({ error: { code: "validation", message: "Invalid plant moisture cursor" } });

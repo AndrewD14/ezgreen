@@ -165,8 +165,8 @@ never treated as a current database identity.
 The target stores and sends UTC timestamps and schedule times. The parser sends
 UTC `ts` on connection and at 06:00 UTC; automatic temperature schedules use
 `Tt` to send sunrise and sunset to each environmental zone. Website and
-mobile clients convert displayed and entered times. Existing server-local
-date/time behavior described below remains implementation debt, not the target.
+mobile clients convert displayed and entered times. Server-side dates and
+schedule selection use UTC.
 
 The environmental configuration planner combines hardware, zone settings,
 and schedules from one repeatable-read database snapshot. It rejects missing
@@ -176,7 +176,7 @@ are returned as notices. Automatic controls are ordered after settings and
 schedules. At startup the Controller warms active board plans independently;
 one invalid board does not stop the others. Authenticated
 `GET /internal/parser/boards/{id}/configuration` serves a copied cached plan
-with board ID/type, commands, notices, moisture identities, planned local day,
+with board ID/type, commands, notices, moisture identities, planned UTC day,
 and `staleSchedule`. On a new day, or while using prior-day sun times, the
 Controller reloads environmental plans so newly fetched times take effect.
 If a database connection failure prevents that reload, the previous plan is
@@ -192,14 +192,13 @@ outside it. Multiple Controller instances and external configuration writers
 are not supported.
 
 Authenticated `GET /internal/parser/boards/{id}/daily-schedules` returns the
-board ID, planned local day, automatic schedule commands using today's sun times,
+board ID, planned UTC day, automatic schedule commands using today's sun times,
 captured zone identities, and notices identifying any unavailable sun times.
 The parser rejects the entire plan before sending if any command's zone
 identity differs from the initialized board snapshot. Manual schedules and prior-day fallback
 are excluded. The plan is read from a consistent database snapshot; an
-unavailable database or board returns an error. Only normal sun records with
-sunrise before sunset and both times on their stored server-local day are
-usable; initialization may fall back to the most recent earlier usable day.
+unavailable database or board returns an error. Normal sun records may cross
+UTC midnight; initialization may fall back to the most recent earlier usable day.
 Daily updates never send a fallback. The parser requests and sends the plan
 daily, then reports its result. The Controller records outcomes,
 maintains one open alert per board for failures or missing-sun notices, and
@@ -511,7 +510,7 @@ paired `dayStart` and `nightStart` values in 24-hour `HH:mm` format. Manual
 times are retained across mode changes and required when no previous manual
 times exist. The saved schedule is applied using the refreshed configuration;
 automatic mode requires today's sun times, not an earlier fallback. The parser
-checks the board, zone, and local day before writing, waits for acknowledgement,
+checks the board, zone, and UTC day before writing, waits for acknowledgement,
 and reports uncertain outcomes as persisted partial failures without retrying.
 Temperature updates publish a new schedule generation; window automation
 defers until the matching observation has been persisted. `confirmed` denotes
@@ -529,10 +528,11 @@ status; unavailable parser calls return sanitized errors. The parser validates
 commands by board type and allows only its supported test-request commands on
 the test route.
 The current `POST /internal/admin/devices/{id}/test` supports moisture,
-humidity/temperature, and luminosity sensors. For moisture, it checks the
-stored device, board, and active plant assignment, derives `sp;plant` without
+water-level, humidity/temperature, and luminosity sensors. For moisture, it checks the
+stored device, board, and active plant assignment, derives `sp;sensorId` without
 accepting a caller-supplied command, and forwards the parser's reply, board
-error, timeout, or disconnect. For environmental sensors, the request selects
+error, timeout, or disconnect. For water-level sensors, it sends `cs;w` with
+the stored hardware location and sensor ID. For environmental sensors, the request selects
 `temperature`, `humidity`, or `luminosity` in a `measurement` field; the
 Controller checks the active zone and board and sends `st`, `sh`, or `sl` with
 the configured sensor number and database row ID. IDs that cannot be
@@ -621,20 +621,20 @@ observed value matches. It is false for unavailable sources and null when
 diagnostics or the value cannot establish live status. It exposes neither the
 parser cache nor uncommitted values.
 
-`GET /internal/zones/{id}/climate-history` provides one zone's 30 local
+`GET /internal/zones/{id}/climate-history` provides one zone's 30 UTC
 calendar days of temperature and humidity stored-reading sample averages.
 Each day's split uses that date's sunrise and sunset for the configured
-location, or 06:00–18:00 local time with `fallback: true` when unavailable.
+location, or 06:00–18:00 UTC with `fallback: true` when unavailable.
 It excludes readings without a captured zone ID and reports null for periods
 without readings. These are sample averages, not time-weighted values or live
 status. Current readings, the combined dashboard response, and clients remain.
 
-`GET /internal/dashboard/sun` returns the server timestamp, local date, time
+`GET /internal/dashboard/sun` returns the server timestamp, UTC date, time
 zone, and the configured location's stored sunrise and sunset for that date.
 Status distinguishes normal, midnight sun, polar night, missing, invalid, and
 unconfigured data. Invalid normal times are not returned as actual sun times;
 the climate-history fallback is not presented as sunrise or sunset. Clients
-refetch when the server-local date changes.
+refetch when the UTC date changes.
 
 `GET /internal/dashboard/attention` returns counts of open alerts, their
 board-error subset, and active plants whose last stored calibrated reading is
@@ -884,7 +884,7 @@ per page, newest first, for an active or deleted plant. `nextBefore` is a
 reading ID cursor; the cursor must belong to this plant and the current rolling
 30-day window. Each request is its own database snapshot. The response includes
 the latest reading before the window, if known, and daily minimum, sample
-average, maximum, and count grouped by the Controller host's local calendar
+average, maximum, and count grouped by the UTC calendar
 day. Summaries count stored changes, not all sensor samples or time-weighted
 values. Readings lacking a captured plant ID are not attributed to any plant.
 Each reading's `value` is volts; `moisturePercent` is its captured calibrated

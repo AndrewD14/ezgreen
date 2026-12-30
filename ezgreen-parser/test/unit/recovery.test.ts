@@ -214,6 +214,67 @@ describe("recovery records", () =>
     }
   });
 
+  it("replays typed zone information captured before stricter validation", () =>
+  {
+    const line = "dZ;0;0;0;0;0;0;0;0;0;0;0;0;0;0;-100;8000;9000;8000;6700;7000;6700;7000;500;600;0;0;0;0;0;0;0";
+    const message = { kind: "deviceInfo", device: "zone", id: 0,
+      fields: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, 80, 90, 80, 67, 70, 67, 70, 5, 600, 0, 0,
+        false, false, false, 0, false] };
+    const event = { id: randomUUID(), type: "reading", record: {
+      device: "board", key: "deviceInfo:zone:0", kind: "deviceInfo", line, message,
+      receivedAt: new Date("2026-01-02T03:04:05.000Z"),
+    } };
+    expect(parseMessage(line, "environment").kind).toBe("unknown");
+    expect(decodeRecoveryEvent(JSON.stringify(event)).record).toEqual(event.record);
+  });
+
+  it("replays previously captured heater-state replies", () =>
+  {
+    for(const [line, state, stage, timestamp] of [
+      ["zT;42;off;12", "off", null, 12], ["zT;42;2;on;13", "on", 2, 13],
+    ] as const)
+    {
+      const message = { kind: "zoneHeat", zone: 42, state, stage, timestamp };
+      const event = { id: randomUUID(), type: "reading", record: {
+        device: "board", key: "zoneHeat:42", kind: message.kind, line, message,
+        receivedAt: new Date("2026-01-02T03:04:05.000Z"),
+      } };
+      expect(parseMessage(line, "environment").kind).toBe("unknown");
+      expect(decodeRecoveryEvent(JSON.stringify(event)).record).toEqual(event.record);
+    }
+  });
+
+  it("preserves the former lighting-error description on recovery", () =>
+  {
+    const line = "E027;42";
+    const current = parseMessage(line);
+    if(current.kind !== "error") throw new Error("Expected an error");
+    const message = { ...current, description: "Sensor-based automatic lighting was disabled; set the zone to timer mode" };
+    const event = { id: randomUUID(), type: "reading", record: {
+      device: "board", key: messageKey(message), kind: message.kind, line, message,
+      receivedAt: new Date("2026-01-02T03:04:05.000Z"),
+    } };
+    expect(decodeRecoveryEvent(JSON.stringify(event)).record).toEqual(event.record);
+  });
+
+  it("replays legacy temperature errors without inventing a zone identity", () =>
+  {
+    for(const code of ["E022", "E023"])
+    {
+      const current = parseMessage(`${code};42`);
+      if(current.kind !== "error") throw new Error("Expected an error");
+      const message = { ...current, target: null, targetId: null };
+      const event = { id: randomUUID(), type: "reading", record: {
+        device: "board", key: messageKey(message), kind: message.kind, line: code, message,
+        receivedAt: new Date("2026-01-02T03:04:05.000Z"),
+      } };
+      expect(JSON.stringify(decodeRecoveryEvent(JSON.stringify(event)).record)).toBe(JSON.stringify(event.record));
+      expect(() => decodeRecoveryEvent(JSON.stringify({ ...event,
+        record: { ...event.record, message: { ...message, target: "zone", targetId: 42 } } })))
+        .toThrow("no longer matches");
+    }
+  });
+
   describe("recovery journal", () =>
   {
     it("orders staged events and retains them across reopening until removed", async () =>

@@ -3,17 +3,17 @@ import { millisecondsUntilNextClockSync } from "../../src/sun/dailyClockSync.js"
 
 describe("daily clock sync", () =>
 {
-  it("schedules the next sync for local 02:00", () =>
+  it("schedules the next sync for 06:00 UTC", () =>
   {
-    const before = new Date(2026, 0, 1, 1, 30);
-    const target = new Date(before.getTime() + millisecondsUntilNextClockSync(before));
-    expect([target.getFullYear(), target.getMonth(), target.getDate(), target.getHours(), target.getMinutes()])
-      .toEqual([2026, 0, 1, 2, 0]);
-
-    const after = new Date(2026, 0, 1, 2, 0, 1);
-    const nextDay = new Date(after.getTime() + millisecondsUntilNextClockSync(after));
-    expect([nextDay.getFullYear(), nextDay.getMonth(), nextDay.getDate(), nextDay.getHours(), nextDay.getMinutes()])
-      .toEqual([2026, 0, 2, 2, 0]);
+    for(const [input, expected] of [
+      ["2026-03-08T05:30:00Z", "2026-03-08T06:00:00.000Z"],
+      ["2026-03-08T06:00:00Z", "2026-03-09T06:00:00.000Z"],
+      ["2026-12-31T23:59:59Z", "2027-01-01T06:00:00.000Z"],
+    ])
+    {
+      const now = new Date(input);
+      expect(new Date(now.getTime() + millisecondsUntilNextClockSync(now)).toISOString()).toBe(expected);
+    }
     expect(() => millisecondsUntilNextClockSync(new Date(Number.NaN))).toThrow("Invalid clock-sync time");
   });
 });

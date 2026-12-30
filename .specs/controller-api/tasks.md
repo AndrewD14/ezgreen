@@ -222,9 +222,9 @@ board, or is on a disabled board (API-013, API-033, PAR-024).
   day and night averages split by sun times (06:00–18:00 fallback, marked),
   today's sun times, and the attention summary (WEB-020–023). Per-zone climate
   history now provides separate daily stored-reading averages and sun-time
-  boundaries for 30 local calendar days. Latest stored readings and conservative
+  boundaries for 30 UTC calendar days. Latest stored readings and conservative
   live status are returned separately per active zone. Today's stored sun
-  times and server-local date/time are available with explicit missing, invalid,
+  times and UTC date/time are available with explicit missing, invalid,
   and polar statuses. An attention snapshot counts open alerts, board errors,
   last-stored plant range status, and conservatively classified board
   connections. These are separate Controller reads; website composition and
@@ -337,8 +337,11 @@ reports partial failures (API-015, API-019).
   watering settings, and tank-level sensors. Do not invent or enable settings or
   hardware when none is configured. The website and mobile app do not expose
   controls to populate these settings yet. New plants default to watering
-  disabled; existing values are preserved. Current plans omit this hardware;
-  implementation and simulator/physical-board validation remain.
+  disabled; existing values are preserved. Enabled tank-level sensors are
+  included in plant-board snapshots using their stored locations and calibrations;
+  incomplete sensor configuration fails explicitly. PostgreSQL-to-simulator
+  reading persistence is tested. Pump, valve, and watering configuration and
+  physical-board validation remain.
   The confirmed `pv` format intentionally omits the serial bus and carries
   the moisture sensor and valve actuator database IDs. The website will enable
   watering, after which `pe` turns it on for the Arduino.
@@ -352,16 +355,15 @@ reports partial failures (API-015, API-019).
   of new-protocol compatibility. Store, return, and send UTC timestamps and
   schedule times; support UTC `ts`, automatic `Tt` sunrise/sunset, and daily
   scheduling under PAR-022 and PAR-031. Test across UTC date boundaries and
-  daylight-saving changes, plus error recovery and sensor reassignment. Verify
-  environmental-board behavior when a sunrise/sunset pair crosses UTC midnight;
-  do not assume the clock's lack of time-zone support answers that question.
+  changes in the process time zone, plus error recovery and sensor reassignment. A
+  schedule ending before its start crosses midnight, as confirmed for the board.
   Do not deploy until the updated simulator and physical board behavior are verified.
   Progress: command planners use database sensor, device, and zone IDs with
   safe integer checks. Migration 038 preserves legacy identities separately,
   and error-clear identity distinguishes new database targets from historical
   target numbers. Timestamp-free `sa` replies use Controller receive time.
-  PostgreSQL and simulator tests pass; complete UTC reconciliation and
-  physical-board validation remain open.
+  PostgreSQL and simulator tests pass, including UTC and overnight cases.
+  Physical-board validation remains open.
 - [B] **CT-041 Plant pictures.** Upload and serve plant pictures. Blocked on
   the "Plant images" decision (storage, file types, size, smaller copy for
   cards).

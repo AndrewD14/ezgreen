@@ -268,13 +268,10 @@ export function latestTemperatureTransition(
   let latest: Date | null = null;
   for(const daysAgo of [0, 1])
   {
-    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo);
+    const day = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - daysAgo);
     for(const minute of [schedule.dayStart, schedule.nightStart])
     {
-      const transition = new Date(day.getFullYear(), day.getMonth(), day.getDate(), Math.floor(minute / 60), minute % 60);
-      if(transition.getFullYear() !== day.getFullYear() || transition.getMonth() !== day.getMonth() ||
-        transition.getDate() !== day.getDate() || transition.getHours() * 60 + transition.getMinutes() !== minute)
-        continue;
+      const transition = new Date(day + minute * 60000);
       if(transition <= now && transition >= observedAt && (!latest || transition > latest)) latest = transition;
     }
   }

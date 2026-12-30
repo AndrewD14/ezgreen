@@ -1,6 +1,6 @@
 import { formatCommand } from "ezgreen-parser/protocol";
 import type pg from "pg";
-import { localDay, type SunTimesSettings } from "./sunTimes.ts";
+import { utcDay, type SunTimesSettings } from "./sunTimes.ts";
 
 export interface ZoneSchedule
 {
@@ -44,9 +44,11 @@ function manualTime(time: string | null): [number, number]
 
 function usableSunDay(day: ScheduleSunDay): day is ScheduleSunDay & { sunrise: Date; sunset: Date }
 {
+  const start = Date.parse(`${day.day}T00:00:00Z`);
   return day.sunrise instanceof Date && Number.isFinite(day.sunrise.getTime()) &&
     day.sunset instanceof Date && Number.isFinite(day.sunset.getTime()) &&
-    day.sunrise < day.sunset && localDay(day.sunrise) === day.day && localDay(day.sunset) === day.day;
+    day.sunrise < day.sunset && day.sunset.getTime() - day.sunrise.getTime() < 86_400_000 &&
+    day.sunrise.getTime() >= start - 86_400_000 && day.sunset.getTime() < start + 2 * 86_400_000;
 }
 
 export function resolveScheduleTimes(
@@ -60,7 +62,7 @@ export function resolveScheduleTimes(
     if(purpose === "daily") return null;
     return { start: manualTime(schedule.manualDayStart), end: manualTime(schedule.manualNightStart) };
   }
-  const today = localDay(now);
+  const today = utcDay(now);
   const exact = sunDays.find((day) => day.day === today && usableSunDay(day));
   const fallback = purpose === "initialization"
     ? sunDays.filter((day) => day.day < today && usableSunDay(day)).sort((a, b) => b.day.localeCompare(a.day))[0]
@@ -68,8 +70,8 @@ export function resolveScheduleTimes(
   const selected = exact ?? fallback;
   if(!selected || !usableSunDay(selected)) return { notice: `No usable sunrise and sunset for ${today}` };
   return {
-    start: [selected.sunrise.getHours(), selected.sunrise.getMinutes()],
-    end: [selected.sunset.getHours(), selected.sunset.getMinutes()],
+    start: [selected.sunrise.getUTCHours(), selected.sunrise.getUTCMinutes()],
+    end: [selected.sunset.getUTCHours(), selected.sunset.getUTCMinutes()],
     ...(selected.day === today ? {} : { notice: `Using sunrise and sunset from ${selected.day} instead of ${today}` }),
   };
 }
@@ -141,9 +143,11 @@ export async function planBoardSchedules(
     FROM sun_times
     WHERE lat = $1 AND lng = $2 AND day <= $3::date AND sun_status = 'normal'
       AND sunrise IS NOT NULL AND sunset IS NOT NULL AND sunrise < sunset
-      AND (sunrise AT TIME ZONE $4)::date = day AND (sunset AT TIME ZONE $4)::date = day
+      AND sunset - sunrise < interval '24 hours'
+      AND sunrise >= (day::timestamp AT TIME ZONE 'UTC') - interval '1 day'
+      AND sunset < (day::timestamp AT TIME ZONE 'UTC') + interval '2 days'
     ORDER BY day DESC LIMIT 1
-  `, [location.lat, location.lng, localDay(now), Intl.DateTimeFormat().resolvedOptions().timeZone]) : { rows: [] };
+  `, [location.lat, location.lng, utcDay(now)]) : { rows: [] };
   return { ...planSchedules(plannedSchedules, sunDays.rows, now, purpose),
     zoneIdentities: [...identities].map(([zone, zoneId]) => ({ zone, zoneId })) };
 }

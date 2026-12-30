@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type { ParsedMessage } from "../serial/serialProtocol.js";
+import type { ErrorMessage, ParsedMessage } from "../serial/serialProtocol.js";
 import type { SerialDeviceStatus } from "../serial/serialUsb.js";
 import type { TemperatureScheduleObservation } from "../scheduleObservation.js";
 
 export type ParserNotification = (
   | { type: "change"; board: string; kind: string; key: string; item: ParsedMessage | { reason: string; path: string } | { event: "connected" | "disconnected"; path: string }; at: string }
-  | { type: "alert"; source: "board" | "database" | "serial"; board: string; message: string; kind: string; key: string; at: string; detail?: ParsedMessage }
+  | { type: "alert"; source: "board" | "database" | "serial"; board: string; message: string; kind: string; key: string; at: string;
+      detail?: ParsedMessage | (ErrorMessage & { sensorId: number | null }) }
   | { type: "status"; component: "board"; board: string; state: SerialDeviceStatus; path: string; wasConnected: boolean; at: string }
   | { type: "status"; component: "controller"; state: "connected" | "disconnected"; at: string }
   | { type: "status"; component: "initialization"; board: string; state: "initialized" | "failed";

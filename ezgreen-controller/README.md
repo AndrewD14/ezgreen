@@ -28,8 +28,8 @@ device's observed path, not proof of isolation everywhere. Test every relevant
 IPv4/IPv6 address and external network, and verify that the control port belongs
 to the intended server. No credentials are sent.
 
-The current implementation uses normal sun records only when sunrise precedes
-sunset and both fall on the recorded local day. Initialization can use the
+The current implementation uses valid normal sun records, including a sunset
+on the following UTC date. Initialization can use the
 most recent valid earlier day with a notice; daily updates leave the board's
 existing times unchanged when today's times are unavailable or invalid.
 The updater retries invalid normal records and replaces them only with valid
@@ -38,8 +38,7 @@ The target stores and sends UTC times. The parser sets board clocks with UTC
 `ts` on connect and at 06:00 UTC, and sends sunrise and sunset through
 `Tt` for each environmental zone with an automatic temperature schedule.
 Website and mobile clients convert between local display/input and UTC.
-UTC date-boundary handling remains to be reconciled with the current
-local-day validation.
+Sun-time fetching, day selection, and schedule guards use UTC dates.
 
 `POST /internal/zones/{id}/control` sends manual cooling, heating-stage, or
 humidifier commands for an active zone. It requires the updated parser and
@@ -312,6 +311,9 @@ and complete live refresh are not provided.
 New plants default to watering disabled. Migration 023 changes the default
 without changing any existing plant's saved setting; review existing settings
 before enabling watering support on a non-fresh deployment.
+Plant-board initialization includes enabled water-level sensors with their stored
+locations and calibrations. Missing required sensor configuration fails the
+snapshot; pump, valve, and watering configuration are not yet initialized.
 
 `GET /internal/history/full` requires the trusted identity headers and permits
 both ADMIN and USER. It streams one consistent PostgreSQL snapshot as UTF-8
@@ -376,10 +378,10 @@ establish historical zone or device assignments. This is a point-in-time read,
 not a subscription; topic-based live refresh remains unimplemented.
 
 `GET /internal/zones/{id}/climate-history` lets ADMIN and USER read one
-zone's 30 local calendar days of temperature and humidity day/night sample
+zone's 30 UTC calendar days of temperature and humidity day/night sample
 averages. Each day includes its sunrise, sunset, and `fallback` flag. The
-configured location's stored sun times are used when valid for that local
-date; otherwise 06:00–18:00 local time is used. Days without samples have
+configured location's stored sun times are used when valid for that
+date; otherwise 06:00–18:00 UTC is used. Days without samples have
 null averages. These are averages of stored changes, not time-weighted
 averages; rows without a captured zone ID are excluded. The response is a
 snapshot and does not indicate whether a board or reading is live.
@@ -432,10 +434,10 @@ or a newer unmatched value, makes live status unknown. The parser API must be
 configured for live status; the endpoint does not expose parser cache data.
 History, today's sun times, and attention details are separate reads.
 
-`GET /internal/dashboard/sun` returns the server time, local date, time zone,
+`GET /internal/dashboard/sun` returns the server time, UTC date, time zone,
 and today's stored sunrise and sunset for the configured location. Its status
 is `normal`, `midnight_sun`, `polar_night`, `missing`, `invalid`, or
-`not_configured`; missing or invalid values are not invented. Refetch at local
+`not_configured`; missing or invalid values are not invented. Refetch at UTC
 midnight. Sun data attribution: https://sunrise-sunset.org/.
 
 `GET /internal/dashboard/attention` summarizes open alerts, including the
@@ -482,7 +484,7 @@ also report `calibratedReadings`, `percentMinimum`, `percentAverage`, and
 `percentMaximum`; percentage statistics are null without calibrated samples.
 The response includes the latest reading preceding the window and daily
 minimum, sample average, maximum, and count of stored readings, grouped by the
-Controller host's local day. Older readings without a captured plant ID are
+UTC day. Older readings without a captured plant ID are
 not attributed. These values do not establish live status; watering counts are
 not provided.
 

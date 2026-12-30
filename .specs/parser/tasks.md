@@ -92,10 +92,16 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   historical error-code changes listed in the requirements. Reconcile the
   updated ID parameters and E026/E027 recovery without reinterpreting
   historical stored errors.
-- [ ] **PT-032 Zone configuration reply.** Parse `dZ` with documented field
+  Progress: `E022` and `E023` parse and simulate the documented zone ID.
+  `E027` reports the automatic timer-mode fallback and its recovery; previously
+  stored descriptions and queued records remain unchanged.
+- [x] **PT-032 Zone configuration reply.** Parse `dZ` with documented field
   order, scaling, time and mode validation, and flags. Existing recovery
   records retain their original raw representation. Revalidate against the
   updated reference, including its database zone ID and exact field count.
+  Done: current replies validate the database zone ID, field count, time
+  ranges, scaled values, flags, and lighting mode. Recovery retains previously
+  captured raw and typed representations without reinterpreting their fields.
 - [x] **PT-033 Line framing and unparsed lines.** Assemble lines from
   serial chunks and store unparsed lines with raw text, reason, board, port
   path, time since the previous read, and chunk size (PAR-015, PAR-026).
@@ -107,7 +113,7 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   sensor reassignment, reconnects, and delayed events. Existing exploratory
   plant-add changes are incomplete and must be reconciled before use.
   Progress: shared command formatting/parsing now uses the documented sensor
-  IDs for moisture and environmental reads; `cs`, `zL`, and the revised
+  IDs for moisture and environmental reads; `cs`, `zL`, stage-based `zT`, and the revised
   I2C-reply address shape are parsed and simulated. The Controller's plant
   configuration snapshot now keys moisture identities by database sensor ID.
   Migration 038 stores moisture/error sensor IDs separately from legacy plant
@@ -137,10 +143,10 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   device-information replies, command history across reconnects, and error
   injection are implemented and tested. Window temperature and zone settings
   are stored and invalid thresholds return W001; automatic motion is not modeled.
-  Reconcile the simulator with the updated protocol, including database IDs,
-  `aw` calibration fields, `cs`, `zL`, and the blank DHT22 address field.
-  Plant relay expander counts, read interval, watering flags, and valve/pump
-  assignments from the current initialization plan are retained by the simulator.
+  The simulator retains `aw` calibration fields and answers `di;w`; broader
+  reconciliation with the updated protocol and physical boards remains.
+  Plant relay expander counts, read interval, watering flags, and valve actuator
+  IDs are retained by the simulator. Pump-assignment updates remain unsupported.
   Environmental temperature, humidity, and lighting schedules are retained
   per zone and removed with their zone or when the board reconnects.
   Per-zone automatic cooling, heating, humidity, and lighting flags are
@@ -194,8 +200,9 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   API-033).
   Progress: plant-board settings and active assignments can be loaded as a
   consistent, validated command plan with the corresponding planned moisture
-  identities; missing moisture sensors are omitted and reported. Automated
-  watering and tank-level hardware are not yet included. A separate environmental
+  identities; missing moisture sensors are omitted and reported. Enabled
+  water-level sensors with complete stored configuration are included; automated
+  watering hardware is not yet included. A separate environmental
   configuration planner combines zones, expanders, sensors, equipment, settings,
   and schedules in one database snapshot. Missing settings or unusable automatic
   schedule times fail explicitly; fallback sun times and omitted hardware are
@@ -219,7 +226,7 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   Progress: a tested schedule planner selects manual and automatic times and
   reports missing or fallback sun times. Its database loader now resides in the
   Controller/API. The parser sets `ts` after each
-  serial open and has a local-time 02:00 clock-sync scheduler with simulator
+  serial open and has a 06:00 UTC clock-sync scheduler with simulator
   coverage. Initialization delivers the planned schedules. The Controller
   exposes an authenticated daily schedule plan, and the parser validates and
   sends the plan sequentially after earlier replies. Plans carry zone IDs and
@@ -228,9 +235,9 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   coverage verifies that manual schedules are not sent. The Controller persists
   alerts for missing sun times and delivery failures, and closes them after a
   clean update. Configured recovery journals retain status events across
-  outages; coordination with future schedule mutations remains. Verify the
-  firmware's handling of schedules crossing UTC midnight before claiming
-  sunrise/sunset operation is correct.
+  outages. UTC schedule conversion and overnight transitions have automated
+  coverage. Solar-day selection uses the UTC date. Physical-board verification
+  remains open.
 - [ ] **PT-056 Sun times.** Move sun-time fetching and storage to the
   Controller/API; the parser requests needed sun-time data through its API.
   Keep a rolling 30 days from today, fetch only missing days, and retry failed
@@ -256,14 +263,16 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   do not monitor boards without enabled in-scope sensors (PAR-034).
   Progress: raw output resets the watchdog; live diagnostics exposes its
   status, and the Controller reconciles alerts while diagnostics is available.
-  Refreshing eligibility after configuration changes, including configured
-  tank sensors, and durable outage handling remain.
+  Configured tank sensors count toward eligibility during initialization.
+  Refreshing eligibility after configuration changes and durable outage handling remain.
 - [ ] **PT-059 Watering and tank configuration.** Support the documented
   commands and readings for explicitly configured watering and tank hardware,
   without inventing configuration or commands when no setting exists. The
   Controller supplies committed configuration; the website and mobile app do
-  not expose controls to populate it yet. The current plant plan excludes this
-  hardware and needs implementation and simulator tests before deployment.
+  not expose controls to populate it yet. Enabled tank sensors now initialize
+  from stored locations and calibrations, with PostgreSQL-to-simulator reading
+  persistence tested. Pump, valve, and watering configuration and physical-board
+  validation remain.
   The confirmed `pv` format intentionally omits the serial bus. It identifies
   the moisture sensor and valve actuator by their database IDs. The website
   will enable watering, after which `pe` turns it on for the Arduino.
@@ -302,8 +311,10 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   risk of confusing a late reply with a subsequent test for now; request IDs
   may be added later. The authenticated loopback endpoint returns `reply`,
   `boardError`, `timeout` (HTTP 504), or disconnect results. The Controller/API
-  has an ADMIN parser-test client and route, plus moisture and environmental
-  sensor test actions; other device-specific test actions remain.
+  has an ADMIN parser-test client and route, plus moisture, water-level, and
+  environmental sensor test actions; other device-specific test actions remain.
+  Direct moisture and water-level `cs` tests correlate errors by sensor type
+  and database ID.
   Environmental sensor replies and sensor errors match the first command
   argument (`s#`). Device test requests may carry an expected board ID, checked
   before and at the queued write; a same-name replacement is rejected. A

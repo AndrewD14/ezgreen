@@ -1,4 +1,4 @@
-import { messageKey, parseLegacyZoneInfo, parseMessage } from "../serial/serialProtocol.js";
+import { ENVIRONMENT_ERRORS, messageKey, parseLegacyTypedZoneInfo, parseLegacyZoneHeat, parseLegacyZoneInfo, parseMessage, type ErrorMessage } from "../serial/serialProtocol.js";
 import type { BoardType } from "../serial/boardType.js";
 import type { ConnectionRecord, ReadingRecord, UnparsedRecord } from "../sinks/sink.js";
 import { hasZoneIdentity, validMoistureCalibration, validPlantId } from "../sinks/sink.js";
@@ -37,6 +37,20 @@ function text(value: unknown): value is string
 function nonnegative(value: unknown): value is number
 {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function legacyTemperatureError(line: string): ErrorMessage | null
+{
+  if(line !== "E022" && line !== "E023") return null;
+  return { kind: "error", scope: "environment", code: line, description: ENVIRONMENT_ERRORS[line].description,
+    plant: null, pump: null, target: null, targetId: null, detail: null };
+}
+
+function legacyLightingError(line: string): ErrorMessage | null
+{
+  const message = parseMessage(line, "environment");
+  if(message.kind !== "error" || message.code !== "E027") return null;
+  return { ...message, description: "Sensor-based automatic lighting was disabled; set the zone to timer mode" };
 }
 
 export function decodeRecoveryEvent(serialized: string): RecoveryEvent
@@ -86,7 +100,8 @@ export function decodeRecoveryEvent(serialized: string): RecoveryEvent
       record.message.kind === "ready" && Object.keys(record.message).length === 1;
     const boardTypes: (BoardType | undefined)[] = [undefined, "plant", "environment", "window"];
     const expected = JSON.stringify(record.message);
-    const message = [...boardTypes.map((type) => parseMessage(line, type)), parseLegacyZoneInfo(line)]
+    const message = [...boardTypes.map((type) => parseMessage(line, type)), parseLegacyZoneInfo(line),
+      parseLegacyTypedZoneInfo(line), parseLegacyZoneHeat(line), legacyTemperatureError(line), legacyLightingError(line)]
       .find((candidate) => candidate !== null && (legacyCfgok
         ? candidate.kind === "configurationComplete"
         : JSON.stringify(candidate) === expected));

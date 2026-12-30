@@ -17,6 +17,22 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("Controller notification client", () =>
 {
+  it("reports plant sensor IDs separately from legacy plant numbers", async () =>
+  {
+    const sink = {
+      reading: vi.fn().mockResolvedValue(true),
+      unparsed: vi.fn(), connection: vi.fn(), close: vi.fn(),
+    };
+    const send = vi.fn();
+    const processor = new EventProcessor(sink, { send });
+    const message = parseMessage("P007;42");
+    expect(await processor.reading({ device: "board", key: messageKey(message), kind: message.kind,
+      line: "P007;42", message, receivedAt: new Date("2026-01-01T00:00:00Z") })).toBe(true);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      type: "alert", detail: expect.objectContaining({ code: "P007", plant: null, sensorId: 42 }),
+    }));
+  });
+
   it("does not duplicate notifications already handled by the Controller", async () =>
   {
     const outcome = { changed: true, notificationsHandled: true as const };

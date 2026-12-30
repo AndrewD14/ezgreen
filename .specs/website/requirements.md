@@ -86,7 +86,7 @@ implementation.
 | ID | Requirement | Acceptance condition |
 | --- | --- | --- |
 | WEB-020 | The dashboard shall display current temperature and humidity separately for each zone, with units and correct zone labels. Daily day and night averages over the last 30 days shall remain separate per zone, with correctly labelled lines in the grid/chart and expandable or collapsible zone history sections, viewed in seven-day windows. Prefer scrolling within the chart to move through history; if chart scrolling is not practical, provide Previous and Next buttons. | A user can identify each zone's current values and history without mistaking another zone's readings for its own. |
-| WEB-021 | Day and night shall be split by that date's stored sunrise and sunset. Where a date has no sun times, the split shall fall back to 06:00–18:00 local time, and those days shall be marked. | Each day's day and night averages match the sun times the boards were using. |
+| WEB-021 | Day and night shall be split by that UTC date's stored sunrise and sunset. Where a date has no sun times, the split shall fall back to 06:00–18:00 UTC, and those days shall be marked. | Each day's day and night averages match the sun times the boards were using. |
 | WEB-022 | The dashboard shall show today's sunrise and sunset and the current time. | A user can see today's daylight window at a glance. |
 | WEB-023 | The dashboard shall summarize anything needing attention: open alerts and board errors, disconnected boards, and plants out of their moisture range. | A user opening the site sees problems without visiting each page. |
 

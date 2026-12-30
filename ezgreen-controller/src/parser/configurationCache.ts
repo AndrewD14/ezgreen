@@ -3,7 +3,7 @@ import { loadBoardRegistry, type RegisteredBoard } from "./boardRegistry.ts";
 import { loadPlantConfiguration } from "./plantConfiguration.ts";
 import { loadEnvironmentConfiguration } from "./environmentHardware.ts";
 import { loadWindowConfiguration } from "./windowConfiguration.ts";
-import { localDay, type SunTimesSettings } from "../sun/sunTimes.ts";
+import { utcDay, type SunTimesSettings } from "../sun/sunTimes.ts";
 import { loadSchedulePlan, type BoardSchedulePlan } from "../sun/schedules.ts";
 
 export interface BoardConfigurationSnapshot
@@ -145,7 +145,7 @@ export class BoardConfigurationCache
     if(!board || !board.enabled || board.maintenanceDisabled) throw new Error("Board is unavailable");
     const cached = this.snapshots.get(boardId);
     if(cached && (board.type !== "environment" ||
-      (cached.plannedDay === localDay(now) && !this.needsSunRefresh.has(boardId))))
+      (cached.plannedDay === utcDay(now) && !this.needsSunRefresh.has(boardId))))
       return structuredClone(cached);
 
     try { return structuredClone(await this.reload(boardId, now)); }
@@ -160,7 +160,7 @@ export class BoardConfigurationCache
   async dailySchedules(boardId: string, now = new Date()): Promise<BoardSchedulePlan & { plannedDay: string }>
   {
     const plan = await loadSchedulePlan(this.pool, boardId, this.location, now, "daily");
-    return { ...plan, plannedDay: localDay(now) };
+    return { ...plan, plannedDay: utcDay(now) };
   }
 
   private invalidate(boardId: string): void
@@ -205,7 +205,7 @@ export class BoardConfigurationCache
 
   private async reload(boardId: string, now: Date): Promise<BoardConfigurationSnapshot>
   {
-    const day = localDay(now);
+    const day = utcDay(now);
     const current = this.pending.get(boardId);
     if(current?.day === day) return current.promise;
     const promise = this.build(boardId, now);
@@ -259,7 +259,7 @@ export class BoardConfigurationCache
       throw new Error("Board configuration changed during reload");
     const snapshot: BoardConfigurationSnapshot = {
       boardId, boardType: board.type, commands, notices, moistureIdentities, zoneIdentities,
-      plannedDay: localDay(now), staleSchedule: false,
+      plannedDay: utcDay(now), staleSchedule: false,
     };
     this.snapshots.set(boardId, snapshot);
     if(sunFallback) this.needsSunRefresh.add(boardId);

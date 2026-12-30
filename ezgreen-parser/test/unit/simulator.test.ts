@@ -55,6 +55,37 @@ describe("board simulator", () =>
     }
   });
 
+  it("uses the UTC clock command for simulated reading timestamps", async () =>
+  {
+    vi.stubEnv("TZ", "America/Los_Angeles");
+    const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 100000);
+    await simulator.start();
+    const socket = createConnection(simulator.boards[0].port, "127.0.0.1");
+    const lines: string[] = [];
+    const reader = createInterface({ input: socket });
+    reader.on("line", (line) => lines.push(line));
+    try
+    {
+      await once(socket, "connect");
+      const before = Date.now();
+      socket.write("ts;2026;6;15;23;59;50\naz;4\ncH;4;1\n");
+      await vi.waitFor(() => expect(lines).toHaveLength(5));
+      const reading = parseMessage(lines[4], "environment");
+      expect(reading).toMatchObject({ kind: "zoneHeat", zone: 4, stage: 1 });
+      if(reading.kind !== "zoneHeat") throw new Error("Missing heater reading");
+      expect(reading.timestamp).toBeGreaterThanOrEqual(Date.parse("2026-06-15T23:59:50Z") / 1000);
+      expect(reading.timestamp).toBeLessThanOrEqual(Date.parse("2026-06-15T23:59:50Z") / 1000 +
+        Math.ceil((Date.now() - before) / 1000));
+    }
+    finally
+    {
+      reader.close();
+      socket.destroy();
+      await simulator.stop();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("only reports manual environmental control for existing zones", async () =>
   {
     const simulator = new Simulator([{ name: "environment", type: "environment", port: 0 }], 0, 100000);
@@ -72,7 +103,7 @@ describe("board simulator", () =>
       expect(lines[5]).toBe("ok");
       expect(lines[6]).toMatch(/^zF;4;on;\d+$/);
       expect(lines[7]).toBe("ok");
-      expect(lines[8]).toMatch(/^zT;4;2;on;\d+$/);
+      expect(lines[8]).toMatch(/^zT;4;2;\d+$/);
       expect(lines[9]).toBe("ok");
       expect(lines[10]).toMatch(/^zH;4;off;\d+$/);
     }
@@ -99,7 +130,7 @@ describe("board simulator", () =>
       socket.write("sM;2;55;60\naz;2\nsC;2;80;75;78;73\nsH;2;65;70;60;65;2;30\n" +
         "sM;2;55;60\nsD;2;150\nzl;2;1000\nzt;2;2000\nsC;2;70;75;78;73\nsH;2;75;70;60;65;2;30\n");
       await vi.waitFor(() => expect(lines).toHaveLength(11));
-      expect(lines).toEqual(["ready", "E001;2", "ok", "ok", "ok", "ok", "ok", "ok", "ok", "E023", "E022"]);
+      expect(lines).toEqual(["ready", "E001;2", "ok", "ok", "ok", "ok", "ok", "ok", "ok", "E023;2", "E022;2"]);
       const state = simulator.boards[0].environmentZoneSettings();
       expect(state).toEqual([
         { zone: 2, type: "cooling", values: [80, 75, 78, 73] },
@@ -346,17 +377,18 @@ describe("board simulator", () =>
     {
       await once(socket, "connect");
       socket.write("re;1;2;8\npt;60\naW;4;1;2;5\nap;1;1;1;1;1.2;3.1;40;70\n" +
-        "pe;1;1\npv;1;10;20;2;3;4\nup;1;p;1;1;2;1.4;3.3;45;75\ndn\n");
+        "pe;1;1\npv;1;10;20;2;3;42\nup;1;p;1;1;2;1.4;3.3;45;75\ndn\n");
       await vi.waitFor(() => expect(lines).toContain("cfgok"));
       expect(lines.some((line) => line.startsWith("U101;"))).toBe(false);
       const state = simulator.boards[0].plantConfiguration();
       expect(state).toEqual({ intervalSeconds: 60, expanders: [{ serialBus: 1, board: 2, count: 8 }],
-        plants: [{ number: 1, watering: true, valve: { potSize: 10, plantType: 20, board: 2, relay: 3, pump: 4 } }] });
-      if(state.plants[0].valve) state.plants[0].valve.pump = 99;
-      expect(simulator.boards[0].plantConfiguration().plants[0].valve?.pump).toBe(4);
+        plants: [{ number: 1, watering: true, valve: { potSize: 10, plantType: 20, board: 2, relay: 3, actuatorId: 42 } }] });
+      if(state.plants[0].valve) state.plants[0].valve.actuatorId = 99;
+      expect(simulator.boards[0].plantConfiguration().plants[0].valve?.actuatorId).toBe(42);
       socket.write("pe;3;0\npv;2;1;1;1;1;4\npv;1;1;1;1;1;9\n");
-      await vi.waitFor(() => expect(lines).toEqual(expect.arrayContaining(["P001;3", "P018;2", "P003;9"])));
-      expect(simulator.boards[0].plantConfiguration().plants[0].valve?.pump).toBe(4);
+      await vi.waitFor(() => expect(lines).toEqual(expect.arrayContaining(["P001;3", "P018;2"])));
+      await vi.waitFor(() => expect(simulator.boards[0].plantConfiguration().plants[0].valve?.actuatorId).toBe(9));
+      expect(lines).not.toContain("P003;9");
     }
     finally
     {

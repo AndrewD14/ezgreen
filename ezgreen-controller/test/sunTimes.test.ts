@@ -7,7 +7,7 @@ describe("sun times", () =>
   beforeEach(() =>
   {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 0, 1, 12));
+    vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));
     vi.spyOn(console, "info").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
@@ -15,6 +15,7 @@ describe("sun times", () =>
   afterEach(() =>
   {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -22,6 +23,7 @@ describe("sun times", () =>
   function fakeDatabase()
   {
     const stored = new Set<string>();
+    const inserted: unknown[][] = [];
     const pool = new pg.Pool();
 
     vi.spyOn(pool, "query").mockImplementation(async (sql, params) =>
@@ -33,19 +35,20 @@ describe("sun times", () =>
       }
       if(sql.startsWith("INSERT"))
       {
+        inserted.push(params);
         stored.add(params[0]);
         return { rows: [] };
       }
       throw new Error("unexpected query");
     });
 
-    return { pool, stored };
+    return { pool, stored, inserted };
   }
 
   function response(date: string)
   {
     return new Response(JSON.stringify({ date, tzid: "UTC", utc_offset: "+00:00", sun_status: "normal",
-      sunrise: new Date(`${date}T06:00:00`).toISOString(), sunset: new Date(`${date}T18:00:00`).toISOString() }));
+      sunrise: `${date}T06:00:00Z`, sunset: `${date}T18:00:00Z` }));
   }
 
   it("requires both coordinates when sun-times fetching is configured", () =>
@@ -69,7 +72,7 @@ describe("sun times", () =>
     expect(await updater.sync()).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(30);
 
-    vi.setSystemTime(new Date(2026, 0, 2, 12));
+    vi.setSystemTime(new Date("2026-01-02T12:00:00Z"));
     expect(await updater.sync()).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(31);
     expect(stored.has("2026-01-31")).toBe(true);
@@ -94,6 +97,52 @@ describe("sun times", () =>
     expect(await updater.sync()).toBe(true);
     expect(stored.has("2026-01-01")).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("uses UTC dates and converts offset sun times across UTC midnight", async () =>
+  {
+    vi.stubEnv("TZ", "America/Los_Angeles");
+    vi.setSystemTime(new Date("2026-01-02T00:05:00Z"));
+    const { pool, inserted } = fakeDatabase();
+    const fetchMock = vi.fn(async (_url: URL) => new Response(JSON.stringify({
+      date: "2026-01-02", tzid: "test", utc_offset: "-05:00", sun_status: "normal",
+      sunrise: "2026-01-02T06:00:00-05:00", sunset: "2026-01-02T20:00:00-05:00",
+    })));
+    vi.stubGlobal("fetch", fetchMock);
+    const updater = new SunTimesUpdater(pool, { lat: 0, lng: 0 }, { daysAhead: 1 });
+    expect(await updater.sync()).toBe(true);
+    expect(fetchMock.mock.calls[0][0].searchParams.get("date")).toBe("2026-01-02");
+    expect(inserted[0][0]).toBe("2026-01-02");
+    expect(inserted[0][6]).toEqual(new Date("2026-01-02T11:00:00Z"));
+    expect(inserted[0][7]).toEqual(new Date("2026-01-03T01:00:00Z"));
+  });
+
+  it("refreshes the rolling interval after UTC midnight", async () =>
+  {
+    vi.stubEnv("TZ", "America/Los_Angeles");
+    vi.setSystemTime(new Date("2026-01-01T23:59:00Z"));
+    const { pool } = fakeDatabase();
+    const fetchMock = vi.fn(async (url: URL) => response(url.searchParams.get("date")!));
+    vi.stubGlobal("fetch", fetchMock);
+    const updater = new SunTimesUpdater(pool, { lat: 0, lng: 0 }, { daysAhead: 1 });
+    await updater.start();
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0].searchParams.get("date")).toBe("2026-01-02");
+    await updater.stop();
+  });
+
+  it("rejects sun timestamps without an explicit UTC offset", async () =>
+  {
+    const { pool, stored } = fakeDatabase();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      date: "2026-01-01", sun_status: "normal", sunrise: "2026-01-01T06:00:00",
+      sunset: "2026-01-01T18:00:00",
+    }))));
+    expect(await new SunTimesUpdater(pool, { lat: 0, lng: 0 }, { daysAhead: 1 }).sync()).toBe(false);
+    expect(stored.size).toBe(0);
   });
 
   it("retries invalid normal sun times instead of storing them", async () =>

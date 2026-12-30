@@ -44,7 +44,7 @@ import { claimWindowAutomaticTransitions, finishWindowAutomaticTransition,
   reserveDeferredWindowTransition } from "../src/windowSchedule.ts";
 import { WindowAutomaticMonitor } from "../src/windowAutomatic.ts";
 import { TopicHub } from "../src/topics.ts";
-import { localDay } from "../src/sun/sunTimes.ts";
+import { utcDay } from "../src/sun/sunTimes.ts";
 
 const enabled = process.env.RUN_DATABASE_INTEGRATION === "1";
 const controllerRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -1038,8 +1038,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const cases = [
         { board: "state-env", line: "zF;3;on;10" },
         { board: "state-env", line: "zH;3;off;11" },
-        { board: "state-env", line: "zT;3;2;on;12" },
-        { board: "state-env", line: "zT;3;off;13" },
+        { board: "state-env", line: "zT;3;2;12" },
+        { board: "state-env", line: "zT;3;0;13" },
         { board: "state-window", line: "wc;f;o;14" },
         { board: "state-window", line: "wc;1;0;1;0;1;0" },
       ];
@@ -1120,8 +1120,8 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
         VALUES ('parser-alert-window', 'window', 'parser-alert-window-port', 1000000)`);
       for(const [board, line, type, category] of [
-        ["parser-alert-environment", "E022", "environment", "temperature"],
-        ["parser-alert-environment", "E023", "environment", "temperature"],
+        ["parser-alert-environment", "E022;1", "environment", "temperature"],
+        ["parser-alert-environment", "E023;1", "environment", "temperature"],
         ["parser-alert-window", "W001", "window", "windows"],
       ] as const)
       {
@@ -1129,8 +1129,14 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         expect(await processor.reading({ device: board, key: messageKey(error),
           kind: error.kind, line, message: error, receivedAt: new Date() }, randomUUID())).toBe(true);
         await vi.waitFor(async () => expect((await pool.query(`SELECT category FROM alerts
-          WHERE parser_error_source->>'board' = $1 AND parser_error_source->>'code' = $2`, [board, line])).rows)
+          WHERE parser_error_source->>'board' = $1 AND parser_error_source->>'code' = $2`, [board, line.split(";")[0]])).rows)
           .toEqual([{ category }]));
+        if(type === "environment")
+          expect((await pool.query(`SELECT parser_error_source FROM alerts
+            WHERE parser_error_source->>'board' = $1 AND parser_error_source->>'code' = $2`,
+          [board, line.split(";")[0]])).rows[0].parser_error_source).toMatchObject({
+            target: "zone", targetId: 1, targetIdIsDatabaseId: true,
+          });
       }
     }
     finally { await app.close(); }
@@ -2127,10 +2133,12 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const devices = await pool.query(`INSERT INTO devices (name, device_type, board_id, assigned_plant_id)
         VALUES ('sensor-test-assigned', 'moisture_sensor', $1, $2),
           ('sensor-test-unassigned', 'moisture_sensor', $1, NULL),
-          ('sensor-test-deferred', 'water_level_sensor', $1, NULL),
+          ('sensor-test-water', 'water_level_sensor', $1, NULL),
+          ('sensor-test-deferred', 'water_pump', $1, NULL),
           ('sensor-test-no-board', 'moisture_sensor', NULL, NULL) RETURNING id, name`, [board, plant]);
       const id = (name: string) => devices.rows.find((row) => row.name === name).id;
       const sensor = id("sensor-test-assigned");
+      const water = id("sensor-test-water");
       await pool.query("UPDATE devices SET serial_bus = 1, expander_board = 2, port = 3 WHERE id = $1", [sensor]);
       const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": adminUser };
       const send = (deviceId: string, extra: object = {}) => app.inject({
@@ -2177,6 +2185,16 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await send(sensor)).json()).toEqual(response.body);
       expect(forwarded).toEqual([{ secret: parserSecret, board: "sensor-test-board",
         command: `sp;${Number(sensor)}`, boardId: board, plantId: plant }]);
+      expect((await send(water)).json().error.code).toBe("invalid-assignment");
+      await pool.query("UPDATE devices SET serial_bus = 4, expander_board = 5, port = 6 WHERE id = $1", [water]);
+      expect((await send(water, { payload: { measurement: "temperature" } })).statusCode).toBe(400);
+      await pool.query("UPDATE boards SET board_type = 'window' WHERE id = $1", [board]);
+      expect((await send(water)).json().error.code).toBe("invalid-assignment");
+      await pool.query("UPDATE boards SET board_type = 'plant' WHERE id = $1", [board]);
+      response = { status: 200, body: { status: "reply", message: { kind: "sensorTest", sensor: Number(water), value: 7.25 } } };
+      expect((await send(water)).json()).toEqual(response.body);
+      expect(forwarded.at(-1)).toEqual({ secret: parserSecret, board: "sensor-test-board",
+        command: `cs;w;4;5;6;${water}`, boardId: board });
       for(const result of [
         { status: 422, body: { status: "boardError", message: { kind: "error", code: "P007" } } },
         { status: 504, body: { status: "timeout" } },
@@ -2719,7 +2737,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
         VALUES ('claim-window', 'window', 'claim-window-port', 1000000) RETURNING id`)).rows[0].id;
       const now = new Date();
-      const dayStart = (now.getHours() * 60 + now.getMinutes() + 1438) % 1440;
+      const dayStart = (now.getUTCHours() * 60 + now.getUTCMinutes() + 1438) % 1440;
       const temperature = { zone: zoneProtocolId, zoneId: zone, dayStart, nightStart: (dayStart + 720) % 1440 };
       const observedAt = new Date(now.getTime() - 24 * 60 * 60 * 1000);
       const transition = latestTemperatureTransition(temperature, observedAt, now);
@@ -2820,7 +2838,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
         VALUES ('monitor-window', 'window', 'monitor-window-port', 1000000) RETURNING id`)).rows[0].id;
       const now = new Date();
-      const dayStart = (now.getHours() * 60 + now.getMinutes() + 1438) % 1440;
+      const dayStart = (now.getUTCHours() * 60 + now.getUTCMinutes() + 1438) % 1440;
       const temperature = { zone: zoneProtocolId, zoneId: zone, dayStart, nightStart: (dayStart + 720) % 1440 };
       const observedAt = new Date(now.getTime() - 24 * 60 * 60 * 1000);
       const transition = latestTemperatureTransition(temperature, observedAt, now);
@@ -3001,7 +3019,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
         VALUES ('scheduler-sim-window', 'window', 'scheduler-sim-window-port', 1000000) RETURNING id`)).rows[0].id;
       const now = new Date();
-      const dayStart = (now.getHours() * 60 + now.getMinutes() + 1438) % 1440;
+      const dayStart = (now.getUTCHours() * 60 + now.getUTCMinutes() + 1438) % 1440;
       const temperature = { zone: zoneProtocolId, zoneId: zone, dayStart, nightStart: (dayStart + 720) % 1440 };
       const observedAt = new Date(now.getTime() - 24 * 60 * 60 * 1000);
       const transition = latestTemperatureTransition(temperature, observedAt, now);
@@ -3011,7 +3029,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         VALUES ($1, $2, true, $3)`, [board, zone, earlier]);
       await pool.query(`INSERT INTO window_settings (board_id, position, automatic_open, automatic_close,
         open_temperature, close_temperature, updated_at) VALUES ($1, 'front', false, false, 80, 70, $2)`, [board, earlier]);
-      const plannedDay = localDay(now);
+      const plannedDay = utcDay(now);
       const command = `Tt;${zoneProtocolId};${Math.floor(dayStart / 60)};${dayStart % 60};${Math.floor(temperature.nightStart / 60)};${temperature.nightStart % 60}\n`;
       collector = new Collector({
         simulatorEnabled: true, discoveryIntervalMs: 100000,
@@ -3406,12 +3424,13 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       (name, device_type, board_id, device_number, assigned_zone_id, sensor_model, serial_bus, expander_board, port)
       VALUES ('zone-auto-humidity', 'humidity_temperature_sensor', $1, 2, $2, 'dht22', 1, 1, 2) RETURNING id`, [board, zone])).rows[0].id;
     const sensorProtocolId = Number(sensorId);
-    const today = localDay(new Date());
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
+    const today = utcDay(new Date());
+    const timeZone = "UTC";
+    const sunTimes = await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
       VALUES ($1::date, 41.654321, -72.654321, $2, '+00:00', 'normal',
         ($1::date::timestamp + interval '6 hours 15 minutes') AT TIME ZONE $2,
-        ($1::date::timestamp + interval '18 hours 25 minutes') AT TIME ZONE $2, '{}')`, [today, timeZone]);
+        ($1::date::timestamp + interval '18 hours 25 minutes') AT TIME ZONE $2, '{}')
+      RETURNING sunrise, sunset`, [today, timeZone]);
     const cache = new BoardConfigurationCache(pool, { lat: 41.654321, lng: -72.654321 }, () => {});
     const collector = new Collector({
       simulatorEnabled: true, discoveryIntervalMs: 100000,
@@ -3539,7 +3558,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await schedule(zone, { type: "humidity", mode: "manual",
         dayStart: "07:10", nightStart: "20:15" })).statusCode).toBe(200);
       expect((await schedule(zone, { type: "humidity", mode: "automatic" })).statusCode).toBe(200);
-      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`Ht;${zoneProtocolId};6;15;18;25`);
+      const { sunrise, sunset } = sunTimes.rows[0] as { sunrise: Date; sunset: Date };
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line)
+        .toBe(`Ht;${zoneProtocolId};${sunrise.getUTCHours()};${sunrise.getUTCMinutes()};${sunset.getUTCHours()};${sunset.getUTCMinutes()}`);
       expect((await pool.query(`SELECT mode, manual_day_start::text AS day, manual_night_start::text AS night
         FROM zone_schedules WHERE zone_id = $1 AND schedule_type = 'humidity'`, [zone])).rows)
         .toEqual([{ mode: "automatic", day: "07:10:00", night: "20:15:00" }]);
@@ -4660,7 +4681,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await app.inject({ method: "GET", url, headers })).json()).toMatchObject({
         status: "missing", sunrise: null, sunset: null,
       });
-      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const timeZone = "UTC";
       const inserted = await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
         SELECT (now() AT TIME ZONE $1)::date, 41.564321, -71.765432, $1, 'test', 'normal',
           ((now() AT TIME ZONE $1)::date::timestamp + interval '6 hours') AT TIME ZONE $1,
@@ -4927,9 +4948,10 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         RETURNING id, name`);
       const zone = zones.rows.find((row) => row.name === "climate-zone").id;
       const other = zones.rows.find((row) => row.name === "other-climate-zone").id;
-      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const timeZone = "UTC";
       const yesterday = (await pool.query(`SELECT to_char((now() AT TIME ZONE $1)::date - 1, 'YYYY-MM-DD') AS day`, [timeZone])).rows[0].day;
       const fallbackDay = (await pool.query(`SELECT to_char((now() AT TIME ZONE $1)::date - 2, 'YYYY-MM-DD') AS day`, [timeZone])).rows[0].day;
+      const overnightDay = (await pool.query(`SELECT to_char((now() AT TIME ZONE $1)::date - 3, 'YYYY-MM-DD') AS day`, [timeZone])).rows[0].day;
       await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
         VALUES ($1::date, 41.1249, -72.5678, $2, '+00:00', 'normal',
           ($1::date::timestamp + interval '7 hours') AT TIME ZONE $2,
@@ -4938,6 +4960,10 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         VALUES ($1::date, 1, 2, $2, '+00:00', 'normal',
           ($1::date::timestamp + interval '8 hours') AT TIME ZONE $2,
           ($1::date::timestamp + interval '20 hours') AT TIME ZONE $2, '{}')`, [fallbackDay, timeZone]);
+      await pool.query(`INSERT INTO sun_times (day, lat, lng, tzid, utc_offset, sun_status, sunrise, sunset, raw)
+        VALUES ($1::date, 41.1249, -72.5678, 'UTC', '+00:00', 'normal',
+          ($1::date::timestamp + interval '11 hours') AT TIME ZONE 'UTC',
+          ($1::date::timestamp + interval '25 hours') AT TIME ZONE 'UTC', '{}')`, [overnightDay]);
       for(const table of ["temperature", "humidity"])
       {
         await pool.query(`INSERT INTO ${table} (device, zone, zone_id, value, device_time, received_at)
@@ -4952,6 +4978,12 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
             ('climate-board', 1, $1, 99, 9, now() + interval '1 day'),
             ('climate-board', 1, $1, 99, 10, now() - interval '40 days')`,
         [zone, other, yesterday, timeZone, fallbackDay]);
+        await pool.query(`INSERT INTO ${table} (device, zone, zone_id, value, device_time, received_at)
+          VALUES ('climate-board', 1, $1, 20, 1, ($2::date::timestamp + interval '30 minutes') AT TIME ZONE 'UTC'),
+            ('climate-board', 1, $1, 10, 2, ($2::date::timestamp + interval '1 hour') AT TIME ZONE 'UTC'),
+            ('climate-board', 1, $1, 30, 3, ($2::date::timestamp + interval '10 hours 59 minutes') AT TIME ZONE 'UTC'),
+            ('climate-board', 1, $1, 40, 4, ($2::date::timestamp + interval '11 hours') AT TIME ZONE 'UTC')`,
+        [zone, overnightDay]);
       }
       const url = `/internal/zones/${zone}/climate-history`;
       const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": user };
@@ -4967,6 +4999,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       }));
       expect(result.days.find((day: { day: string }) => day.day === fallbackDay)).toEqual(expect.objectContaining({
         fallback: true, temperature: { day: 60, night: 80 }, humidity: { day: 60, night: 80 },
+      }));
+      expect(result.days.find((day: { day: string }) => day.day === overnightDay)).toEqual(expect.objectContaining({
+        fallback: false, temperature: { day: 30, night: 20 }, humidity: { day: 30, night: 20 },
       }));
       expect(result.days.at(-1)).toEqual(expect.objectContaining({
         temperature: { day: null, night: null }, humidity: { day: null, night: null },

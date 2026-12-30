@@ -52,7 +52,7 @@ function protocolSensorId(id: string): number
 {
   const value = Number(id);
   if(!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(value))
-    throw new Error(`Moisture sensor ID ${id} cannot be represented by the serial protocol`);
+    throw new Error(`Sensor ID ${id} cannot be represented by the serial protocol`);
   return value;
 }
 
@@ -86,8 +86,10 @@ export async function loadPlantConfiguration(pool: pg.Pool, boardId: string): Pr
       SELECT id::text AS id, name, device_type, board_id, serial_bus, expander_board, port,
              calibration_low, calibration_high, assigned_plant_id, enabled
       FROM devices
-      WHERE deleted_at IS NULL AND device_type = 'moisture_sensor' AND (
-        board_id = $1 OR assigned_plant_id IN (SELECT id FROM plants WHERE board_id = $1 AND deleted_at IS NULL)
+      WHERE deleted_at IS NULL AND (
+        (board_id = $1 AND device_type IN ('moisture_sensor', 'water_level_sensor'))
+        OR (device_type = 'moisture_sensor' AND assigned_plant_id IN
+          (SELECT id FROM plants WHERE board_id = $1 AND deleted_at IS NULL))
       )
       ORDER BY id
     `, [boardId]);
@@ -100,6 +102,14 @@ export async function loadPlantConfiguration(pool: pg.Pool, boardId: string): Pr
     if(board.plant_read_interval_seconds !== null)
     {
       plan.commands.push(formatCommand("plant.interval", board.plant_read_interval_seconds));
+    }
+    for(const sensor of devices.rows.filter((device) =>
+      device.device_type === "water_level_sensor" && device.enabled && device.board_id === boardId))
+    {
+      plan.commands.push(formatCommand("plant.addWaterLevelSensor", protocolSensorId(sensor.id),
+        required(sensor.serial_bus, `${sensor.name} serial bus`), required(sensor.expander_board, `${sensor.name} expander`),
+        required(sensor.port, `${sensor.name} port`), required(sensor.calibration_low, `${sensor.name} empty calibration`),
+        required(sensor.calibration_high, `${sensor.name} full calibration`)));
     }
     for(const plant of plants.rows)
     {

@@ -87,10 +87,10 @@ day so a refresh that adds a new day keeps "latest" on latest. Card contents:
   marked `*` with a footnote.
 - "No readings in the last 30 days." when the whole series is empty.
 
-**Day/night rule.** Readings are zone rows (`zone IS NOT NULL`) bucketed into local calendar days using the
-server's time zone. For each day the daylight window is `sunrise..sunset` from the latest `sun_times` row for that
-date; if there is none, **06:00–18:00 local**. "Night" is the remainder of that calendar day (before sunrise and
-after sunset). Per-day values are plain averages of zone readings in the window. `current` = mean of each zone's
+**Day/night rule.** Readings are zone rows (`zone IS NOT NULL`) bucketed into UTC calendar days. For each day
+the daylight window uses the UTC `sunrise..sunset` from the `sun_times` row for that
+date; if there is none, **06:00–18:00 UTC**. A window whose end precedes its start crosses midnight.
+"Night" is the remainder of that UTC day. Per-day values are plain averages of zone readings in the window. `current` = mean of each zone's
 latest reading among zones that reported in the last 24 h. Window averages are computed client-side from the
 visible days. Implemented in one SQL statement (`generate_series` of days → `LEFT JOIN LATERAL sun_times` →
 `FILTER`ed averages); partial indexes `<table>_zone_received_at_idx` support the time-range scan.
@@ -239,7 +239,7 @@ Arduino --serial--> ezgreen-parser --INSERT--> Postgres <--SELECT-- Next server 
 - `WsSink` hosts the WebSocket server (default port 8765). On connect it sends the full device list.
 - `SunTimesUpdater` (`src/sun/sunTimes.ts`) fills `sun_times` for today + 29 days from
   `https://api.sunrise-sunset.org/v2` when `LATITUDE` / `LONGITUDE` are set. Runs at startup and a minute after
-  local midnight; fetches only missing days, 5 requests per batch with a 2s pause, honours `Retry-After` on 429,
+  UTC midnight; fetches only missing days, 5 requests per batch with a 2s pause, honours `Retry-After` on 429,
   retries in an hour if any day failed. Rows are keyed `(day, lat, lng)` with the env coordinates; old rows are
   never deleted. The web UI must show a visible attribution link to sunrise-sunset.org wherever this data appears.
 - Wire protocol (`ezgreen-parser/src/ws/protocol.ts`, mirrored verbatim in
