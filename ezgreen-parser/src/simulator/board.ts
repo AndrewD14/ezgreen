@@ -447,6 +447,22 @@ export class SimulatedBoard
           board: numberArg(command, 3), relay: numberArg(command, 4), actuatorId: numberArg(command, 5) };
         break;
       }
+      case "plant.updateValve":
+      {
+        const plant = this.plants.get(numberArg(command, 0));
+        if(!plant?.valve) this.output(`U101;${line}`);
+        else plant.valve = { ...plant.valve, potSize: numberArg(command, 1), plantType: numberArg(command, 2),
+          board: numberArg(command, 3), relay: numberArg(command, 4) };
+        break;
+      }
+      case "plant.removeValve":
+      {
+        const id = numberArg(command, 0);
+        const plant = [...this.plants.values()].find((item) => item.valve?.actuatorId === id);
+        if(!plant) this.output(`U101;${line}`);
+        else plant.valve = null;
+        break;
+      }
       case "plant.updatePump":
       {
         const id = numberArg(command, 0);

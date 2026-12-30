@@ -389,6 +389,11 @@ describe("board simulator", () =>
       await vi.waitFor(() => expect(lines).toEqual(expect.arrayContaining(["P001;3", "P018;2"])));
       await vi.waitFor(() => expect(simulator.boards[0].plantConfiguration().plants[0].valve?.actuatorId).toBe(9));
       expect(lines).not.toContain("P003;9");
+      socket.write("up;1;v;8;7;6;5\n");
+      await vi.waitFor(() => expect(simulator.boards[0].plantConfiguration().plants[0].valve)
+        .toEqual({ potSize: 8, plantType: 7, board: 6, relay: 5, actuatorId: 9 }));
+      socket.write("rd;v;9\n");
+      await vi.waitFor(() => expect(simulator.boards[0].plantConfiguration().plants[0].valve).toBeNull());
     }
     finally
     {

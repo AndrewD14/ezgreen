@@ -149,8 +149,10 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   The simulator retains `aw` calibration fields and answers `di;w`; broader
   reconciliation with the updated protocol and physical boards remains.
   Plant relay expander counts, read interval, watering flags, and valve actuator
-  IDs are retained by the simulator. Pump assignments can be updated and
-  reported for configured plants and pumps.
+  IDs are retained by the simulator. Configured valves can be updated by
+  sensor ID and removed by actuator ID. Pump assignments can be updated and
+  reported for configured plants and pumps. Missing-valve update/removal
+  responses remain unsupported rather than being treated as hardware behavior.
   Environmental temperature, humidity, and lighting schedules are retained
   per zone and removed with their zone or when the board reconnects.
   Per-zone automatic cooling, heating, humidity, and lighting flags are
@@ -284,8 +286,11 @@ Controller-owned outage recovery remain under CT-026 and CT-025.
   initialization plan that omits an explicit watering-disable command for
   any configured plant. The guarded live plant-add operation also waits for
   the disable acknowledgement before reporting success; a failure leaves the
-  physical outcome unconfirmed.
-  Direct watering controls and physical-board validation remain.
+  physical outcome unconfirmed. Guarded live watering writes require the
+  initialized board and plant identity; enabling also requires unchanged,
+  complete initialized pump and valve configuration. Uncertain changes are
+  inhibited from reconnect enablement by the Controller's persistent pending
+  flag. Physical-board validation and client controls remain.
   The confirmed `pv` format intentionally omits the serial bus. It identifies
   the moisture sensor and valve actuator by their database IDs. The website
   will enable watering, after which `pe` turns it on for the Arduino.
