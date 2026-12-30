@@ -1761,12 +1761,9 @@ function deferredWateringCommand(command: ParsedCommand): boolean
     case "plant.removeValve":
     case "plant.removeWaterLevelSensor":
     case "plant.removePump":
-    case "plant.readWaterLevel":
     case "plant.updateValve":
     case "plant.updatePump":
       return true;
-    case "plant.deviceInfo":
-      return ["v", "V", "w", "W"].includes(String(command.args[0]));
     default:
       return false;
   }
@@ -1817,7 +1814,7 @@ function testReplyMatcher(command: ParsedCommand): ((message: ParsedMessage) => 
         ? { p: "plantSettings", s: "plantSensor", v: "plantValve", V: "plantPumpAssignment", w: "waterLevelSensor", W: "waterPump" }
         : { F: "fan", H: "humidifier", h: "humidityTempSensor", L: "light", l: "luminositySensor", T: "heater", z: "zone" };
       const target: Record<string, string> = {
-        plantSettings: "plant", plantSensor: "plant", plantValve: "plant", plantPumpAssignment: "pump",
+        plantSettings: "plant", plantSensor: "plant", plantPumpAssignment: "plant",
         waterLevelSensor: "waterLevelSensor", waterPump: "pump", fan: "fan", humidifier: "humidifier",
         humidityTempSensor: "humidityTempSensor", light: "light", luminositySensor: "luminositySensor",
         heater: "heater", zone: "zone",
@@ -1826,7 +1823,8 @@ function testReplyMatcher(command: ParsedCommand): ((message: ParsedMessage) => 
       if(!device) return null;
       responseKey = `deviceInfo:${device}:${second}`;
       errorMatches = (error) => error.target === target[device] && error.targetId === second ||
-        (target[device] === "plant" && error.plant === second);
+        (target[device] === "plant" && error.scope === "plant" && error.plant === second) ||
+        (device === "waterPump" && error.scope === "plant" && error.pump === second);
       break;
     }
     default: return null;

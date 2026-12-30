@@ -1258,7 +1258,7 @@ describe("simulator transport", () =>
     }
   });
 
-  it("rejects deferred watering and tank commands while allowing soil-moisture tests", async () =>
+  it("rejects physical watering controls while allowing read-only device tests", async () =>
   {
     const server = createServer();
     server.listen(0, "127.0.0.1");
@@ -1279,8 +1279,6 @@ describe("simulator transport", () =>
       peer!.on("data", received);
       for(const command of ["aw;1;1;2;3;1;2", "aW;1;1;2;3", "pe;1;1", "pv;1;1;1;1;1;1", "ca;1;2;3;o"])
         await expect(collector.command("board", command)).rejects.toMatchObject({ code: "unavailable" });
-      for(const command of ["sw;1", "di;w;1", "di;W;1", "di;v;1", "di;V;1"])
-        await expect(collector.test("board", command)).rejects.toMatchObject({ code: "unavailable" });
       await expect(collector.send("board", "pe;01;1")).rejects.toMatchObject({ code: "invalid-command" });
       expect(received).not.toHaveBeenCalled();
       const written = once(peer!, "data");
@@ -1288,6 +1286,27 @@ describe("simulator transport", () =>
       await written;
       peer!.write("ok\npm;1;225;0;42\n");
       await expect(test).resolves.toMatchObject({ status: "reply", message: { kind: "plantMoisture" } });
+      for(const [command, response, kind] of [
+        ["sw;1", "gw;1;725;42", "waterLevel"],
+        ["di;w;1", "dl;1;1;2;3;100;200", "deviceInfo"],
+        ["di;W;1", "dW;1;1;2;3", "deviceInfo"],
+        ["di;v;1", "dv;1;1;2;3;4;5", "deviceInfo"],
+        ["di;V;1", "dw;1;2", "deviceInfo"],
+      ])
+      {
+        const request = collector.test("board", command);
+        await once(peer!, "data");
+        peer!.write(`ok\n${response}\n`);
+        await expect(request).resolves.toMatchObject({ status: "reply", message: { kind } });
+      }
+      for(const [command, code, field] of [["sw;1", "P002", "targetId"], ["di;w;1", "P002", "targetId"],
+        ["di;W;1", "P003", "pump"], ["di;V;1", "P001", "plant"]])
+      {
+        const request = collector.test("board", command);
+        await once(peer!, "data");
+        peer!.write(`ok\n${code};2\n${code};1\n`);
+        await expect(request).resolves.toMatchObject({ status: "boardError", message: { code, [field]: 1 } });
+      }
     }
     finally
     {
