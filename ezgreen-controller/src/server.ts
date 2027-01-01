@@ -12,7 +12,8 @@ import { ParserRequestError, requestParserTest, sendParserCommand, sendParserSch
   addParserPlant, removeParserPlant, setParserMaintenance, setParserWindowMode, moveParserWindow, setParserWatering, resyncParserBoard,
   type ParserTestResult, type PlantWateringSetup } from "./parserClient.ts";
 import { TopicHub } from "./topics.ts";
-import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, storeBoardAlert } from "./parserBoardAlert.ts";
+import { BoardErrorNotStored, boardAlert, boardAlertTopics, NotificationConflict, parserOperationalAlert,
+  storeBoardAlert, storeParserOperationalAlert } from "./parserBoardAlert.ts";
 import { InitializationBoardNotFound, initializationNotification } from "./parserInitialization.ts";
 import { DailyScheduleBoardNotFound, dailyScheduleNotification } from "./parserDailySchedule.ts";
 import { reconcileConfigurationAlerts } from "./configurationAlerts.ts";
@@ -116,13 +117,32 @@ interface PlantStoredMoisture
 interface PlantCurrentRow
 {
   id: string;
+  name: string;
+  imageUrl: string | null;
   boardId: string | null;
   boardName: string | null;
+  recordedBoard: string;
   plantNumber: number;
+  createdAt: Date;
+  deletedAt: Date | null;
+  moistureLow: number | null;
+  moistureHigh: number | null;
+  wateringEnabled: boolean;
+  wateringSyncPending: boolean;
+  potSize: number | null;
+  plantType: number | null;
+  legacySensorId: string | null;
   boardDisabled: boolean;
-  sensor: { id: string; enabled: boolean; hardwareUnassigned: boolean } | null;
+  connectionState: null;
+  sensor: {
+    id: string; name: string; boardId: string; enabled: boolean; serialBus: number | null;
+    expanderBoard: number | null; port: number | null; hardwareUnassigned: boolean;
+    calibrationLow: number | null; calibrationHigh: number | null;
+  } | null;
+  valve: { id: string; name: string; boardId: string | null; enabled: boolean } | null;
+  pump: { id: string; name: string; boardId: string | null; enabled: boolean } | null;
   lastStoredMoisture: PlantStoredMoisture | null;
-  [key: string]: unknown;
+  error: { id: string; code: string; description: string; receivedAt: string } | null;
 }
 
 function plantReadingStatus(row: PlantCurrentRow, boards: ParserSnapshot["boards"] | null):
@@ -160,6 +180,26 @@ function plantReadingStatus(row: PlantCurrentRow, boards: ParserSnapshot["boards
     Math.fround(calibration.dry) !== Math.fround(reading.calibrationDry) ||
     Math.fround(calibration.wet) !== Math.fround(reading.calibrationWet)) return unknown;
   return { live: true, lastObservedAt: current.receivedAt, stale: Date.now() - observedAt > 86400000 };
+}
+
+function plantCurrentView(row: PlantCurrentRow, boards: ParserSnapshot["boards"] | null)
+{
+  const status = plantReadingStatus(row, boards);
+  const reading = row.lastStoredMoisture;
+  const freshness = status.lastObservedAt ?? reading?.receivedAt ?? null;
+  const freshnessTime = freshness === null ? Number.NaN : Date.parse(freshness);
+  const flags = {
+    boardError: row.error !== null,
+    noSensor: row.sensor === null && row.legacySensorId === null,
+    sensorDisabled: row.sensor !== null && !row.sensor.enabled,
+    noReading: reading === null,
+    staleReading: reading !== null && Number.isFinite(freshnessTime) && Date.now() - freshnessTime > 86400000,
+  };
+  if(!reading) return { ...row, flags };
+  const { calibrationDry: _dry, calibrationWet: _wet, ...visibleReading } = reading;
+  const inRange = reading.moisturePercent === null || row.moistureLow === null || row.moistureHigh === null
+    ? null : reading.moisturePercent >= row.moistureLow && reading.moisturePercent <= row.moistureHigh;
+  return { ...row, flags, lastStoredMoisture: { ...visibleReading, ...status, inRange } };
 }
 
 function zoneReadingLive(
@@ -434,9 +474,15 @@ function validParserNotificationEnvelope(value: unknown): boolean
     !text(event.board) || !text(event.kind) || typeof event.key !== "string" || !isRecord(event.item)) return false;
   const item = event.item;
   if(event.kind === "connection")
-    return (item.event === "connected" || item.event === "disconnected") && typeof item.path === "string";
-  if(event.kind === "unparsed") return typeof item.reason === "string" && typeof item.path === "string";
-  return item.kind === event.kind;
+    return (item.event === "connected" || item.event === "disconnected") && text(item.path) &&
+      event.key === item.event && Object.keys(item).every((key) => ["event", "path"].includes(key));
+  if(event.kind === "unparsed")
+    return text(item.reason) && text(item.path) && event.key === "diagnostic" &&
+      Object.keys(item).every((key) => ["reason", "path"].includes(key));
+  const supportedKind = event.kind === "plantMoisture" || event.kind === "waterLevel" ||
+    event.kind === "defaultConfiguration" || event.kind === "configurationComplete" || event.kind === "ready" ||
+    isEnvironmentReadingKind(event.kind) || isStateKind(event.kind);
+  return supportedKind && item.kind === event.kind;
 }
 
 async function publishStoredChange(
@@ -766,6 +812,27 @@ export async function createServer(
         return reply;
       }
     }
+    if(isRecord(request.body) && request.body.type === "alert")
+    {
+      const event = parserOperationalAlert(request.body);
+      if(!event)
+        return reply.code(400).send({ error: { code: "validation", message: "Invalid parser alert notification" } });
+      try
+      {
+        const alertId = await storeParserOperationalAlert(pool, event);
+        if(alertId)
+          void topicHub.publish(["alert"], alertId).catch((error: unknown) =>
+            request.log.error({ err: error }, "Failed to publish parser alert refresh"));
+        return { accepted: true };
+      }
+      catch(error)
+      {
+        if(error instanceof NotificationConflict)
+          return reply.code(409).send({ error: { code: "conflict", message: "Notification ID was already used" } });
+        await databaseFailure(request, reply, error);
+        return reply;
+      }
+    }
     if(isRecord(request.body) && request.body.type === "status" &&
       (request.body.component === "initialization" || request.body.component === "dailySchedule"))
     {
@@ -978,7 +1045,19 @@ export async function createServer(
       return reply.code(503).send({ error: { code: "parser", message: "Parser diagnostics are not configured" } });
     try
     {
-      return await readParserDiagnostics(parserDiagnostics.url, parserDiagnostics.secret);
+      const snapshot = await readParserDiagnostics(parserDiagnostics.url, parserDiagnostics.secret);
+      let databaseState: "connected" | "unavailable";
+      try
+      {
+        await pool.query("SELECT 1");
+        databaseState = "connected";
+      }
+      catch(error)
+      {
+        request.log.warn({ code: databaseErrorCode(error) }, "Controller database health check failed");
+        databaseState = "unavailable";
+      }
+      return { ...snapshot, databaseState };
     }
     catch(error)
     {
@@ -2072,7 +2151,43 @@ export async function createServer(
             'pumpPlants', COALESCE((SELECT json_agg(json_build_object(
               'id', pp.id::text, 'name', pp.name, 'deletedAt', pp.deleted_at) ORDER BY pp.id)
               FROM plant_water_pumps pw JOIN plants pp ON pp.id = pw.plant_id
-              WHERE pw.pump_device_id = d.id AND pw.deleted_at IS NULL), '[]'::json)
+              WHERE pw.pump_device_id = d.id AND pw.deleted_at IS NULL), '[]'::json),
+            'lastReading', CASE d.device_type
+              WHEN 'moisture_sensor' THEN (SELECT json_build_object(
+                'id', m.id::text, 'kind', 'moisture', 'value', m.value,
+                'moisturePercent', m.moisture_percent, 'wateringAttempt', m.watering_attempt,
+                'deviceTime', m.device_time::text, 'receivedAt', m.received_at
+              ) FROM plant_moisture m WHERE m.sensor_id = d.id AND m.received_at <= transaction_timestamp()
+                ORDER BY m.received_at DESC, m.id DESC LIMIT 1)
+              WHEN 'water_level_sensor' THEN (SELECT json_build_object(
+                'id', r.id::text, 'kind', 'waterLevel', 'value', r.value,
+                'deviceTime', r.device_time::text, 'receivedAt', r.received_at
+              ) FROM water_level_readings r
+                WHERE r.board_id = d.board_id AND r.sensor_number = d.device_number
+                  AND r.received_at <= transaction_timestamp()
+                ORDER BY r.received_at DESC, r.id DESC LIMIT 1)
+              WHEN 'humidity_temperature_sensor' THEN (
+                SELECT json_build_object(
+                  'id', reading.id::text, 'kind', reading.kind, 'value', reading.value,
+                  'deviceTime', reading.device_time::text, 'receivedAt', reading.received_at
+                ) FROM (
+                  SELECT t.id, 'temperature'::text AS kind, t.value, t.device_time, t.received_at
+                  FROM temperature t WHERE t.device = b.name AND t.sensor = d.device_number
+                    AND t.received_at <= transaction_timestamp()
+                  UNION ALL
+                  SELECT h.id, 'humidity'::text AS kind, h.value, h.device_time, h.received_at
+                  FROM humidity h WHERE h.device = b.name AND h.sensor = d.device_number
+                    AND h.received_at <= transaction_timestamp()
+                ) reading ORDER BY reading.received_at DESC, reading.id DESC LIMIT 1
+              )
+              WHEN 'luminosity_sensor' THEN (SELECT json_build_object(
+                'id', l.id::text, 'kind', 'luminosity', 'value', l.value,
+                'deviceTime', l.device_time::text, 'receivedAt', l.received_at
+              ) FROM luminosity l
+                WHERE l.device = b.name AND l.sensor = d.device_number
+                  AND l.received_at <= transaction_timestamp()
+                ORDER BY l.received_at DESC, l.id DESC LIMIT 1)
+            END
           ) AS item
         FROM devices d LEFT JOIN boards b ON b.id = d.board_id
           LEFT JOIN plants p ON p.id = d.assigned_plant_id LEFT JOIN zones z ON z.id = d.assigned_zone_id
@@ -2115,6 +2230,69 @@ export async function createServer(
       return reply;
     }
   });
+  app.get<{ Params: { id: string }; Querystring: Record<string, unknown> }>(
+    "/internal/admin/devices/:id/errors", async (request, reply) => {
+      const userId = await authorize(request, reply, pool, websiteSecret, "ADMIN");
+      if(userId === null) return reply;
+      const { id } = request.params;
+      const query = request.query;
+      if(!validDatabaseId(id) || !isRecord(query) || Object.keys(query).some((key) => key !== "before") ||
+        (query.before !== undefined && !validDatabaseId(query.before)))
+        return reply.code(400).send({ error: { code: "validation", message: "Invalid device error history request" } });
+      try
+      {
+        const { rows } = await pool.query<{
+          deviceExists: boolean; validCursor: boolean; id: string | null;
+        } & Record<string, unknown>>(`
+          WITH selected_device AS (
+            SELECT id, device_type FROM devices WHERE id = $1::bigint
+          ), matched_errors AS (
+            SELECT e.* FROM device_errors e CROSS JOIN selected_device d
+            WHERE (d.device_type = 'moisture_sensor' AND e.scope = 'plant' AND e.plant_sensor_id = d.id)
+              OR (e.scope = 'environment' AND e.target_is_database_id AND e.target = d.id
+                AND e.target_type = CASE d.device_type
+                  WHEN 'water_level_sensor' THEN 'waterLevelSensor'
+                  WHEN 'fan' THEN 'fan'
+                  WHEN 'heater' THEN 'heater'
+                  WHEN 'humidifier' THEN 'humidifier'
+                  WHEN 'humidity_temperature_sensor' THEN 'humidityTempSensor'
+                  WHEN 'luminosity_sensor' THEN 'luminositySensor'
+                  WHEN 'light' THEN 'light'
+                END)
+          ), cursor_row AS (
+            SELECT received_at, id FROM matched_errors WHERE id = $2::bigint
+          ), validation AS (
+            SELECT EXISTS (SELECT 1 FROM selected_device) AS device_exists,
+              $2::bigint IS NULL OR EXISTS (SELECT 1 FROM cursor_row) AS valid
+          )
+          SELECT validation.device_exists AS "deviceExists", validation.valid AS "validCursor",
+            page.id::text AS id, page.device AS board, page.scope, page.code, page.description, page.plant,
+            page.plant_sensor_id::text AS "sensorId", page.pump, page.target_type AS "targetType",
+            page.target::text AS "targetId", page.target_is_database_id AS "targetIdIsDatabaseId", page.detail,
+            page.received_at AS "receivedAt", page.cleared_at AS "clearedAt",
+            (SELECT r.failure FROM parser_error_reconciliation_receipts r WHERE r.error_id = page.id)
+              AS "reconciliationFailure"
+          FROM validation LEFT JOIN LATERAL (
+            SELECT * FROM matched_errors e
+            WHERE ($2::bigint IS NULL OR (e.received_at, e.id) < (SELECT received_at, id FROM cursor_row))
+            ORDER BY e.received_at DESC, e.id DESC LIMIT 51
+          ) page ON true
+        `, [id, query.before ?? null]);
+        if(rows[0]?.deviceExists !== true)
+          return reply.code(404).send({ error: { code: "not_found", message: "Device not found" } });
+        if(rows[0]?.validCursor !== true)
+          return reply.code(400).send({ error: { code: "validation", message: "Invalid device error history cursor" } });
+        const items = rows.filter((row) => row.id !== null).slice(0, 50).map(({ deviceExists: _deviceExists,
+          validCursor: _validCursor, ...item }) => item);
+        const last = items.at(-1);
+        return { items, nextBefore: rows.length > 50 && last ? last.id : null };
+      }
+      catch(error)
+      {
+        await databaseFailure(request, reply, error);
+        return reply;
+      }
+    });
   app.get("/internal/environment/config", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;
@@ -2151,6 +2329,46 @@ export async function createServer(
             'type', s.schedule_type, 'mode', s.mode, 'manualDayStart', s.manual_day_start::text,
             'manualNightStart', s.manual_night_start::text) ORDER BY s.schedule_type)
             FROM zone_schedules s WHERE s.zone_id = z.id), '[]'::json),
+          'effectiveSchedules', COALESCE((SELECT json_agg(json_build_object(
+            'date', to_char((transaction_timestamp() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD'),
+            'type', s.schedule_type, 'mode', s.mode,
+            'dayStart', CASE
+              WHEN s.mode = 'manual' AND s.manual_day_start IS NOT NULL AND s.manual_night_start IS NOT NULL
+                THEN to_char(s.manual_day_start, 'HH24:MI')
+              WHEN s.mode = 'automatic' AND sun.usable
+                THEN to_char(sun.sunrise AT TIME ZONE 'UTC', 'HH24:MI')
+            END,
+            'nightStart', CASE
+              WHEN s.mode = 'manual' AND s.manual_day_start IS NOT NULL AND s.manual_night_start IS NOT NULL
+                THEN to_char(s.manual_night_start, 'HH24:MI')
+              WHEN s.mode = 'automatic' AND sun.usable
+                THEN to_char(sun.sunset AT TIME ZONE 'UTC', 'HH24:MI')
+            END,
+            'source', CASE
+              WHEN s.mode = 'manual' AND s.manual_day_start IS NOT NULL AND s.manual_night_start IS NOT NULL THEN 'manual'
+              WHEN s.mode = 'automatic' AND sun.usable THEN 'sunrise_sunset'
+            END,
+            'status', CASE
+              WHEN s.mode = 'manual' AND s.manual_day_start IS NOT NULL AND s.manual_night_start IS NOT NULL
+                OR s.mode = 'automatic' AND sun.usable THEN 'resolved'
+              ELSE 'unavailable'
+            END
+          ) ORDER BY s.schedule_type)
+            FROM zone_schedules s
+            LEFT JOIN LATERAL (
+              SELECT st.sunrise, st.sunset,
+                COALESCE(st.sun_status = 'normal' AND st.sunrise IS NOT NULL AND st.sunset IS NOT NULL
+                  AND st.sunrise < st.sunset AND st.sunset - st.sunrise < interval '24 hours'
+                  AND st.sunrise >= ((transaction_timestamp() AT TIME ZONE 'UTC')::date::timestamp AT TIME ZONE 'UTC')
+                    - interval '1 day'
+                  AND st.sunset < ((transaction_timestamp() AT TIME ZONE 'UTC')::date::timestamp AT TIME ZONE 'UTC')
+                    + interval '2 days', false) AS usable
+              FROM sun_times st
+              WHERE st.day = (transaction_timestamp() AT TIME ZONE 'UTC')::date
+                AND st.lat = $1::double precision AND st.lng = $2::double precision
+              LIMIT 1
+            ) sun ON true
+            WHERE s.zone_id = z.id), '[]'::json),
           'lastReportedMeasurements', json_build_object(
             'temperature', (SELECT json_build_object('value', t.value, 'device', t.device, 'zoneNumber', t.zone,
               'deviceTime', t.device_time::text, 'receivedAt', t.received_at, 'live', NULL)
@@ -2212,7 +2430,7 @@ export async function createServer(
           'hasOpenAlert', EXISTS (SELECT 1 FROM alerts al WHERE al.alarm_id = a.id AND al.closed_at IS NULL)
         ) AS item FROM alarms a WHERE a.deleted_at IS NULL
         ORDER BY kind, sort_id
-      `);
+      `, [sunTimesSettings?.lat ?? null, sunTimesSettings?.lng ?? null]);
       let diagnosticsState: "available" | "unavailable" | "not_configured" = "not_configured";
       let boards: ParserSnapshot["boards"] = [];
       if(parserDiagnostics)
@@ -3462,50 +3680,67 @@ export async function createServer(
   app.delete<{ Params: { id: string } }>("/internal/alarms/:id", (request, reply) => changeAlarm(request, reply, "delete"));
   app.post<{ Params: { id: string } }>("/internal/alarms/:id/disable", (request, reply) => changeAlarm(request, reply, "disable"));
   app.post<{ Params: { id: string } }>("/internal/alarms/:id/enable", (request, reply) => changeAlarm(request, reply, "enable"));
+  const loadPlantCurrentRows = (plantId: string | null) => pool.query<PlantCurrentRow>(`
+    SELECT p.id, p.name, p.image_url AS "imageUrl", p.board_id::text AS "boardId", b.name AS "boardName",
+      p.device AS "recordedBoard", p.plant AS "plantNumber", p.created_at AS "createdAt",
+      p.deleted_at AS "deletedAt", p.moisture_low AS "moistureLow", p.moisture_high AS "moistureHigh",
+      p.watering_enabled AS "wateringEnabled", p.watering_sync_pending AS "wateringSyncPending",
+      p.pot_size AS "potSize", p.plant_type AS "plantType", p.plant_sensor_id::text AS "legacySensorId",
+      b.id IS NULL OR b.deleted_at IS NOT NULL OR NOT COALESCE(b.enabled, false)
+        OR COALESCE(b.maintenance_disabled, false) AS "boardDisabled",
+      NULL AS "connectionState",
+      (SELECT json_build_object(
+        'value', m.value, 'moisturePercent', m.moisture_percent, 'device', m.device,
+        'plantNumber', m.plant, 'sensorId', m.sensor_id::text, 'wateringAttempt', m.watering_attempt,
+        'deviceTime', m.device_time::text, 'receivedAt', m.received_at,
+        'calibrationDry', m.calibration_dry, 'calibrationWet', m.calibration_wet
+      ) FROM plant_moisture m
+        WHERE m.plant_id = p.id AND m.received_at <= transaction_timestamp()
+        ORDER BY m.received_at DESC, m.id DESC LIMIT 1) AS "lastStoredMoisture",
+      CASE WHEN s.id IS NULL THEN NULL ELSE json_build_object(
+        'id', s.id::text, 'name', s.name, 'boardId', s.board_id::text, 'enabled', s.enabled,
+        'serialBus', s.serial_bus, 'expanderBoard', s.expander_board, 'port', s.port,
+        'hardwareUnassigned', b.id IS NULL OR b.deleted_at IS NOT NULL OR p.board_id IS NULL
+          OR s.board_id IS DISTINCT FROM p.board_id OR s.serial_bus IS NULL
+          OR s.expander_board IS NULL OR s.port IS NULL,
+        'calibrationLow', s.calibration_low, 'calibrationHigh', s.calibration_high
+      ) END AS sensor,
+      CASE WHEN v.id IS NULL THEN NULL ELSE json_build_object(
+        'id', v.id::text, 'name', v.name, 'boardId', v.board_id::text, 'enabled', v.enabled
+      ) END AS valve,
+      CASE WHEN pump.id IS NULL THEN NULL ELSE json_build_object(
+        'id', pump.id::text, 'name', pump.name, 'boardId', pump.board_id::text, 'enabled', pump.enabled
+      ) END AS pump,
+      (SELECT json_build_object(
+        'id', e.id::text, 'code', e.code, 'description', e.description, 'receivedAt', e.received_at
+      ) FROM device_errors e
+        WHERE e.device = p.device AND e.scope = 'plant' AND e.cleared_at IS NULL
+          AND (e.plant_sensor_id = s.id OR (e.plant_sensor_id IS NULL AND e.plant = p.plant))
+          AND EXISTS (
+            SELECT 1 FROM alerts a
+            WHERE a.kind = 'board' AND a.closed_at IS NULL
+              AND a.parser_error_source = jsonb_build_object(
+                'board', e.device, 'scope', e.scope, 'code', e.code, 'plant', e.plant,
+                'sensorId', e.plant_sensor_id, 'pump', e.pump, 'target', e.target_type,
+                'targetId', e.target, 'targetIdIsDatabaseId', e.target_is_database_id)
+          )
+        ORDER BY e.received_at DESC, e.id DESC LIMIT 1
+      ) AS error
+    FROM plants p
+    LEFT JOIN boards b ON b.id = p.board_id
+    LEFT JOIN devices s ON s.assigned_plant_id = p.id AND s.device_type = 'moisture_sensor' AND s.deleted_at IS NULL
+    LEFT JOIN devices v ON v.assigned_plant_id = p.id AND v.device_type = 'valve' AND v.deleted_at IS NULL
+    LEFT JOIN plant_water_pumps pw ON pw.plant_id = p.id AND pw.deleted_at IS NULL
+    LEFT JOIN devices pump ON pump.id = pw.pump_device_id AND pump.deleted_at IS NULL
+    WHERE ($1::bigint IS NULL AND p.deleted_at IS NULL) OR p.id = $1::bigint
+    ORDER BY p.id
+  `, [plantId]);
   app.get("/internal/plants/config", async (request, reply) => {
     const userId = await authorize(request, reply, pool, websiteSecret, "USER");
     if(userId === null) return reply;
     try
     {
-      const { rows } = await pool.query<PlantCurrentRow>(`
-        SELECT p.id, p.name, p.image_url AS "imageUrl", p.board_id AS "boardId", b.name AS "boardName",
-          p.device AS "recordedBoard", p.plant AS "plantNumber", p.moisture_low AS "moistureLow",
-          p.moisture_high AS "moistureHigh", p.watering_enabled AS "wateringEnabled",
-          p.watering_sync_pending AS "wateringSyncPending",
-          p.pot_size AS "potSize", p.plant_type AS "plantType", p.plant_sensor_id AS "legacySensorId",
-          b.id IS NULL OR b.deleted_at IS NOT NULL OR NOT COALESCE(b.enabled, false)
-            OR COALESCE(b.maintenance_disabled, false) AS "boardDisabled",
-          NULL AS "connectionState",
-          (SELECT json_build_object(
-            'value', m.value, 'moisturePercent', m.moisture_percent, 'device', m.device,
-            'plantNumber', m.plant, 'sensorId', m.sensor_id::text, 'wateringAttempt', m.watering_attempt,
-            'deviceTime', m.device_time::text, 'receivedAt', m.received_at,
-            'calibrationDry', m.calibration_dry, 'calibrationWet', m.calibration_wet
-          ) FROM plant_moisture m
-            WHERE m.plant_id = p.id AND m.received_at <= transaction_timestamp()
-            ORDER BY m.received_at DESC, m.id DESC LIMIT 1) AS "lastStoredMoisture",
-          CASE WHEN s.id IS NULL THEN NULL ELSE json_build_object(
-            'id', s.id::text, 'name', s.name, 'boardId', s.board_id::text, 'enabled', s.enabled,
-            'serialBus', s.serial_bus, 'expanderBoard', s.expander_board, 'port', s.port,
-            'hardwareUnassigned', b.id IS NULL OR b.deleted_at IS NOT NULL OR p.board_id IS NULL
-              OR s.board_id IS DISTINCT FROM p.board_id OR s.serial_bus IS NULL
-              OR s.expander_board IS NULL OR s.port IS NULL,
-            'calibrationLow', s.calibration_low, 'calibrationHigh', s.calibration_high
-          ) END AS sensor,
-          CASE WHEN v.id IS NULL THEN NULL ELSE json_build_object(
-            'id', v.id::text, 'name', v.name, 'boardId', v.board_id::text, 'enabled', v.enabled
-          ) END AS valve,
-          CASE WHEN pump.id IS NULL THEN NULL ELSE json_build_object(
-            'id', pump.id::text, 'name', pump.name, 'boardId', pump.board_id::text, 'enabled', pump.enabled
-          ) END AS pump
-        FROM plants p
-        LEFT JOIN boards b ON b.id = p.board_id
-        LEFT JOIN devices s ON s.assigned_plant_id = p.id AND s.device_type = 'moisture_sensor' AND s.deleted_at IS NULL
-        LEFT JOIN devices v ON v.assigned_plant_id = p.id AND v.device_type = 'valve' AND v.deleted_at IS NULL
-        LEFT JOIN plant_water_pumps pw ON pw.plant_id = p.id AND pw.deleted_at IS NULL
-        LEFT JOIN devices pump ON pump.id = pw.pump_device_id AND pump.deleted_at IS NULL
-        WHERE p.deleted_at IS NULL ORDER BY p.id
-      `);
+      const { rows } = await loadPlantCurrentRows(null);
       let diagnosticsState: "available" | "unavailable" | "not_configured" = "not_configured";
       let boards: ParserSnapshot["boards"] | null = null;
       if(parserDiagnostics)
@@ -3521,11 +3756,40 @@ export async function createServer(
           request.log.warn({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Plant parser diagnostics unavailable");
         }
       }
-      return { diagnosticsState, items: rows.map((row) => {
-        if(!row.lastStoredMoisture) return row;
-        const { calibrationDry: _dry, calibrationWet: _wet, ...reading } = row.lastStoredMoisture;
-        return { ...row, lastStoredMoisture: { ...reading, ...plantReadingStatus(row, boards) } };
-      }) };
+      return { diagnosticsState, items: rows.map((row) => plantCurrentView(row, boards)) };
+    }
+    catch(error)
+    {
+      await databaseFailure(request, reply, error);
+      return reply;
+    }
+  });
+  app.get<{ Params: { id: string } }>("/internal/plants/:id", async (request, reply) => {
+    const userId = await authorize(request, reply, pool, websiteSecret, "USER");
+    if(userId === null) return reply;
+    if(!validDatabaseId(request.params.id))
+      return reply.code(400).send({ error: { code: "validation", message: "Invalid plant ID" } });
+    try
+    {
+      const { rows } = await loadPlantCurrentRows(request.params.id);
+      const plant = rows[0];
+      if(!plant) return reply.code(404).send({ error: { code: "not_found", message: "Plant not found" } });
+      let diagnosticsState: "available" | "unavailable" | "not_configured" = "not_configured";
+      let boards: ParserSnapshot["boards"] | null = null;
+      if(parserDiagnostics)
+      {
+        try
+        {
+          boards = (await readParserDiagnostics(parserDiagnostics.url, parserDiagnostics.secret)).boards;
+          diagnosticsState = "available";
+        }
+        catch(error)
+        {
+          diagnosticsState = "unavailable";
+          request.log.warn({ code: error instanceof Error ? error.name : "UNKNOWN" }, "Plant parser diagnostics unavailable");
+        }
+      }
+      return { diagnosticsState, ...plantCurrentView(plant, boards) };
     }
     catch(error)
     {
@@ -3584,6 +3848,33 @@ export async function createServer(
           SELECT m.received_at, m.id FROM plant_moisture m CROSS JOIN period
           WHERE m.id = $2::bigint AND m.plant_id = $1::bigint
             AND m.received_at >= period."from" AND m.received_at < period."asOf"
+        ), prior_attempt AS (
+          SELECT m.watering_attempt FROM plant_moisture m CROSS JOIN period
+          WHERE m.plant_id = $1::bigint AND m.received_at < period."from"
+          ORDER BY m.received_at DESC, m.id DESC LIMIT 1
+        ), daily_readings AS (
+          SELECT m.id, m.received_at, m.value, m.moisture_percent, m.watering_attempt,
+            lag(m.watering_attempt) OVER (ORDER BY m.received_at, m.id) AS prior_attempt
+          FROM plant_moisture m CROSS JOIN period
+          WHERE m.plant_id = $1::bigint AND m.received_at >= period."from" AND m.received_at < period."asOf"
+        ), daily_deltas AS (
+          SELECT r.*, CASE
+            WHEN COALESCE(r.prior_attempt, prior_attempt.watering_attempt) IS NULL THEN 0
+            WHEN r.watering_attempt >= COALESCE(r.prior_attempt, prior_attempt.watering_attempt)
+              THEN r.watering_attempt - COALESCE(r.prior_attempt, prior_attempt.watering_attempt)
+            ELSE r.watering_attempt
+          END AS waterings
+          FROM daily_readings r LEFT JOIN prior_attempt ON true
+        ), daily_summary AS (
+          SELECT to_char((m.received_at AT TIME ZONE $3)::date, 'YYYY-MM-DD') AS day,
+            count(*)::int AS readings, min(m.value) AS minimum,
+            avg(m.value)::double precision AS average, max(m.value) AS maximum,
+            count(m.moisture_percent)::int AS calibrated_readings,
+            min(m.moisture_percent) AS percent_minimum,
+            avg(m.moisture_percent)::double precision AS percent_average,
+            max(m.moisture_percent) AS percent_maximum, sum(m.waterings)::int AS waterings
+          FROM daily_deltas m
+          GROUP BY (m.received_at AT TIME ZONE $3)::date
         )
         SELECT p.id, p.name, p.deleted_at AS "deletedAt", period."asOf", period."from",
           ($2::bigint IS NULL OR EXISTS (SELECT 1 FROM cursor_row)) AS "validCursor",
@@ -3608,21 +3899,11 @@ export async function createServer(
           COALESCE((SELECT json_agg(json_build_object(
             'day', summary.day, 'readings', summary.readings,
             'minimum', summary.minimum, 'average', summary.average, 'maximum', summary.maximum,
+            'waterings', summary.waterings,
             'calibratedReadings', summary.calibrated_readings,
             'percentMinimum', summary.percent_minimum, 'percentAverage', summary.percent_average,
             'percentMaximum', summary.percent_maximum
-          ) ORDER BY summary.day DESC) FROM (
-            SELECT to_char((m.received_at AT TIME ZONE $3)::date, 'YYYY-MM-DD') AS day,
-              count(*)::int AS readings, min(m.value) AS minimum,
-              avg(m.value)::double precision AS average, max(m.value) AS maximum,
-              count(m.moisture_percent)::int AS calibrated_readings,
-              min(m.moisture_percent) AS percent_minimum,
-              avg(m.moisture_percent)::double precision AS percent_average,
-              max(m.moisture_percent) AS percent_maximum
-            FROM plant_moisture m
-            WHERE m.plant_id = p.id AND m.received_at >= period."from" AND m.received_at < period."asOf"
-            GROUP BY (m.received_at AT TIME ZONE $3)::date
-          ) summary), '[]'::json) AS daily
+          ) ORDER BY summary.day DESC) FROM daily_summary summary), '[]'::json) AS daily
         FROM plants p CROSS JOIN period WHERE p.id = $1::bigint
       `, [request.params.id, query.before ?? null, "UTC"]);
       const result = rows[0];

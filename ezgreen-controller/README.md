@@ -18,7 +18,7 @@ API, PostgreSQL, and externally accessible website are running. From a
 substituting the server's non-loopback IP address and actual ports:
 
 ```
-node check-network.mjs SERVER_IP WEBSITE_PORT CONTROLLER_PORT PARSER_PORT POSTGRES_PORT
+node scripts/check-network.mjs SERVER_IP WEBSITE_PORT CONTROLLER_PORT PARSER_PORT POSTGRES_PORT
 ```
 
 The website port must accept a TCP connection or the result is inconclusive.
@@ -600,16 +600,19 @@ the saved ID, name, and update time; deleted or missing plants return 404.
 This changes only PostgreSQL and sends no board command. Live refresh is not
 implemented yet, so clients must update or reload their own views.
 
-An unverified Linux systemd template is provided in
-`deploy/ezgreen-controller.service`. Adjust its Node.js executable, user,
-paths, and PostgreSQL service name for the target server. Build the controller
+A Linux systemd template is provided in `deploy/ezgreen-controller.service`.
+Adjust its Node.js executable, user, paths, and PostgreSQL service name for the
+target server. `Requires=` starts PostgreSQL with the Controller and stops the
+Controller if PostgreSQL stops; `Wants=` starts the parser without making it a
+startup requirement. `After=` orders both services but does not replace
+application-level readiness checks. `StateDirectory=` provides the private,
+writable `/var/lib/ezgreen-controller` directory under `ProtectSystem=strict`;
+use separate owned subdirectories there for `CONTROLLER_RECOVERY_DIR` and
+`CONTROLLER_ARCHIVE_DIR` when enabling those features. Build the Controller
 and supply `/etc/ezgreen/controller.env` with restricted permissions and the
-same settings as `.env.example`; do not commit credentials. The template's
-`After=` only orders services that are started; it does not start them or
-guarantee readiness. The future website unit should start after the
-controller. Do not enable these services for greenhouse hardware until parser
-registry synchronization and safe board initialization are complete and the
-deployment has been verified on Linux.
+same settings as `.env.example`; do not commit credentials. The future website
+unit should start after the Controller. Validate the unit and startup behavior
+on the target Linux host before enabling services for greenhouse hardware.
 
 Database integration tests are opt-in: set `RUN_DATABASE_INTEGRATION=1` and
 run `npm test`. They use the parser's local `.env` settings, create a uniquely

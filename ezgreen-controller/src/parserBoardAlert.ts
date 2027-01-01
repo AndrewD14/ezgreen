@@ -30,6 +30,18 @@ export interface BoardAlert
   detail: BoardError;
 }
 
+export interface ParserOperationalAlert
+{
+  eventId: string;
+  type: "alert";
+  source: "database" | "serial";
+  board: string;
+  kind: string;
+  key: string;
+  message: string;
+  at: string;
+}
+
 export interface BoardErrorSource
 {
   board: string;
@@ -67,6 +79,23 @@ function nullableTargetId(value: unknown): value is number | null
 function text(value: unknown): value is string
 {
   return typeof value === "string" && value.length > 0 && !value.includes("\0");
+}
+
+export function parserOperationalAlert(value: unknown): ParserOperationalAlert | null
+{
+  if(!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const event = value as Record<string, unknown>;
+  const keys = ["eventId", "type", "source", "board", "kind", "key", "message", "at"];
+  if(Object.keys(event).some((key) => !keys.includes(key)) || Object.keys(event).length !== keys.length ||
+    event.type !== "alert" || (event.source !== "database" && event.source !== "serial") ||
+    typeof event.eventId !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(event.eventId) ||
+    !text(event.board) || !text(event.kind) || !text(event.key) || !text(event.message) ||
+    typeof event.at !== "string") return null;
+  return {
+    eventId: event.eventId, type: "alert", source: event.source,
+    board: event.board, kind: event.kind, key: event.key, message: event.message, at: event.at,
+  };
 }
 
 function target(value: unknown): value is ErrorTarget | null
@@ -189,6 +218,59 @@ export async function storeBoardAlert(pool: pg.Pool, event: BoardAlert): Promise
     if(!stored.rowCount) throw new BoardErrorNotStored("Board error report was not found in the database");
 
     const alertId = await insertBoardErrorAlert(client, event);
+    await client.query("COMMIT");
+    transaction = false;
+    return alertId;
+  }
+  finally
+  {
+    if(transaction)
+    {
+      try { await client.query("ROLLBACK"); }
+      catch(error)
+      {
+        discard = true;
+        console.error("[controller] notification rollback failed:", error instanceof Error ? error.message : error);
+      }
+    }
+
+    client.release(discard);
+  }
+}
+
+export async function storeParserOperationalAlert(pool: pg.Pool, event: ParserOperationalAlert): Promise<string | null>
+{
+  const client = await pool.connect();
+  let transaction = false;
+  let discard = false;
+  try
+  {
+    await client.query("BEGIN");
+    transaction = true;
+    const payload = JSON.stringify(event);
+    const receipt = await client.query(`INSERT INTO parser_notification_receipts (event_id, payload)
+      VALUES ($1::uuid, $2::jsonb) ON CONFLICT DO NOTHING RETURNING event_id`, [event.eventId, payload]);
+    if(!receipt.rowCount)
+    {
+      const previous = await client.query<{ matches: boolean }>(
+        "SELECT payload = $2::jsonb AS matches FROM parser_notification_receipts WHERE event_id = $1::uuid",
+        [event.eventId, payload],
+      );
+      if(previous.rows[0]?.matches !== true)
+        throw new NotificationConflict("Notification ID reused with different content");
+      await client.query("COMMIT");
+      transaction = false;
+      return null;
+    }
+
+    const result = await client.query<{ id: string }>(`
+      INSERT INTO alerts (kind, category, message, board_id, opened_at)
+      VALUES ($1, CASE WHEN $1 = 'serial' THEN 'reading_errors' ELSE NULL END, $2,
+        (SELECT id FROM boards WHERE name = $3 AND deleted_at IS NULL), $4::timestamptz)
+      RETURNING id
+    `, [event.source, `${event.board}: ${event.message}`, event.board, event.at]);
+    const alertId = result.rows[0]?.id;
+    if(!alertId) throw new Error("Parser alert was not stored");
     await client.query("COMMIT");
     transaction = false;
     return alertId;

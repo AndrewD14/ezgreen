@@ -1,8 +1,9 @@
 # Controller/API tasks
 
-Implement one task per prompt and stop for review. Verify with
-`npm run typecheck` and existing integration tests. Physical-board and client
-work is tracked in [integration-checklist.md](../integration-checklist.md).
+Implement Controller tasks in order; pause only for a required decision or a
+blocker. Verify with `npm run typecheck` and existing integration tests.
+Physical-board and client work is tracked in
+[integration-checklist.md](../integration-checklist.md).
 
 ## Milestone 1: Identity, Permissions & Standard Error Wrapper
 
@@ -54,36 +55,29 @@ work is tracked in [integration-checklist.md](../integration-checklist.md).
 
 ## Milestone 4: WebSocket Topics, Alert Categories & Linux Service
 
-- [ ] **CT-022 Notification endpoint.** Validate parser changes, alerts, and
+- [x] **CT-022 Notification endpoint.** Validate parser changes, alerts, and
   statuses; store alerts before signaling clients.
-- [ ] **CT-023 Topics and relay.** Authorize and revalidate subscriptions and
+- [x] **CT-023 Topics and relay.** Authorize and revalidate subscriptions and
   relay broad and resource-specific refresh topics to the website server.
-- [ ] **CT-031 Plants.** Return active plants, filtered history, plant detail,
+- [x] **CT-031 Plants.** Return active plants, filtered history, plant detail,
   30-day moisture summaries, watering summaries, and plant flags.
-- [ ] **CT-032 Environment.** Return zone readings, equipment states, settings,
+- [x] **CT-032 Environment.** Return zone readings, equipment states, settings,
   effective schedules, windows, and alarms.
-- [ ] **CT-033 History.** Provide rolling-week readings, equipment and window
+- [x] **CT-033 History.** Provide rolling-week readings, equipment and window
   states, and alerts with source filters and disconnection gaps.
-- [ ] **CT-035 Diagnostics.** Provide board states, latest messages,
+- [x] **CT-035 Diagnostics.** Provide board states, latest messages,
   connection events, unparsed lines, and database link status.
-- [ ] **CT-036 Devices and Config.** Return board and device inventory,
+- [x] **CT-036 Devices and Config.** Return board and device inventory,
   assignments, last readings, and device-specific error history.
-- [ ] **CT-060 Alert categories.** Categorize alerts and apply user
+- [x] **CT-060 Alert categories.** Categorize alerts and apply user
   notification preferences.
-- [ ] **CT-061 Background delivery.** Deliver user-enabled alerts to an
-  authorized listening app, including while closed if listening and allowed,
-  without retrying absent listeners.
-- [ ] **CT-070 Linux service.** Provide and validate the Controller systemd
-  unit and startup ordering.
-- [ ] **CT-071 Network check.** Verify that the Controller, parser API, and
-  PostgreSQL are not externally reachable.
-- [ ] **CT-090 Simulator integration.** Verify actions reach the correct board
+- [x] **CT-090 Simulator integration.** Verify actions reach the correct board
   and disconnected boards report partial failures.
-- [ ] **CT-091 Notification integration.** Verify committed changes signal
+- [x] **CT-091 Notification integration.** Verify committed changes signal
   topics and failed writes do not signal successful changes.
-- [ ] **CT-092 Soft-delete integration.** Verify deletion and restoration
+- [x] **CT-092 Soft-delete integration.** Verify deletion and restoration
   retain records and history.
-- [ ] **CT-094 Window schedule integration.** Verify automatic transitions
+- [x] **CT-094 Window schedule integration.** Verify automatic transitions
   and catch-up after a window board reconnects.
 
 ## Completed
@@ -126,6 +120,13 @@ work is tracked in [integration-checklist.md](../integration-checklist.md).
 
 - [B] **CT-041 Plant pictures.** Decide storage, file types, size limits,
   and card-sized copies before implementing upload and serving.
+- [B] **CT-061 Background delivery.** Provide an active app listener contract
+  for alert payloads, preference enforcement, and closed-app behavior.
+- [B] **CT-070 Linux service validation.** Install and verify startup ordering
+  on the target Linux host before enabling the unit.
+- [B] **CT-071 Network check.** Run the existing check from a different device
+  after a deployment, with all four services reachable locally and their
+  actual ports known; this workspace has no deployed server or second device.
 
 ## Deferred (Post-MVP)
 

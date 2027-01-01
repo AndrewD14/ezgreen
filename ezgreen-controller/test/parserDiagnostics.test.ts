@@ -57,7 +57,8 @@ describe("controller parser diagnostics", () =>
       expect(snapshot).not.toHaveBeenCalled();
       const response = await app.inject({ method: "GET", url: path, headers });
       expect(response.statusCode).toBe(200);
-      expect(response.json()).toEqual(JSON.parse(JSON.stringify(snapshot.mock.results[0]?.value)));
+      expect(response.json()).toEqual({ ...JSON.parse(JSON.stringify(snapshot.mock.results[0]?.value)),
+        databaseState: "connected" });
       await close(parser);
       const unavailable = await app.inject({ method: "GET", url: path, headers });
       expect(unavailable.statusCode).toBe(503);
@@ -84,6 +85,28 @@ describe("controller parser diagnostics", () =>
       expect(response.json().error.message).toBe("Parser diagnostics are not configured");
     }
     finally { await app.close(); }
+  });
+
+  it("reports Controller database health when the diagnostics snapshot is available", async () =>
+  {
+    const parser = createDiagnosticsServer(parserSecret, () => ({ boards: [], controllerState: "connected" }));
+    const url = await listen(parser);
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    vi.spyOn(pool, "query").mockResolvedValueOnce({ rows: [{ allowed: true }] })
+      .mockRejectedValueOnce(new Error("database unavailable"));
+    const app = await createServer(pool, websiteSecret, pool, { url, secret: parserSecret });
+    try
+    {
+      const response = await app.inject({ method: "GET", url: "/internal/admin/diagnostics/live",
+        headers: { "x-ezgreen-secret": websiteSecret, "x-ezgreen-user-id": "1" } });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ controllerState: "connected", databaseState: "unavailable" });
+    }
+    finally
+    {
+      await app.close();
+      await close(parser);
+    }
   });
 
   it("validates window mode confirmations and preserves unconfirmed outcomes", async () =>

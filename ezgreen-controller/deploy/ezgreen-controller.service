@@ -1,5 +1,7 @@
 [Unit]
 Description=EZGreen greenhouse controller API
+Requires=postgresql.service
+Wants=ezgreen-parser.service
 After=postgresql.service ezgreen-parser.service
 
 [Service]
@@ -16,6 +18,8 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
+StateDirectory=ezgreen-controller
+StateDirectoryMode=0700
 
 [Install]
 WantedBy=multi-user.target

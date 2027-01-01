@@ -314,9 +314,14 @@ configuration reconciliation remain CT-025.
 The parser sends a separate `PARSER_NOTIFICATION_SECRET` in
 `x-ezgreen-parser-secret` and refuses redirects. The controller endpoint and
 verification of this secret now reject invalid identities and malformed event
-envelopes. Committed board errors can create grouped alerts. Plant-moisture,
-water-level, and environmental sensor/zone measurements, equipment states, and
-window states signal their broad page topics after the record is stored;
+envelopes. Committed board, serial, and database alerts are persisted with
+their notification receipt in one transaction; the alert refresh is published
+only after commit. Exact retries are no-ops, and reuse of an ID with different
+content is rejected. Serial alerts use the `reading_errors` category; database
+alerts remain uncategorized. Committed board errors can create grouped alerts.
+Plant-moisture, water-level, and environmental sensor/zone measurements,
+equipment states, and window states signal their broad page topics after the
+record is stored;
 zone temperature and humidity also signal the dashboard. Board and Controller
 status notifications are accepted without persistence and signal the ADMIN-only
 `diagnostics` topic. Committed readings, connection and unparsed records, and
@@ -376,11 +381,13 @@ it does not assert that an alert was persisted. Authorization failures prevent n
 subscriptions and refresh delivery. Reconnecting clients must re-fetch; no
 missed refresh replay is provided.
 
-This WebSocket is only an internal server-to-server channel. Successful plant
-renames signal `plant` and `plant/{id}`; alert acknowledgements and newly
-opened board alerts signal `alert`. Refresh delivery is best-effort and does
-not change the result of a committed database operation. The website and
-mobile forwarding, remaining parser-event processing and topic mapping, and
+This WebSocket is only an internal server-to-server channel. The Controller's
+authorization, revalidation, and refresh delivery contract to the trusted
+website server is implemented; the website-to-browser relay and mobile
+forwarding remain website/mobile work. Successful plant renames signal
+`plant` and `plant/{id}`; alert acknowledgements and newly opened board alerts
+signal `alert`. Refresh delivery is best-effort and does not change the result
+of a committed database operation. Remaining parser-event topic mappings and
 other mutation producers are not yet wired. A moisture refresh names a plant
 only when all matching committed rows contain the same captured plant ID.
 Otherwise it signals the broad `plant` topic only; detail subscribers must
@@ -414,17 +421,23 @@ time without a new database row or a refresh; output watchdog changes also may
 not trigger a plant refresh. Clients displaying this status should refetch on
 plant refresh and reconnection, and every 30 seconds while visible.
 `diagnosticsState` distinguishes unavailable and unconfigured parser
-diagnostics. Error flags and direct board connection state remain unavailable;
-`connectionState` is unknown. A stored image URL
-is a reference only and does not implement image upload or serving.
+diagnostics. Each plant includes flags for an open board error, missing sensor,
+disabled assigned sensor, missing stored reading, and a reading older than one
+day. Staleness uses the live observation time when available, otherwise the
+stored reading time. The matching open plant error is included when present;
+direct board connection state remains unknown. A stored image URL is a
+reference only and does not implement image upload or serving.
 
 `GET /internal/plants/history` allows ADMIN and USER to list current and
 soft-deleted plants. It accepts `status=all|active|deleted` (default `all`)
 and `before` for ID-descending pages of at most 50, returning `items` and
 `nextBefore`. Items include name, current board ID and name if assigned,
 recorded board name, plant number, creation time, and deletion time. This
-list reflects current database state rather than a fixed browsing snapshot;
-plant detail remains to be implemented.
+list reflects current database state rather than a fixed browsing snapshot.
+`GET /internal/plants/{id}` returns the same current configuration and
+diagnostic view for either an active or deleted plant, including its image,
+desired moisture range, watering settings, assignments, last stored reading,
+error details, and plant flags.
 `PUT /internal/plants/{id}/name` allows either role to rename an active
 plant, trims its nonempty name, and saves it without a board command.
 Deleted and missing plants return 404. A successful rename produces internal
@@ -503,8 +516,11 @@ retrieves the parser's opt-in read-only snapshot with a separate
 `PARSER_API_SECRET`. It rejects invalid, unavailable, redirected, oversized
 (over 1 MiB), or slow (over two seconds) responses rather than returning stale
 or success-shaped data. Board connection does not imply initialization;
-retained errors can be stale and database-link state can be unknown. This
-route is a snapshot, not a subscription.
+retained errors can be stale. `controllerState` is the parser-to-Controller
+link, and `databaseState` is a fresh Controller-to-PostgreSQL probe, reported
+as `connected` or `unavailable`. If the database cannot authorize the request,
+the route returns the explicit authorization/database failure instead of
+bypassing role checks. This route is a snapshot, not a subscription.
 
 `POST /internal/admin/parser/test` checks ADMIN on every request and forwards
 an exact `{ board, command }` sensor-test request to the authenticated parser
@@ -651,8 +667,15 @@ connection or initialization guarantee. `lastInitializationState` and
 `lastInitializationAt` expose the last stored parser outcome, which may be
 stale or null when no outcome has been received. ADMIN diagnostics
 invalidations prompt clients to fetch another snapshot; delivery is
-best-effort. Last readings, error history, and client refresh remain to be
-implemented.
+best-effort. Each readable sensor device includes its latest nonfuture stored
+reading when the reading has an explicit sensor identity: captured database
+sensor ID for moisture, or board ID/name plus configured device number for
+water-level, temperature, humidity, and luminosity. Zone averages are not
+attributed to individual sensors; devices without a protocol-reported
+individual reading return null. `GET /internal/admin/devices/{id}/errors`
+returns paginated errors matched to that device's captured database identity.
+Legacy errors without such an identity remain available through the
+board-filtered diagnostics history rather than being guessed onto a device.
 
 `PUT /internal/admin/boards/{id}/settings` saves a plant reading interval or
 a plant/environment relay-expander count. It commits under the board lock,
@@ -716,7 +739,11 @@ diagnostics are unavailable or the identity cannot be verified. The response
 includes `diagnosticsState` to distinguish unavailable and unconfigured
 diagnostics. These states do not establish that a stored reading is live. Schedule
 mode and retained manual times describe configuration, not the times confirmed
-in effect. Window settings describe desired configuration. `lastReported`
+in effect. `effectiveSchedules` resolves each schedule for the current UTC
+date: manual schedules use their retained times, while automatic schedules use
+that date's usable sunrise and sunset. It includes the source and a resolved or
+unavailable status; it does not claim that the board confirmed those times.
+Window settings describe desired configuration. `lastReported`
 separately contains the latest stored automatic flags and position per window,
 with board and receive timestamps; it excludes reports predating board creation.
 Its `live` value is null because connectivity and current attribution are not
@@ -729,9 +756,11 @@ The documented protocol has no zone-light on/off report; a light's mode or
 schedule is not evidence that it is currently on.
 `lastReportedMeasurements` similarly provides the latest stored temperature,
 humidity, and luminosity for each captured zone, or null when unavailable.
+The separate `/internal/dashboard/zones` response provides current zone
+measurements with live status when parser diagnostics can verify them.
 `hasOpenAlert` reports stored open alerts rather than an evaluated current
-reading. Verified live window state, current measurements and equipment states,
-scheduled actions, and live refresh remain to be implemented.
+reading. Window position and equipment state remain last-reported database
+values; a window movement report does not confirm physical completion.
 
 ## Alerts and mobile notifications
 
@@ -915,6 +944,13 @@ closed. Send only to an authorized app that is listening; an absent listener
 does not cause retry or repeated delivery. Respect device notification and
 silent settings, including Android force-stop, without altering saved alerts.
 No independent push service or guaranteed closed-app delivery is assumed.
+The Controller currently publishes authorized WebSocket refresh signals, not
+operating-system notifications. CT-061 requires an active client listener that
+can receive alert payloads and apply the user's preferences and device
+notification settings; closed-app delivery additionally requires that client's
+background-listening behavior. Implementing this safely needs the active
+client's notification contract and cannot be completed by the Controller
+alone.
 `GET /internal/me/notification-preferences` returns the five categories with
 their saved `enabled` and `whileClosed` values. A null value means no choice
 was saved and is not permission to notify. `PUT` on
@@ -953,7 +989,13 @@ percentage or null. Daily `minimum`, `average`, and `maximum` are in volts.
 The separate `calibratedReadings`, `percentMinimum`, `percentAverage`, and
 `percentMaximum` fields summarize only readings with captured percentages;
 the three percentage statistics are null when no such readings exist.
-The response does not claim that a reading is live or count watering events.
+Each daily summary also includes `waterings`, calculated as the board watering
+counter delta across stored readings. The latest counter before the rolling
+window seeds the first delta; with no baseline the first delta is zero, and a
+decreased counter is treated as a reset whose current value is the delta.
+Summaries use all readings in the window, independently of the paged reading
+list, and do not claim that a reading is live or enumerate individual watering
+events.
 
 ## Alarms (API-031)
 

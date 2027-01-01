@@ -55,21 +55,22 @@ describe("parser notification boundary", () =>
         status,
         { eventId, type: "status", component: "board", board: "p1", state: "connected",
           path: "serial", wasConnected: true, at },
-        { eventId, type: "alert", source: "database", board: "p1", kind: "plantMoisture",
-          key: "plantMoisture:1", message: "Database write failed", at },
       ];
-      for(const payload of valid.slice(0, 2))
+      for(const payload of valid)
       {
         const response = await app.inject({ method: "POST", url, headers, payload });
         expect(response.statusCode).toBe(200);
         expect(response.json()).toEqual({ accepted: true });
       }
-      const unsupported = await app.inject({ method: "POST", url, headers, payload: valid[2] });
-      expect(unsupported.statusCode).toBe(503);
-      expect(unsupported.json().error.message).toBe("Parser notification processing is not implemented");
       for(const payload of [
         {}, { ...status, eventId: "bad" }, { ...status, at: "invalid" }, { ...status, extra: true },
         { ...status, state: "unknown" },
+        { eventId, type: "alert", source: "unsupported", board: "p1", kind: "serial",
+          key: "serial", message: "Failed", at },
+        { eventId, type: "change", board: "p1", kind: "unsupported", key: "other",
+          item: { kind: "unsupported" }, at },
+        { eventId, type: "change", board: "p1", kind: "connection", key: "connected",
+          item: { event: "connected", path: "serial", extra: true }, at },
         { eventId, type: "change", board: "p1", kind: "waterLevel", key: "waterLevel:1",
           item: { kind: "waterLevel", sensor: -1, value: 42, timestamp: 1 }, at },
       ])
@@ -80,6 +81,82 @@ describe("parser notification boundary", () =>
         payload: { ...status, padding: "x".repeat(65536) } });
       expect(large.statusCode).toBe(413);
       expect(query).not.toHaveBeenCalled();
+    }
+    finally { await app.close(); }
+  });
+
+  it.each(["database", "serial"] as const)("stores %s alerts before publishing and accepts exact retries", async (source) =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const statements: string[] = [];
+    const client = {
+      query: vi.fn(async (sql: string) => {
+        statements.push(sql);
+        if(sql.includes("INSERT INTO parser_notification_receipts"))
+          return { rows: [{ event_id: eventId }], rowCount: 1 };
+        if(sql.includes("INSERT INTO alerts"))
+          return { rows: [{ id: "81" }], rowCount: 1 };
+        return { rows: [], rowCount: 0 };
+      }),
+      release: vi.fn(),
+    };
+    vi.spyOn(pool, "connect").mockResolvedValue(client as never);
+    const publish = vi.spyOn(TopicHub.prototype, "publish").mockImplementation(async () => {
+      expect(statements).toContain("COMMIT");
+    });
+    const app = await createServer(pool, websiteSecret, pool, null, parserSecret);
+    const event = { eventId, type: "alert", source, board: "p1", kind: source === "serial" ? "serial" : "reading",
+      key: source === "serial" ? "/dev/ttyP1" : "plantMoisture:1",
+      message: source === "serial" ? "Serial connection error" : "Controller could not accept the event", at };
+    const headers = { "x-ezgreen-parser-secret": parserSecret };
+    try
+    {
+      const response = await app.inject({ method: "POST", url: "/internal/parser/events", headers, payload: event });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ accepted: true });
+      expect(statements).toContain("BEGIN");
+      expect(statements).toContain("COMMIT");
+      expect(statements.some((sql) => sql.includes("INSERT INTO alerts"))).toBe(true);
+      expect(publish).toHaveBeenCalledWith(["alert"], "81");
+
+      const duplicateClient = {
+        query: vi.fn(async (sql: string) => {
+          if(sql.includes("INSERT INTO parser_notification_receipts")) return { rows: [], rowCount: 0 };
+          if(sql.startsWith("SELECT payload =")) return { rows: [{ matches: true }], rowCount: 1 };
+          return { rows: [], rowCount: 0 };
+        }),
+        release: vi.fn(),
+      };
+      vi.spyOn(pool, "connect").mockResolvedValue(duplicateClient as never);
+      const retry = await app.inject({ method: "POST", url: "/internal/parser/events", headers, payload: event });
+      expect(retry.statusCode).toBe(200);
+      expect(duplicateClient.query).not.toHaveBeenCalledWith(expect.stringContaining("INSERT INTO alerts"), expect.anything());
+      expect(publish).toHaveBeenCalledTimes(1);
+    }
+    finally { await app.close(); }
+  });
+
+  it("rejects parser alert ID reuse with different content", async () =>
+  {
+    const pool = createPool({ host: "127.0.0.1", port: 5432, database: "unused", user: "unused", password: "unused" });
+    const client = {
+      query: vi.fn(async (sql: string) => sql.startsWith("SELECT payload =")
+        ? { rows: [{ matches: false }], rowCount: 1 } : { rows: [], rowCount: 0 }),
+      release: vi.fn(),
+    };
+    vi.spyOn(pool, "connect").mockResolvedValue(client as never);
+    const publish = vi.spyOn(TopicHub.prototype, "publish").mockResolvedValue();
+    const app = await createServer(pool, websiteSecret, pool, null, parserSecret);
+    try
+    {
+      const response = await app.inject({ method: "POST", url: "/internal/parser/events",
+        headers: { "x-ezgreen-parser-secret": parserSecret },
+        payload: { eventId, type: "alert", source: "serial", board: "p1", kind: "serial",
+          key: "/dev/ttyP1", message: "Serial connection error", at } });
+      expect(response.statusCode).toBe(409);
+      expect(response.json().error.code).toBe("conflict");
+      expect(publish).not.toHaveBeenCalled();
+      expect(client.release).toHaveBeenCalledWith(false);
     }
     finally { await app.close(); }
   });
