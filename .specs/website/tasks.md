@@ -1,208 +1,68 @@
 # Website Tasks
 
-Implements [requirements.md](requirements.md) and [design.md](design.md) in
-`ezgreen-web`: a Next.js (App Router), React, TypeScript, and Tailwind CSS
-site whose server talks only to the Controller/API.
+Implement [requirements.md](requirements.md) and [design.md](design.md) in
+`ezgreen-web` with Next.js, React, TypeScript, and Tailwind CSS. The website
+server talks to the Controller; browser and mobile clients use website routes.
 
-## How to use this list
+Tasks are complete when website behavior works with mocks or the local
+Controller API. Physical, deployment, and full-stack checks are in the
+[integration checklist](../integration-checklist.md); `-old` directories
+are reference only. Watering and tank setup controls are not yet in scope.
 
-- `[ ]` to do, `[x]` done, `[B]` blocked on a decision listed under
-  "Blocked decisions".
-- Internal technical shapes (route paths, payloads, component structure) are
-  decided inside the task that needs them and written into
-  [design.md](design.md) before the task is marked done.
-- Folders ending in `-old` (`ezgreen-web-old`, `testsite-old`) are reference
-  only. Do not copy their direct database access, server-sent events, or
-  page refresh timers (see "Reference material" in the requirements).
-- Unit tests use Vitest with React Testing Library; end-to-end tests use
-  Playwright.
+## Milestone 1: Core plumbing and identity
 
-Depends on the [Controller/API tasks](../controller-api/tasks.md) for every
-read and action, and on [parser tasks](../parser/tasks.md) PT-020 and PT-041
-for end-to-end tests.
+- [ ] **WT-001 Project.** Create the Next.js app with TypeScript, Tailwind, ESLint, development, build, start, typecheck, lint, and test scripts, a README, and an `.env.example` (WEB-001).
+- [ ] **WT-002 Test tools.** Configure Vitest with React Testing Library and Playwright for high-value checks on phone and computer sizes in light and dark appearance.
+- [ ] **WT-003 Controller client.** Provide a server-only Controller client using the shared secret and signed-in internal user ID, with page-friendly result and error handling (WEB-003, API-021).
+- [ ] **WT-004 Client-facing routes.** Create session-checked JSON routes for browser and mobile reads and actions and document them in [design.md](design.md) (MOB-001, API-003).
+- [ ] **WT-010 Sign-in.** Implement approved Google sign-in with Better Auth, sessions, sign-out, ADMIN bootstrap, onboarding, and local-network HTTPS; verify its storage integration while keeping account data behind the Controller and secrets out of source control (WEB-090, WEB-092).
+- [ ] **WT-011 E2E-only sign-in.** Provide a seeded-user sign-in only in the E2E environment, absent from production builds.
+- [ ] **WT-012 Navbar and layout.** Show only permitted pages, current-page and alert indicators, sign-out, and responsive navigation with the documented closing behavior (WEB-015, WEB-016).
+- [ ] **WT-013 Appearance.** Follow the device's light or dark setting (WEB-008).
+- [ ] **WT-014 Shared pieces.** Provide connection and unavailable-service banners, data and device markers, accurate action results, confirmation dialogs, sun-time attribution, and loading/error states (WEB-007, WEB-011–014, WEB-089).
+- [ ] **WT-037 Local time.** Convert returned UTC timestamps to device-local display and local schedule inputs back to UTC, including offsets and daylight-saving transitions (WEB-018).
 
-## 1. Setup
+## Milestone 2: Primary pages
 
-- [ ] **WT-001 Project.** Create the Next.js app in `ezgreen-web` with
-  TypeScript, Tailwind CSS, ESLint, `build`, `start`, `dev`, `typecheck`,
-  `lint`, and `test` scripts, a README, and `.env.example` (Controller/API
-  URL and shared secret, port) (WEB-001).
-- [ ] **WT-002 Test tools.** Add Vitest with React Testing Library, and
-  Playwright with phone and computer projects in light and dark appearance.
-- [ ] **WT-003 Controller/API client.** Server-only module that calls the
-  Controller/API over localhost with the shared secret and the signed-in
-  user's internal ID, and turns its result and error shapes into
-  page-friendly results. Nothing in the browser bundle can reach it
-  (WEB-003, API-021).
-- [ ] **WT-004 Client-facing routes.** JSON routes on the website server for
-  every read and action, used by the browser and by the mobile app
-  (MOB-001, API-003). Each route checks the session and forwards to the
-  Controller/API. Record the route list in [design.md](design.md).
-- [ ] **WT-005 Live connection.** A custom Node server around Next.js that
-  accepts browser and app WebSocket connections, checks the session, and
-  relays subscribe, unsubscribe, and refresh signals to and from the
-  Controller/API (WEB-004).
-- [ ] **WT-006 Live refresh hook.** One connection per tab shared by all
-  pages; a hook that subscribes a page to its topics, re-fetches on a
-  signal, unsubscribes on leaving, and re-subscribes and re-fetches after
-  reconnecting (WEB-010, "Page topics").
+Each page follows its requirements and allowed actions, with controls shown
+only to permitted users.
 
-## 2. Sign-in and layout
+- [ ] **WT-020 Dashboard.** Show current values, 30 days of day/night averages in seven-day windows, fallback markers, sun times, current time, and attention summary for one zone (WEB-020–023).
+- [ ] **WT-021 Plants.** Show plant cards with pictures, assignments, moisture, timestamps, and flags; provide detail, confirmed removal, and add navigation (WEB-030, WEB-031, WEB-039).
+- [ ] **WT-022 Add plant.** Select a free calibrated sensor and configure range, valve, pump, pot size, and plant type (WEB-032).
+- [ ] **WT-023 Plant history.** Filter active and deleted plants and restore with an available sensor or without one (WEB-033, WEB-034).
+- [ ] **WT-024 Plant detail.** Show details, 30-day chart, summary, flags, and deleted-plant view; support rename, range, watering, sensor changes, error clearing, deletion, and restore (WEB-035–038).
+- [ ] **WT-026 Environment.** Implement zone and equipment management, manual and automatic controls and schedules, window movement and temperatures, per-window/all-window modes, return-to-automatic, alarms, and developer-only device creation (WEB-040–049).
+- [ ] **WT-027 History.** Show the rolling seven days with data and entity filters, held values, disconnection gaps, and a Full History link (WEB-050, WEB-051).
+- [ ] **WT-028 Alerts.** Provide the global indicator, open alerts, alarm details, acknowledge, board-error clearing, and alert history (WEB-060–063).
+- [ ] **WT-029 ADMIN diagnostics.** Show board states, recent messages, database link, connection events, and unparsed lines filterable by board (WEB-070, WEB-071).
+- [ ] **WT-030 Devices.** Show collapsible board and device categories, counts, details, status markers, Add device, and Config links; indicate default environmental configuration until `cfgok` (WEB-084).
+- [ ] **WT-031 Config.** Add and edit boards and devices with type-specific inputs, test availability, readings, connection status, enable/disable/remove, calibration, board settings, and error history (WEB-072–074, WEB-080–083, WEB-085–089).
+- [ ] **WT-032 Users.** Create, disable, and remove users and set roles (WEB-091).
+- [ ] **WT-033 Notification settings.** Provide per-category preferences and an all-off switch shared with mobile (API-030).
+- [ ] **WT-034 Full History.** Stream any retained range without server buffering into a page-local snapshot with local filters and pagination, no live subscription or export, and explicit transfer and missing-end-marker failures; reopening loads a new snapshot (WEB-052, CT-037).
+- [ ] **WT-035 Temperature unit.** Share formatting and input conversion for the user's °F/°C preference, including differentials, while sending °F to the Controller (WEB-017, CT-038).
+- [ ] **WT-036 Several dashboard zones.** Display zones separately with named chart lines and expandable history (CT-039).
 
-- [B] **WT-010 Sign-in.** Sign-in page, sessions, and sign-out (WEB-090,
-  WEB-092). Blocked on the "Sign-in method" decision.
-- [ ] **WT-011 E2E-only sign-in.** A test-only sign-in that creates a
-  session for a seeded user. It only works when the website runs in the
-  e2e environment and is absent from production builds.
-- [ ] **WT-012 Navbar and layout.** Shared signed-in layout with the navbar:
-  pages the user may open only, current page highlighted, alert indicator,
-  sign-out, top bar on computer widths, menu button on phone widths that
-  closes on selection, outside click, or Escape (WEB-016, WEB-015). Uses
-  the page names from the requirements; final labels are WT-015.
-- [ ] **WT-013 Light and dark appearance.** Follow the device setting
-  (WEB-008).
-- [ ] **WT-014 Shared pieces.** Status banners for lost live connection and
-  unavailable services (WEB-011); last-updated, not-live, disabled, and
-  no-board markers (WEB-012, WEB-089); action result display for rejected,
-  sent, confirmed, board error, no reply, and partial failure (WEB-013);
-  confirmation dialog (WEB-014); sun-times attribution (WEB-007); loading
-  and error states.
-- [B] **WT-015 Final navbar labels.** Final page labels, icons, and
-  grouping. Blocked on the "Navigation" decision.
+## Milestone 3: Live refresh and service packaging
 
-## 3. Pages
-
-Each page follows its requirement section and user-actions table, subscribes
-to its topics from "Page topics", and shows controls only to users allowed
-to use them (WEB-015).
-
-- [ ] **WT-020 Dashboard.** Current temperature and humidity above their
-  charts; 30 days of day and night averages in seven-day windows with
-  chart scrolling (Previous/Next buttons if scrolling is not practical);
-  fallback days marked; today's sun times and the current time; attention
-  summary (WEB-020–023). Built for one zone; several zones are WT-036.
-- [ ] **WT-021 Plants.** Cards with picture, name, board and plant number,
-  moisture, last updated, and flags; title or picture opens Plant detail;
-  Remove with confirmation; Add opens Add plant (WEB-030, WEB-031, WEB-039).
-- [ ] **WT-022 Add plant.** Choose a free calibrated sensor and set range,
-  valve, pump, pot size, and plant type (WEB-032).
-- [ ] **WT-023 Plant history.** All plants with active, deleted, and all
-  filters; restore with the replacement-hardware choice (WEB-033, WEB-034).
-- [ ] **WT-024 Plant detail.** Picture, details, 30-day chart with the range
-  shown, daily summary, flags; rename, moisture range, watering on/off,
-  add, change, and remove sensor, clear error, delete; deleted-plant view
-  with restore (WEB-035–038).
-- [B] **WT-025 Plant pictures.** Add and change picture (WEB-037). Blocked on
-  the "Plant images" decision. The Plant detail and Plants pages show a
-  placeholder until done.
-- [ ] **WT-026 Environment.** Zones with measurements and equipment; manual
-  control and automatic flags; zone settings; adding and removing zones and
-  equipment; per-schedule automatic or manual times; windows with open,
-  close, stop, per-window and all-windows automatic/manual, and open and
-  close temperatures; return-to-automatic setting; alarms with create,
-  edit, enable, disable, and delete; developer-only Add device
-  (WEB-040–049).
-- [ ] **WT-027 History.** Chosen time range, data type, and zone, plant, or
-  device filter; values held between changes and gaps for disconnections
-  (WEB-050, WEB-051). The longest selectable range and export are WT-034.
-- [ ] **WT-028 Alerts.** Global indicator and alerts page with open alerts,
-  alarm details, acknowledge, clear board error, and alert history
-  (WEB-060–063).
-- [ ] **WT-029 Developer diagnostics.** Board states, latest messages,
-  database link, connection events, and unparsed lines filterable by board
-  (WEB-070, WEB-071).
-- [ ] **WT-030 Devices.** Collapsible categories for boards and each device
-  type with counts, entry details and markers, Add device, entries open
-  Config (WEB-084).
-- [ ] **WT-031 Config.** Add or edit boards and devices with only the inputs
-  for the chosen type; Test (with the reasons it is not offered); last
-  reading; board connection and latest messages; enable, disable, and
-  remove; calibration; board-wide settings; error history table
-  (WEB-072–074, WEB-080–083, WEB-085–089).
-- [ ] **WT-032 Users.** Create, disable, and remove users and set roles
-  (WEB-091).
-- [ ] **WT-033 Notification settings.** Per-category preferences and the
-  all-off switch for the signed-in user, shared with the mobile app
-  (API-030).
-- [B] **WT-034 History range limit and export.** Longest selectable range
-  and an export button if wanted (CT-037). Blocked on the "History limits"
-  decision.
-- [ ] **WT-035 Temperature unit.** °F or °C choice in the user's settings
-  (CT-038); one shared formatting module converts every displayed
-  temperature and converts entered temperatures and differentials back to
-  °F before sending (WEB-017).
-- [B] **WT-036 Several zones on the dashboard.** Dashboard layout for more
-  than one zone (CT-039). Blocked on the "Multiple zones" decision.
-
-## 4. Deployment
-
-- [ ] **WT-040 Linux service.** Production build, systemd unit started
-  after the Controller/API, and local-network access only (WEB-002).
-
-## 5. Unit tests
-
-- [ ] **WT-050** Live refresh hook: subscribes on open, re-fetches on its
-  topic only, unsubscribes on leave, re-subscribes after reconnect.
-- [ ] **WT-051** Action result display shows each result kind, and never
-  shows "done" for written, no reply, or partial failure.
-- [ ] **WT-052** Navbar: lists only allowed pages, highlights the current
-  page, opens and closes on phone widths.
-- [ ] **WT-053** Form validation before sending: moisture range, window
-  temperatures, heating and cooling set points, empty names, duplicate
-  ports and board IDs.
-- [ ] **WT-054** Dashboard week navigation stays within 30 days and leaves
-  the current values unchanged.
-- [ ] **WT-055** Client-facing routes reject requests without a session and
-  never accept a user ID or role from the client.
-- [ ] **WT-056** Temperature conversion: 68 °F shows as 20 °C; 30 °C entered
-  is sent as 86 °F; a 5 °C differential is sent as 9 °F (no 32° offset);
-  converting to °C and back returns the original °F value; humidity,
-  moisture, and lux are never converted.
-
-## 6. End-to-end tests (Playwright)
-
-Run the full stack — parser with simulated boards (PT-041), Controller/API,
-and website — against the `ezgreen_e2e` database, reset before each run
-(PT-020), signed in with the E2E-only sign-in (WT-011). Every test runs on
-phone and computer sizes in light and dark appearance.
-
-- [ ] **WT-060 E2E harness.** One command that resets `ezgreen_e2e`, starts
-  the simulator, parser, Controller/API, and website with `.env.e2e`, waits
-  until they are ready, runs Playwright, and stops everything.
-- [ ] **WT-061** Navigation and permissions: navbar on every page; a regular
-  user does not see or reach developer pages or controls.
-- [ ] **WT-062** Dashboard: current values, history navigation, attention
-  summary after a simulated error and disconnect.
-- [ ] **WT-063** Plants: add, open detail, rename, range, watering, change
-  and remove sensor, clear error, remove, and restore, checking the
-  commands the simulated board received.
-- [ ] **WT-064** Environment: window open and close switch to manual first;
-  all-windows automatic; schedules automatic and manual; zone settings
-  validation; return to automatic at the day/night change.
-- [ ] **WT-065** Alarms and alerts: an out-of-range simulated reading opens
-  an alert live on another open page; returning in range closes it;
-  acknowledge and clear error.
-- [ ] **WT-066** Live refresh: a plant change refreshes the plant list and
-  that plant only; leaving a page stops its updates; a dropped connection
-  is shown and the page catches up after reconnecting; stopping the
-  Controller/API shows the unavailable banner.
-- [ ] **WT-067** Devices and Config: add a device, test a sensor, test an
-  assigned moisture sensor, calibrate, disable and enable a device and a
-  board (disabled indicators on other pages), remove a board (devices show
-  "no board" and are not sent at the next initialization), error history.
-- [ ] **WT-068** Developer diagnostics: connection events and unparsed lines
-  from a simulated garbled line.
-- [ ] **WT-069** History: held values and disconnection gaps.
+- [ ] **WT-005 Live connection.** Accept authenticated browser and app WebSocket connections in a custom Node server and relay subscriptions and refresh signals with the Controller (WEB-004).
+- [ ] **WT-006 Live refresh hook.** Share one connection per tab, subscribe by page topic, refresh on signals, unsubscribe on exit, and resubscribe and catch up after reconnect (WEB-010).
+- [ ] **WT-040 Linux service.** Provide a production build and systemd unit ordered after the Controller, with local-network access only (WEB-002).
 
 ## Blocked decisions
 
-| Decision | Blocks |
-| --- | --- |
-| Sign-in method | WT-010 (E2E uses WT-011 meanwhile) |
-| Plant images | WT-025 |
-| Permission matrix for regular users | Which controls regular users see (CT-013) |
-| Navigation labels, icons, and grouping | WT-015 |
-| History limits and export | WT-034 |
-| Multiple zones on the dashboard | WT-036 |
-| Alarm rules (important category, delay before alerting) | CT-051; the website shows whatever alerts it produces |
-| Removing a board's devices | CT-052; WT-031 shows whatever assignments it leaves |
+- [B] **WT-015 Final navbar labels.** Finalize labels, icons, and grouping after the navigation decision; use requirement names meanwhile.
+
+## Deferred (Post-MVP)
+
+- [ ] **WT-016 Emergency sign-in.** Support pre-enrolled per-user emergency passkeys and valid sessions during internet outages on the trusted LAN (WEB-090).
+- [ ] **WT-017 Local recovery account.** Provide a securely provisioned LAN-only recovery account with limited user and role management, independent of Google and internet access (WEB-093).
+- [B] **WT-025 Plant pictures.** Add or change uploaded plant pictures after the image-pipeline decision; use placeholders meanwhile (WEB-037).
+- [ ] **WT-050 Live refresh unit tests.** Cover subscriptions, topic refresh, unsubscribe, and reconnect.
+- [ ] **WT-051 Action result unit tests.** Cover each result without falsely presenting unconfirmed outcomes as complete.
+- [ ] **WT-052 Navbar unit tests.** Cover permission filtering, current page, and responsive menu behavior.
+- [ ] **WT-053 Form validation unit tests.** Cover ranges, temperatures, names, ports, and board IDs.
+- [ ] **WT-054 Dashboard unit tests.** Cover seven-day navigation within the 30-day window.
+- [ ] **WT-055 Client route unit tests.** Reject missing sessions and client-supplied user IDs or roles.
+- [ ] **WT-056 Temperature conversion unit tests.** Cover °F/°C values, differentials, round trips, and unrelated measurements.

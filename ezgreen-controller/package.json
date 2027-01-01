@@ -1,0 +1,37 @@
+{
+  "name": "ezgreen-controller",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local greenhouse Controller/API service.",
+  "engines": {
+    "node": ">=24 <27"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/main.js",
+    "dev": "node --watch src/main.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate": "node scripts/migrate.mjs",
+    "db:schema": "npm run db:migrate",
+    "db:e2e:create": "node scripts/create-e2e-db.mjs",
+    "db:e2e:reset": "node scripts/reset-e2e-db.mjs",
+    "db:seed": "node scripts/seed-dev-data.mjs"
+  },
+  "dependencies": {
+    "@fastify/websocket": "^11.3.8",
+    "ezgreen-parser": "file:../ezgreen-parser",
+    "fastify": "^5.12.10",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.1",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "ws": "^8.23.4"
+  }
+}

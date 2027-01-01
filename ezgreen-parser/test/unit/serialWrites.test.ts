@@ -100,6 +100,24 @@ describe("serial board writes", () =>
     await board.close();
   });
 
+  it("rechecks permission before a queued command is written", async () =>
+  {
+    const board = new SerialDevice({ name: "plant", port: "test", baudRate: 1000000 });
+    await board.open();
+    let allowed = true;
+    const first = board.writeLine("first");
+    const second = board.writeLine("second", () => allowed);
+    const cancelled = expect(second).rejects.toThrow("cancelled before it was sent");
+    await vi.waitFor(() => expect(serial.writes).toEqual(["first\n"]));
+    allowed = false;
+    serial.writeCallbacks.shift()!(null);
+    serial.drainCallbacks.shift()!(null);
+    await first;
+    await cancelled;
+    expect(serial.writes).toEqual(["first\n"]);
+    await board.close();
+  });
+
   it("lets a different board write while one is waiting", async () =>
   {
     const firstBoard = new SerialDevice({ name: "first", port: "one", baudRate: 1000000 });

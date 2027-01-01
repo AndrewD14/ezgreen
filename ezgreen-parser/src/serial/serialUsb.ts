@@ -19,6 +19,9 @@ export interface SerialDeviceConfig
 {
   name: string;
   boardType?: BoardType;
+  boardId?: string;
+  enabled?: boolean;
+  maintenanceDisabled?: boolean;
   /** Expected OS path; used as fallback when serialNumber is absent or not found. */
   port: string;
   baudRate: number;
@@ -31,6 +34,7 @@ export interface SerialDeviceConfig
 export interface SerialDeviceEvents
 {
   data: [line: string];
+  activity: [];
   error: [error: Error];
   close: [];
   status: [status: SerialDeviceStatus];
@@ -136,6 +140,7 @@ export class SerialDevice extends EventEmitter<SerialDeviceEvents>
 
         this._lastChunk = { gapMs: this.lastChunkAt ? now - this.lastChunkAt : 0, bytes: chunk.length };
         this.lastChunkAt = now;
+        if(chunk.length > 0) this.emit("activity");
       });
 
       const parser = port.pipe(new ReadlineParser({ delimiter: this.delimiter }));
@@ -187,13 +192,14 @@ export class SerialDevice extends EventEmitter<SerialDeviceEvents>
     });
   }
 
-  write(payload: string | Buffer): Promise<void>
+  write(payload: string | Buffer, allowed?: () => boolean): Promise<void>
   {
     const port = this.port;
 
     if(!port || !port.isOpen) return Promise.reject(new Error(`${this.name} (${this.path}) is not open`));
 
     return this.commands.enqueue(() => {
+      if(allowed && !allowed()) throw new Error(`${this.name} command cancelled before it was sent`);
       if(this.port !== port || !port.isOpen) throw new Error(`${this.name} (${this.path}) disconnected before command was sent`);
 
       return new Promise((resolve, reject) => {
@@ -207,9 +213,9 @@ export class SerialDevice extends EventEmitter<SerialDeviceEvents>
   }
 
   /** Convenience for text commands; appends the configured delimiter. */
-  writeLine(line: string): Promise<void>
+  writeLine(line: string, allowed?: () => boolean): Promise<void>
   {
-    return this.write(line + this.delimiter);
+    return this.write(line + this.delimiter, allowed);
   }
 
   private setStatus(status: SerialDeviceStatus): void

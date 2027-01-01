@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { BoardType } from "./boardType.js";
 
 type Field =
@@ -9,82 +10,82 @@ type Field =
 type CommandSpec = { readonly prefix: string; readonly fields: readonly Field[] };
 
 const clock = ["year", "month", "day", "hour", "minute", "second"] as const;
-const schedule = ["int", "hour", "minute", "hour", "minute"] as const;
-const location = ["int", "int", "int"] as const;
+const schedule = ["uint", "hour", "minute", "hour", "minute"] as const;
+const location = ["uint", "uint", "uint"] as const;
 
 export const COMMANDS = {
   "plant.addPlant": { prefix: "ap", fields: ["uint", ...location, "float", "float", "float", "float"] },
-  "plant.addWaterLevelSensor": { prefix: "aw", fields: ["int", ...location] },
-  "plant.addPump": { prefix: "aW", fields: ["int", ...location] },
+  "plant.addWaterLevelSensor": { prefix: "aw", fields: ["uint", ...location, "float", "float"] },
+  "plant.addPump": { prefix: "aW", fields: ["uint", ...location] },
   "plant.actuator": { prefix: "ca", fields: [...location, "plantState"] },
-  "plant.calibrateMoisture": { prefix: "cs", fields: [{ fixed: "m" }, ...location, "int"] },
-  "plant.calibrateWaterLevel": { prefix: "cs", fields: [{ fixed: "w" }, ...location, "int"] },
-  "plant.clearError": { prefix: "ce", fields: ["int"] },
-  "plant.deviceInfo": { prefix: "di", fields: [{ choices: ["p", "s", "v", "V", "w", "W"] }, "int"] },
+  "plant.testMoistureSensor": { prefix: "cs", fields: [{ fixed: "m" }, ...location, "uint"] },
+  "plant.testWaterLevelSensor": { prefix: "cs", fields: [{ fixed: "w" }, ...location, "uint"] },
+  "plant.clearError": { prefix: "ce", fields: ["uint"] },
+  "plant.deviceInfo": { prefix: "di", fields: [{ choices: ["p", "s", "v", "V", "w", "W"] }, "uint"] },
   "plant.done": { prefix: "dn", fields: [] },
   "plant.initialize": { prefix: "ip", fields: [] },
-  "plant.watering": { prefix: "pe", fields: ["int", "bool"] },
-  "plant.interval": { prefix: "pt", fields: ["int"] },
-  "plant.valve": { prefix: "pv", fields: ["int", "int", "int", "int", "int", "int"] },
-  "plant.removePlant": { prefix: "rd", fields: [{ fixed: "p" }, "int"] },
-  "plant.removeValve": { prefix: "rd", fields: [{ fixed: "v" }, "int"] },
-  "plant.removeWaterLevelSensor": { prefix: "rd", fields: [{ fixed: "w" }, "int"] },
-  "plant.removePump": { prefix: "rd", fields: [{ fixed: "W" }, "int"] },
-  "plant.relayExpanders": { prefix: "re", fields: ["int", "int", "int"] },
-  "plant.readPlant": { prefix: "sp", fields: ["int"] },
-  "plant.readWaterLevel": { prefix: "sw", fields: ["int"] },
+  "plant.watering": { prefix: "pe", fields: ["uint", "bool"] },
+  "plant.interval": { prefix: "pt", fields: ["uint"] },
+  "plant.valve": { prefix: "pv", fields: ["uint", "uint", "uint", "uint", "uint", "uint"] },
+  "plant.removePlant": { prefix: "rd", fields: [{ fixed: "p" }, "uint"] },
+  "plant.removeValve": { prefix: "rd", fields: [{ fixed: "v" }, "uint"] },
+  "plant.removeWaterLevelSensor": { prefix: "rd", fields: [{ fixed: "w" }, "uint"] },
+  "plant.removePump": { prefix: "rd", fields: [{ fixed: "W" }, "uint"] },
+  "plant.relayExpanders": { prefix: "re", fields: ["uint", "uint", "uint"] },
+  "plant.readPlant": { prefix: "sp", fields: ["uint"] },
+  "plant.readWaterLevel": { prefix: "sw", fields: ["uint"] },
   "plant.clock": { prefix: "ts", fields: clock },
-  "plant.updatePlant": { prefix: "up", fields: ["int", { fixed: "p" }, ...location, "float", "float", "float", "float"] },
-  "plant.updateValve": { prefix: "up", fields: ["int", { fixed: "v" }, "int", "int", "int", "int"] },
-  "plant.updatePump": { prefix: "up", fields: ["int", { fixed: "w" }, "int"] },
+  "plant.updatePlant": { prefix: "up", fields: ["uint", { fixed: "p" }, ...location, "float", "float", "float", "float"] },
+  "plant.updateValve": { prefix: "up", fields: ["uint", { fixed: "v" }, "uint", "uint", "uint", "uint"] },
+  "plant.updatePump": { prefix: "up", fields: ["uint", { fixed: "w" }, "uint"] },
 
-  "environment.addFan": { prefix: "aF", fields: ["int", "int", ...location] },
-  "environment.addDht22": { prefix: "ah", fields: ["int", { fixed: "d" }, "int", ...location] },
-  "environment.addCht832x": { prefix: "ah", fields: ["int", { fixed: "c" }, "int", ...location, "char", "char"] },
-  "environment.addSht45": { prefix: "ah", fields: ["int", { fixed: "s" }, "int", ...location, "char", "char"] },
-  "environment.addHumidifier": { prefix: "aH", fields: ["int", "int", ...location] },
-  "environment.addLuminositySensor": { prefix: "al", fields: ["int", "int", ...location, "char", "char"] },
-  "environment.addLight": { prefix: "aL", fields: ["int", "int", ...location] },
-  "environment.addHeater": { prefix: "aT", fields: ["int", "int", "int", ...location, ...location] },
-  "environment.addZone": { prefix: "az", fields: ["int"] },
+  "environment.addFan": { prefix: "aF", fields: ["uint", "uint", ...location] },
+  "environment.addDht22": { prefix: "ah", fields: ["uint", { fixed: "d" }, "uint", ...location] },
+  "environment.addCht832x": { prefix: "ah", fields: ["uint", { fixed: "c" }, "uint", ...location, "char", "char"] },
+  "environment.addSht45": { prefix: "ah", fields: ["uint", { fixed: "s" }, "uint", ...location, "char", "char"] },
+  "environment.addHumidifier": { prefix: "aH", fields: ["uint", "uint", ...location] },
+  "environment.addLuminositySensor": { prefix: "al", fields: ["uint", "uint", ...location, "char", "char"] },
+  "environment.addLight": { prefix: "aL", fields: ["uint", "uint", ...location] },
+  "environment.addHeater": { prefix: "aT", fields: ["uint", "uint", "uint", ...location, ...location] },
+  "environment.addZone": { prefix: "az", fields: ["uint"] },
   "environment.actuator": { prefix: "ca", fields: [...location, "bool"] },
-  "environment.cooling": { prefix: "cC", fields: ["int", "bool"] },
-  "environment.clearError": { prefix: "ce", fields: [{ choices: ["F", "H", "h", "L", "l", "T"] }, "int"] },
-  "environment.heating": { prefix: "cH", fields: ["int", "stage"] },
-  "environment.humidifiers": { prefix: "cM", fields: ["int", "bool"] },
-  "environment.deviceInfo": { prefix: "di", fields: [{ choices: ["F", "H", "h", "L", "l", "T", "z"] }, "int"] },
+  "environment.cooling": { prefix: "cC", fields: ["uint", "bool"] },
+  "environment.clearError": { prefix: "ce", fields: [{ choices: ["F", "H", "h", "L", "l", "T"] }, "uint"] },
+  "environment.heating": { prefix: "cH", fields: ["uint", "stage"] },
+  "environment.humidifiers": { prefix: "cM", fields: ["uint", "bool"] },
+  "environment.deviceInfo": { prefix: "di", fields: [{ choices: ["F", "H", "h", "L", "l", "T", "z"] }, "uint"] },
   "environment.done": { prefix: "dn", fields: [] },
-  "environment.autoCooling": { prefix: "ec", fields: ["int", "bool"] },
-  "environment.autoHeating": { prefix: "eh", fields: ["int", "bool"] },
-  "environment.autoHumidity": { prefix: "eH", fields: ["int", "bool"] },
-  "environment.autoLighting": { prefix: "eL", fields: ["int", "bool"] },
+  "environment.autoCooling": { prefix: "ec", fields: ["uint", "bool"] },
+  "environment.autoHeating": { prefix: "eh", fields: ["uint", "bool"] },
+  "environment.autoHumidity": { prefix: "eH", fields: ["uint", "bool"] },
+  "environment.autoLighting": { prefix: "eL", fields: ["uint", "bool"] },
   "environment.humiditySchedule": { prefix: "Ht", fields: schedule },
-  "environment.removeFan": { prefix: "rd", fields: [{ fixed: "F" }, "int"] },
-  "environment.removeHumiditySensor": { prefix: "rd", fields: [{ fixed: "h" }, "int"] },
-  "environment.removeHumidifier": { prefix: "rd", fields: [{ fixed: "H" }, "int"] },
-  "environment.removeLuminositySensor": { prefix: "rd", fields: [{ fixed: "l" }, "int"] },
-  "environment.removeLight": { prefix: "rd", fields: [{ fixed: "L" }, "int"] },
-  "environment.removeHeater": { prefix: "rd", fields: [{ fixed: "T" }, "int"] },
-  "environment.removeZone": { prefix: "rd", fields: [{ fixed: "z" }, "int"] },
-  "environment.relayExpanders": { prefix: "re", fields: ["int", "int", "int"] },
-  "environment.coolingTemperatures": { prefix: "sC", fields: ["int", "float", "float", "float", "float"] },
-  "environment.lightThreshold": { prefix: "sD", fields: ["int", "float"] },
-  "environment.readHumidity": { prefix: "sh", fields: ["int", "int"] },
-  "environment.heatingTemperatures": { prefix: "sH", fields: ["int", "float", "float", "float", "float", "float", "int"] },
-  "environment.readLuminosity": { prefix: "sl", fields: ["int", "int"] },
+  "environment.removeFan": { prefix: "rd", fields: [{ fixed: "F" }, "uint"] },
+  "environment.removeHumiditySensor": { prefix: "rd", fields: [{ fixed: "h" }, "uint"] },
+  "environment.removeHumidifier": { prefix: "rd", fields: [{ fixed: "H" }, "uint"] },
+  "environment.removeLuminositySensor": { prefix: "rd", fields: [{ fixed: "l" }, "uint"] },
+  "environment.removeLight": { prefix: "rd", fields: [{ fixed: "L" }, "uint"] },
+  "environment.removeHeater": { prefix: "rd", fields: [{ fixed: "T" }, "uint"] },
+  "environment.removeZone": { prefix: "rd", fields: [{ fixed: "z" }, "uint"] },
+  "environment.relayExpanders": { prefix: "re", fields: ["uint", "uint", "uint"] },
+  "environment.coolingTemperatures": { prefix: "sC", fields: ["uint", "float", "float", "float", "float"] },
+  "environment.lightThreshold": { prefix: "sD", fields: ["uint", "float"] },
+  "environment.readHumidity": { prefix: "sh", fields: ["uint"] },
+  "environment.heatingTemperatures": { prefix: "sH", fields: ["uint", "float", "float", "float", "float", "float", "uint"] },
+  "environment.readLuminosity": { prefix: "sl", fields: ["uint"] },
   "environment.lightSchedule": { prefix: "sL", fields: schedule },
-  "environment.humidityTargets": { prefix: "sM", fields: ["int", "float", "float"] },
-  "environment.readTemperature": { prefix: "st", fields: ["int", "int"] },
+  "environment.humidityTargets": { prefix: "sM", fields: ["uint", "float", "float"] },
+  "environment.readTemperature": { prefix: "st", fields: ["uint"] },
   "environment.clock": { prefix: "ts", fields: clock },
   "environment.temperatureSchedule": { prefix: "Tt", fields: schedule },
-  "environment.lightInterval": { prefix: "zl", fields: ["int", "interval"] },
-  "environment.climateInterval": { prefix: "zt", fields: ["int", "interval"] },
+  "environment.lightInterval": { prefix: "zl", fields: ["uint", "interval"] },
+  "environment.climateInterval": { prefix: "zt", fields: ["uint", "interval"] },
 
   "window.automatic": { prefix: "am", fields: [{ choices: ["f", "s", "t"] }, { choices: ["o", "c"] }, "bool"] },
   "window.control": { prefix: "cw", fields: [{ choices: ["a", "f", "s", "t"] }, { choices: ["o", "c", "s"] }] },
   "window.readAutomatic": { prefix: "sa", fields: [] },
   "window.temperatures": { prefix: "st", fields: [{ choices: ["f", "s", "t"] }, "float", "float"] },
-  "window.zone": { prefix: "sz", fields: ["int"] },
+  "window.zone": { prefix: "sz", fields: ["uint"] },
   "window.clock": { prefix: "ts", fields: clock },
 } as const satisfies Record<string, CommandSpec>;
 
@@ -138,7 +139,7 @@ export function formatCommand<K extends CommandName>(name: K, ...args: Arguments
       if(field !== "float" && !Number.isSafeInteger(value)) throw new CommandFormatError(`${name}: expected an integer`);
       const bounds: Partial<Record<Field & string, readonly [number, number]>> = {
         uint: [0, Number.MAX_SAFE_INTEGER], year: [1000, 9999], month: [1, 12], day: [1, 31],
-        hour: [0, 23], minute: [0, 59], second: [0, 59], interval: [0, 4294967296], stage: [0, 2],
+        hour: [0, 23], minute: [0, 59], second: [0, 59], interval: [0, 4294967295], stage: [0, 2],
       };
       const range = bounds[field];
 
@@ -165,6 +166,12 @@ export interface ParsedCommand
 {
   name: CommandName;
   args: (string | number | boolean)[];
+}
+
+export function wateringConfigurationFingerprint(commands: readonly string[]): string
+{
+  const configuration = commands.filter((line) => parseCommand("plant", line)?.name !== "plant.watering");
+  return createHash("sha256").update(JSON.stringify(configuration)).digest("hex");
 }
 
 /** Recognizes canonical commands produced by formatCommand for a specific board. */

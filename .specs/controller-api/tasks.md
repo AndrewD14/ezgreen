@@ -1,222 +1,149 @@
-# Controller/API Tasks
+# Controller/API tasks
 
-Implements [requirements.md](requirements.md) and [design.md](design.md) in
-the new `ezgreen-controller` folder: a Node.js and TypeScript service that
-listens only on localhost.
+Implement Controller tasks in order; pause only for a required decision or a
+blocker. Verify with `npm run typecheck` and existing integration tests.
+Physical-board and client work is tracked in
+[integration-checklist.md](../integration-checklist.md).
 
-## How to use this list
+## Milestone 1: Identity, Permissions & Standard Error Wrapper
 
-- `[ ]` to do, `[x]` done, `[B]` blocked on a decision listed under
-  "Blocked decisions".
-- Internal technical shapes (routes, payloads, topic names, transaction
-  approach, pool sizes, timeouts) are decided inside the task that needs
-  them and written into [design.md](design.md) before the task is marked
-  done.
-- Folders ending in `-old` are reference only and are never changed or used.
-- Unit tests use Vitest. Each task adds its own unit tests.
+- [x] **CT-003 Database access.** Provide a PostgreSQL connection pool and
+  query helpers; application deletes are soft deletes (API-029).
+- [x] **CT-010 Result and error model.** Standardize validation, permission,
+  database, parser, and board errors and distinguish written, confirmed,
+  board-error, no-reply, and partial-failure results without exposing secrets.
+- [x] **CT-012 Permission checks.** Check PostgreSQL roles for protected
+  requests and subscriptions; enforce ADMIN and USER permissions.
+- [x] **CT-013 USER permissions.** Provide approved USER access to normal
+  pages and actions while denying ADMIN operations.
+- [x] **CT-014 Google identity mapping.** Resolve approved Google identities
+  to internal users; reject unapproved or disabled accounts and define ADMIN
+  bootstrap and approval.
+- [x] **CT-027 Data retention.** Move rows older than six months to
+  `archive_<table>` tables on the first of each month; in January, May, and
+  September export archive rows older than one year to
+  `CONTROLLER_ARCHIVE_DIR/<table>/<YYYY>/` files, then remove them.
 
-Depends on [parser tasks](../parser/tasks.md) PT-010–PT-020 (schema and E2E
-database), PT-030 (protocol module), PT-041 (simulator), and PT-071/PT-073
-(command API and notifications).
+## Milestone 2: Command Mapping, Cache Refresh & UTC/Protocol Sync
 
-## 1. Setup
+- [x] **CT-021 Command mapping.** Map each application action to the
+  documented plant, environmental, or window command.
+- [x] **CT-026 Parser database gateway.** Authenticate parser registry,
+  configuration, event, and command-outcome requests. Keep database access
+  and post-commit notifications in the Controller.
+- [x] **CT-028 Active board configuration cache.** Warm committed board
+  snapshots, refresh them after configuration commits, and synchronize affected
+  boards without sending uncommitted changes.
+- [x] **CT-054 Protocol and UTC reconciliation.** Apply documented database
+  sensor, actuator, and zone IDs across snapshots, events, commands, and
+  guards. Preserve captured historical identities; use UTC for timestamps and
+  schedules, including `ts`, `Tt`, and cross-midnight schedules.
 
-- [ ] **CT-001 Project.** Create `ezgreen-controller` with TypeScript, an
-  HTTP server framework with WebSocket support, Vitest, `build`, `start`,
-  `dev`, `typecheck`, and `test` scripts, a README, and `.env.example`.
-  Listen on `127.0.0.1` only (API-002, API-027).
-  Done when: the service starts, answers a health check on localhost, and
-  refuses to start if configured to bind elsewhere.
-- [ ] **CT-002 Configuration.** PostgreSQL connection (database name from
-  the environment so tests use `ezgreen_e2e`), parser command API URL,
-  the shared secret the website server uses (CT-011), and the port.
-- [ ] **CT-003 Database access.** Connection pool and query helpers; every
-  "delete" is a soft delete and no code path issues a hard delete
-  (API-029).
+## Milestone 3: Plant, Zone, Window, Alert & Watering Endpoints
 
-## 2. Identity, permissions, and errors
+- [x] **CT-040 Plants.** Add, rename, set moisture range, manage sensors,
+  clear errors, soft-delete, and restore plants with hardware conflict checks.
+- [x] **CT-043 Zones.** Provide manual controls, automatic flags, settings,
+  and zone and equipment management.
+- [x] **CT-046 Return windows to automatic.** Save the setting and return
+  windows to automatic at each day/night transition of the assigned zone.
+- [x] **CT-048 Boards and devices.** Provide ADMIN board and device
+  management, enable/disable, removal, tests, calibration, and board settings.
+- [x] **CT-051 Alarm alert rules.** Apply immediate range checks, distinguish
+  warnings from alerts, and keep persisted/in-app alerts independent of
+  notification preferences. Actual mobile delivery remains CT-061.
 
-- [ ] **CT-010 Result and error model.** One result shape that separates
-  rejected, accepted, written, confirmed, board error, no reply, and
-  partial failure, and one error shape for validation, permission,
-  database, parser, board connection, and board-reported errors, with no
-  secrets sent to clients (API-017–019).
-- [ ] **CT-011 Trusted identity.** Accept requests only from the website
-  server, authenticated with a shared secret over loopback, carrying the
-  signed-in user's internal ID. Ignore any user ID or role sent by a client
-  (API-021).
-- [ ] **CT-012 Permission checks.** Load the user's roles from PostgreSQL
-  on every protected request and subscription. Developers can do
-  everything; deny when roles cannot be loaded (API-010, API-022). The
-  check is one shared function so the permission list can be filled in
-  later.
-- [B] **CT-013 Regular-user permissions.** Which pages and actions regular
-  users may use. Blocked on the "Permission matrix" decision. No regular-user
-  action has been approved yet (WEB-006, API-010), so none is granted until
-  this is decided; developers have full access.
+## Milestone 4: WebSocket Topics, Alert Categories & Linux Service
 
-## 3. Parser link and live refresh
+- [x] **CT-022 Notification endpoint.** Validate parser changes, alerts, and
+  statuses; store alerts before signaling clients.
+- [x] **CT-023 Topics and relay.** Authorize and revalidate subscriptions and
+  relay broad and resource-specific refresh topics to the website server.
+- [x] **CT-031 Plants.** Return active plants, filtered history, plant detail,
+  30-day moisture summaries, watering summaries, and plant flags.
+- [x] **CT-032 Environment.** Return zone readings, equipment states, settings,
+  effective schedules, windows, and alarms.
+- [x] **CT-033 History.** Provide rolling-week readings, equipment and window
+  states, and alerts with source filters and disconnection gaps.
+- [x] **CT-035 Diagnostics.** Provide board states, latest messages,
+  connection events, unparsed lines, and database link status.
+- [x] **CT-036 Devices and Config.** Return board and device inventory,
+  assignments, last readings, and device-specific error history.
+- [x] **CT-060 Alert categories.** Categorize alerts and apply user
+  notification preferences.
+- [x] **CT-090 Simulator integration.** Verify actions reach the correct board
+  and disconnected boards report partial failures.
+- [x] **CT-091 Notification integration.** Verify committed changes signal
+  topics and failed writes do not signal successful changes.
+- [x] **CT-092 Soft-delete integration.** Verify deletion and restoration
+  retain records and history.
+- [x] **CT-094 Window schedule integration.** Verify automatic transitions
+  and catch-up after a window board reconnects.
 
-- [ ] **CT-020 Parser client.** Send commands, test requests, and
-  maintenance disable and resume to the parser's command API, sequenced per
-  board (API-014, API-028).
-- [ ] **CT-021 Command mapping.** Turn each application action into the
-  right board command with the protocol module, for plant, environmental,
-  and window boards (API-011, API-015, API-016).
-- [ ] **CT-022 Notification endpoint.** Receive the parser's change, alert,
-  and status notifications (PAR-017) and store alerts before signaling.
-- [ ] **CT-023 Topics and relay.** Map each change to its broad and narrow
-  topics (the website's "Page topics" table), authorize subscriptions,
-  remove them when permissions change, and relay refresh-only signals to
-  the website server over a WebSocket (API-025, API-026). Record final
-  topic names in [design.md](design.md).
-- [ ] **CT-024 Board initialization status.** Expose each board's
-  initialization and connection state from the parser (API-017).
+## Completed
 
-## 4. Reads
+- [x] **CT-001 Project.** Create the localhost Controller service and tooling.
+- [x] **CT-002 Configuration.** Configure PostgreSQL, parser, secret, and port.
+- [x] **CT-004 Database tooling ownership.** Keep database runtime, migrations,
+  seeds, and scripts in the Controller.
+- [x] **CT-011 Trusted identity.** Accept the internal user ID from the trusted
+  website server over authenticated loopback.
+- [x] **CT-020 Parser client.** Forward commands, tests, and maintenance
+  requests with truthful outcomes.
+- [x] **CT-024 Board initialization status.** Expose parser connection and
+  initialization status and persisted outcomes.
+- [x] **CT-030 Dashboard.** Return current zone readings, daily climate
+  averages, sun times, and attention summary.
+- [x] **CT-034 Alerts.** Return open alerts and filterable alert history.
+- [x] **CT-037 Full History download.** Stream retained history from a
+  consistent PostgreSQL snapshot.
+- [x] **CT-038 Temperature unit setting.** Store and return each user's
+  display preference while keeping API temperatures in Fahrenheit.
+- [x] **CT-039 Several zones on the dashboard.** Return current values and
+  history separately by zone.
+- [x] **CT-042 Windows.** Provide movement, automatic/manual controls, and
+  temperature settings with truthful board outcomes.
+- [x] **CT-044 Schedules.** Save and apply manual or sun-time-based
+  temperature, humidity, and light schedules.
+- [x] **CT-045 Alarms.** Manage alarms and reconcile alerts against readings.
+- [x] **CT-047 Alerts.** Acknowledge alerts and clear supported board errors.
+- [x] **CT-050 Notification preferences.** Manage each user's own preferences.
+- [x] **CT-052 Assignments when a board is removed.** Preserve sensor
+  assignments and settings while detaching removed-board hardware.
+- [x] **CT-053 Automated watering and tank monitoring.** Configure saved
+  pumps, valves, watering, and tank sensors; provide guarded watering controls.
+  Default to disabled and require complete configuration and deployment opt-in.
+- [x] **CT-093 Board removal integration.** Verify retained assignments and
+  sensor settings during maintenance and board removal.
 
-Each read returns timestamps, "not live" for values from disconnected
-boards, and the disabled flag for readings whose device is disabled, has no
-board, or is on a disabled board (API-013, API-033, PAR-024).
+## Blocked
 
-- [ ] **CT-030 Dashboard.** Current temperature and humidity, 30 days of
-  day and night averages split by sun times (06:00–18:00 fallback, marked),
-  today's sun times, and the attention summary (WEB-020–023). Built and
-  tested for one zone; how several zones are combined is CT-039.
-- [ ] **CT-031 Plants.** Active plant list, plant history list with
-  filters, plant detail with 30-day moisture and daily summary, and the
-  plant flags in WEB-031 (WEB-030–036).
-- [ ] **CT-032 Environment.** Zones, equipment states, settings,
-  schedules with the times in effect, windows, and alarms (WEB-040–049).
-- [ ] **CT-033 History.** Readings, equipment and window states, and alert
-  history for a time range and resource, holding values between changes
-  and marking disconnections as gaps (WEB-050–051). The longest allowed
-  range and export are CT-037.
-- [ ] **CT-034 Alerts.** Open alerts and alert history (WEB-060–063).
-- [ ] **CT-035 Diagnostics.** Board states, latest messages, connection
-  events, unparsed lines, and database link status (WEB-070–071).
-- [ ] **CT-036 Devices and Config.** Boards and devices grouped by type
-  with board, port, and assignment; one board or device with its last
-  reading and error history (WEB-084–088).
-- [B] **CT-037 History range limit and export.** The longest range a
-  history request may ask for, and export (for example CSV) if wanted.
-  Blocked on the "History limits" decision.
-- [ ] **CT-038 Temperature unit setting.** Store, read, and change each
-  user's own °F or °C display choice; every temperature in requests and
-  responses stays in °F (API-034).
-- [B] **CT-039 Several zones on the dashboard.** How the dashboard read
-  combines zones: greenhouse-wide averages, per zone, or both. Blocked on
-  the "Multiple zones" decision.
+- [B] **CT-041 Plant pictures.** Decide storage, file types, size limits,
+  and card-sized copies before implementing upload and serving.
+- [B] **CT-061 Background delivery.** Provide an active app listener contract
+  for alert payloads, preference enforcement, and closed-app behavior.
+- [B] **CT-070 Linux service validation.** Install and verify startup ordering
+  on the target Linux host before enabling the unit.
+- [B] **CT-071 Network check.** Run the existing check from a different device
+  after a deployment, with all four services reachable locally and their
+  actual ports known; this workspace has no deployed server or second device.
 
-## 5. Actions
+## Deferred (Post-MVP)
 
-Every action validates before saving, saves, then sends to the board, and
-reports partial failures (API-015, API-019).
-
-- [ ] **CT-040 Plants.** Add, rename, moisture range, watering on/off, add,
-  change, or remove sensor, clear error, remove (soft delete, `rd;p;p#`,
-  sensor released), and restore with the hardware conflict rules
-  (WEB-032, WEB-034, WEB-037–039, API-029).
-- [B] **CT-041 Plant pictures.** Upload and serve plant pictures. Blocked on
-  the "Plant images" decision (storage, file types, size, smaller copy for
-  cards).
-- [ ] **CT-042 Windows.** Open, close, and stop (switching to manual
-  first), automatic/manual per window and for all windows confirmed with
-  `sa`, and open and close temperatures (WEB-042).
-- [ ] **CT-043 Zones.** Manual control, automatic flags, settings, and
-  adding and removing zones and their equipment (WEB-043–045).
-- [ ] **CT-044 Schedules.** Automatic or manual per temperature, humidity,
-  and light schedule; manual times sent only in manual mode; switching to
-  automatic sends today's sun times (WEB-046, PAR-031).
-- [ ] **CT-045 Alarms.** Create, edit, enable, disable, and soft delete
-  alarms; check each new reading against enabled alarms; one open alert per
-  alarm; re-check on create, edit, and enable; close on disable or delete
-  (WEB-047, API-031).
-- [ ] **CT-046 Return windows to automatic.** The on/off setting and the
-  timer at each day/night change of the window board's zone temperature
-  schedule (WEB-049, API-032).
-- [ ] **CT-047 Alerts.** Acknowledge alerts and clear board errors, sending
-  the board's clear-error command (WEB-061).
-- [ ] **CT-048 Boards and devices.** Developers only: add, edit, enable,
-  disable, and remove boards and devices; board disable and enable through
-  the parser's maintenance operation; board removal flags its devices as
-  having no board in the same database change; device disable sends the
-  type's remove command and enable sends its add command; Test; calibration;
-  board-wide settings (WEB-080–089, API-023, API-024, API-033).
-- [ ] **CT-049 Users.** Create, disable, and remove users and set their
-  roles (WEB-091).
-- [ ] **CT-050 Notification preferences.** Read and change only your own
-  per-category preferences and the all-off switch (API-030).
-- [B] **CT-051 Alarm alert rules.** Whether alarm alerts are important for
-  mobile background notifications, and whether a reading must stay out of
-  range for some time before an alert opens. CT-045 builds the alarm checks
-  as WEB-047 and API-031 describe them now. Blocked on the "Alarm rules"
-  decision.
-- [B] **CT-052 Assignments when a board is removed.** Whether devices left
-  with no board keep their plant or zone assignments or are released.
-  CT-048 follows WEB-080 as written. Blocked on the "Removing a board's
-  devices" decision.
-
-## 6. Mobile background notifications
-
-- [B] **CT-060 Alert categories.** Assign each alert a category and mark
-  which are important. Blocked on the "Alert list and categories" decision.
-  Until then, every alert is stored with an "uncategorized" category.
-- [B] **CT-061 Background delivery.** Deliver important alerts to phones
-  with the app closed, following API-030. Blocked on the "Background
-  delivery" decision.
-
-## 7. Deployment
-
-- [ ] **CT-070 Linux service.** systemd unit and start-up order (PostgreSQL,
-  parser, Controller/API, website).
-- [ ] **CT-071 Network check.** A script that confirms the Controller/API,
-  parser API, and PostgreSQL are not reachable from another device on the
-  network (API-002, API-004).
-
-## 8. Unit tests
-
-- [ ] **CT-080** Validation rules for every action, including moisture
-  ranges, window temperatures (`W001`), and heating/cooling set points
-  (`E022`, `E023`).
-- [ ] **CT-081** Permissions: forged user IDs and roles are ignored, regular
-  users are denied developer actions, and a database outage denies access.
-- [ ] **CT-082** Command mapping produces the exact command for each action.
-- [ ] **CT-083** Result model: written is never reported as confirmed, and
-  saved-but-not-sent is a partial failure.
-- [ ] **CT-084** Alarm engine: one alert per excursion, closes on return,
-  edit and enable re-check, disable and delete close.
-- [ ] **CT-085** Topic mapping: a plant change signals the plant list and
-  that plant only.
-- [ ] **CT-086** Day/night split and the 06:00–18:00 fallback.
-
-## 9. Integration tests (`ezgreen_e2e` + parser + simulator)
-
-- [ ] **CT-090** With the real parser and simulated boards: an action
-  reaches the right board, results are reported correctly, and a board
-  disconnect is reported as a partial failure.
-- [ ] **CT-091** Notifications: a stored reading signals its topics after
-  the write; a failed write produces an alert; clients that reconnect can
-  fetch everything they missed.
-- [ ] **CT-092** Soft delete: deleting and restoring keep all rows and
-  history; no request removes rows.
-- [ ] **CT-093** Board removal flags its devices, and the next
-  initialization of any board does not send them.
-- [ ] **CT-094** Return to automatic fires at the day/night change and
-  catches up when the window board reconnects.
-
-End-to-end tests through the website and app are in the
-[website tasks](../website/tasks.md) and [mobile tasks](../mobile/tasks.md).
-
-## Blocked decisions
-
-| Decision | Blocks |
-| --- | --- |
-| Permission matrix for regular users | CT-013 |
-| Plant images (storage, file types, size, card copy) | CT-041 |
-| Alert list and categories | CT-060 |
-| Background delivery for mobile | CT-061 |
-| History limits and export | CT-037 |
-| Multiple zones on the dashboard | CT-039 |
-| Alarm rules (important category, delay before alerting) | CT-051 |
-| Removing a board's devices | CT-052 |
+- [ ] **CT-015 Emergency passkeys.** Provide emergency credential storage and
+  lifecycle with the required local-network and session protections.
+- [ ] **CT-025 Database outage recovery.** Stage and replay eligible events
+  and user changes with durable, authorized recovery.
+- [ ] **CT-025A Parser persistence-failure alerts.** Report and reconcile
+  parser-event persistence failures.
+- [ ] **CT-049 Users.** Manage users and roles, and implement the LAN-only
+  recovery account with its access boundaries.
+- [ ] **CT-080 Validation unit tests.** Frozen.
+- [ ] **CT-081 Permission unit tests.** Frozen.
+- [ ] **CT-082 Command-mapping unit tests.** Frozen.
+- [ ] **CT-083 Result-model unit tests.** Frozen.
+- [ ] **CT-084 Alarm-engine unit tests.** Frozen.
+- [ ] **CT-085 Topic-mapping unit tests.** Frozen.
+- [ ] **CT-086 Day/night split unit tests.** Frozen.
+- [ ] **CT-095 Outage recovery integration.** Verify durable staging,
+  replay, authorization, reconciliation, and uncertain outcomes.

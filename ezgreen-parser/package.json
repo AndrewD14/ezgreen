@@ -13,6 +13,10 @@
     "./protocol": {
       "types": "./dist/serial/index.d.ts",
       "import": "./dist/serial/index.js"
+    },
+    "./events": {
+      "types": "./dist/events.d.ts",
+      "import": "./dist/events.js"
     }
   },
   "scripts": {
@@ -23,20 +27,13 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "diag": "node scripts/serial-diag.mjs",
-    "simulator": "node dist/simulator/main.js",
-    "db:migrate": "node scripts/migrate.mjs",
-    "db:schema": "npm run db:migrate",
-    "db:e2e:create": "node scripts/create-e2e-db.mjs",
-    "db:e2e:reset": "node scripts/reset-e2e-db.mjs",
-    "db:seed": "node scripts/seed-dev-data.mjs"
+    "simulator": "node dist/simulator/main.js"
   },
   "dependencies": {
-    "pg": "^8.13.1",
     "serialport": "^13.0.0"
   },
   "devDependencies": {
     "@types/node": "^20",
-    "@types/pg": "^8.11.10",
     "tsx": "^4.19.2",
     "typescript": "^5",
     "vitest": "^3.2.4"

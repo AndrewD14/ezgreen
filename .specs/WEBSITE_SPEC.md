@@ -1,8 +1,16 @@
 # EzGreen Website Spec
 
+**Historical prototype reference only.** This file records the earlier
+`ezgreen-web-old`/`testsite-old` architecture and is not the target contract.
+In particular, its direct PostgreSQL access, parser WebSocket, plant-number
+commands, and local-time assumptions are obsolete. Use the current
+[website requirements](website/requirements.md),
+[website design](website/design.md), and
+[serial command reference](GreenhouseCommands.md) instead.
+
 Reference for what the greenhouse website does and how it talks to the backend. Features come from the
-`ezgreen-web` UI prototype; the data plumbing comes from `testsite`. Update this file when behaviour changes
-so nobody has to re-read the source to remember it.
+earlier website UI prototype; the data plumbing comes from `testsite`. It
+preserves historical context rather than describing current target behavior.
 
 ## Stack
 
@@ -79,10 +87,10 @@ day so a refresh that adds a new day keeps "latest" on latest. Card contents:
   marked `*` with a footnote.
 - "No readings in the last 30 days." when the whole series is empty.
 
-**Day/night rule.** Readings are zone rows (`zone IS NOT NULL`) bucketed into local calendar days using the
-server's time zone. For each day the daylight window is `sunrise..sunset` from the latest `sun_times` row for that
-date; if there is none, **06:00–18:00 local**. "Night" is the remainder of that calendar day (before sunrise and
-after sunset). Per-day values are plain averages of zone readings in the window. `current` = mean of each zone's
+**Day/night rule.** Readings are zone rows (`zone IS NOT NULL`) bucketed into UTC calendar days. For each day
+the daylight window uses the UTC `sunrise..sunset` from the `sun_times` row for that
+date; if there is none, **06:00–18:00 UTC**. A window whose end precedes its start crosses midnight.
+"Night" is the remainder of that UTC day. Per-day values are plain averages of zone readings in the window. `current` = mean of each zone's
 latest reading among zones that reported in the last 24 h. Window averages are computed client-side from the
 visible days. Implemented in one SQL statement (`generate_series` of days → `LEFT JOIN LATERAL sun_times` →
 `FILTER`ed averages); partial indexes `<table>_zone_received_at_idx` support the time-range scan.
@@ -231,7 +239,7 @@ Arduino --serial--> ezgreen-parser --INSERT--> Postgres <--SELECT-- Next server 
 - `WsSink` hosts the WebSocket server (default port 8765). On connect it sends the full device list.
 - `SunTimesUpdater` (`src/sun/sunTimes.ts`) fills `sun_times` for today + 29 days from
   `https://api.sunrise-sunset.org/v2` when `LATITUDE` / `LONGITUDE` are set. Runs at startup and a minute after
-  local midnight; fetches only missing days, 5 requests per batch with a 2s pause, honours `Retry-After` on 429,
+  UTC midnight; fetches only missing days, 5 requests per batch with a 2s pause, honours `Retry-After` on 429,
   retries in an hour if any day failed. Rows are keyed `(day, lat, lng)` with the env coordinates; old rows are
   never deleted. The web UI must show a visible attribution link to sunrise-sunset.org wherever this data appears.
 - Wire protocol (`ezgreen-parser/src/ws/protocol.ts`, mirrored verbatim in
@@ -274,7 +282,7 @@ type WireTable = "readings" | "unparsed_messages" | "connection_events";   // "r
 - `invalidate` → schedule a server-action re-query for that table, throttled per table (trailing edge, nothing missed).
 - `EventSource` reconnects on its own; the server resends the device list on each connect.
 
-## Postgres tables (`ezgreen-parser/sql/schema.sql`)
+## Postgres tables (`ezgreen-controller/sql/schema.sql`)
 
 | Table               | Purpose                                                          |
 | ------------------- | ---------------------------------------------------------------- |
@@ -321,7 +329,7 @@ created without one or the sensor was removed — and the Plants / plant detail 
 `moisture_high` (desired band, percent; `ap` mLow/mHigh), `watering_enabled` (`pe`), timestamps.
 Valve / pump / pot settings (`pv`) are a later table.
 
-Dev data: `npm run db:seed` in `ezgreen-parser` fills the measurement tables with 14 days of realistic fake
+Dev data: `npm run db:seed -- --days 14` in `ezgreen-controller` fills the measurement tables with 14 days of realistic fake
 readings (zone rows only), the sensor hardware rows, six plants (one without a sensor, one whose sensor fails
 three hours before the end of the window with an open P007 in `device_errors`) under device names prefixed
 `seed:` (`--clear` removes them). Use it to exercise the pages before the real boards are connected.

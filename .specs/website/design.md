@@ -6,6 +6,10 @@ It is not approval of implementation details that remain unresolved.
 
 Tasks: [tasks.md](tasks.md).
 
+Soil-moisture views remain in scope. The backend will support explicitly
+configured watering and tank hardware, but website controls for populating
+those settings remain out of scope.
+
 ## Application boundary
 
 The website is a Next.js App Router application using React, TypeScript, and
@@ -21,6 +25,9 @@ The website server does not connect directly to PostgreSQL or the parser.
 All protected reads and mutations pass through the Controller/API, which
 enforces authorization. The browser never treats a WebSocket refresh signal
 as data; it re-fetches through the normal server routes.
+Display dates and times in the user's local time and convert schedule inputs
+to UTC before submitting them. Board clocks, stored timestamps, and schedule
+values use UTC (API-038, PAR-031).
 
 ## Rendering and authorization
 
@@ -30,17 +37,37 @@ and Controller/API authorization. Omit unauthorized navigation, content, and
 controls from the response; never rely on hidden or disabled UI for security.
 Direct page, route, action, and topic access must still be rejected server-side.
 
-Sign-in and session behavior depends on the still-open authentication decision.
-Signing out invalidates the session and closes that browser tab's live
-connection/subscriptions.
+Plan to use Better Auth with its Google provider and passkey plugin, subject
+to verifying the integration against the application's data boundary. Only
+accounts approved or invited by an ADMIN may use the application. During an internet outage, an
+existing valid session remains usable. A user without one can use a separate
+application emergency passkey that was enrolled beforehand, from the trusted
+local network only. Both sign-in methods check the account and current roles.
+Do not treat a client-supplied forwarding header as proof of local access.
+
+Better Auth documents both Google and passkey support; Auth.js labels its own
+WebAuthn provider experimental and does not recommend it for production.
+Better Auth's storage integration must be designed and tested without
+violating WEB-003: the website uses the Controller/API for account data and
+does not connect to PostgreSQL directly. Local passkeys require a stable origin
+and HTTPS trusted by client devices; offline use must be tested with the chosen
+authenticators. Initial ADMIN bootstrap, onboarding, identity mapping, outage
+detection, session and passkey lifecycle, and local HTTPS remain to be designed.
+Google sign-in requires internet access. Signing out invalidates the session
+and closes the tab's live connection/subscriptions.
+
+ADMIN can access all pages and actions. USER can access normal pages and
+controls, including plants, windows, and alarms, but not ADMIN pages or
+operations. Former developer-only functionality is ADMIN-only and its
+navigation uses ADMIN terminology.
 
 ## Navigation and page composition
 
 All signed-in pages share one layout with a navbar (WEB-016). At computer
 widths it is a horizontal bar across the top: app name on the left, page
 links in the middle, and the alert indicator and account menu (with sign-out)
-on the right. Developer-only pages (Devices, Developer diagnostics) and user
-management are grouped under one menu at the end so the main links stay short.
+on the right. ADMIN-only pages (Devices, ADMIN diagnostics) and user
+management are grouped under an ADMIN menu at the end so the main links stay short.
 At phone widths the links collapse behind a menu button that opens a panel
 over the page; the alert indicator stays visible beside the button. The
 navbar is rendered on the server from the user's permissions, so links the
@@ -62,17 +89,24 @@ The pages are separate feature areas rather than one combined plants page:
   controls.
 - **Environment:** zone readings, equipment and window state, controls,
   independent manual/automatic temperature, humidity, and lighting schedules,
-  alarm management, and, for developers only, an Add device button that opens
+  alarm management, and, for ADMIN users only, an Add device button that opens
   the Config page for adding a device.
-- **History:** type/resource/time filters, charts, and tables with held values
-  between changes and gaps during disconnects.
+- **History:** live rolling last seven days, type/resource filters, and charts
+  and tables with held values and gaps during disconnects. Links to Full History.
+- **Full History:** any stored time range with the same filters and displays,
+  loaded once and kept as a client-side snapshot until the user navigates away.
+  Store fetched data in page state and use `useMemo` for derived filters and
+  displays; `useMemo` alone is not data storage. Paginate locally. Do not
+  subscribe to history or export; the global alert indicator remains live.
+  Show loading and transfer errors explicitly rather than displaying a partial
+  download as complete.
 - **Alerts:** open alerts and history, acknowledgement, and board-error
   clearing.
-- **Devices (developers only):** boards and devices in collapsible categories,
+- **Devices (ADMIN only):** boards and devices in collapsible categories,
   with Add device; each entry opens Config.
-- **Config (developers only):** add or view/edit one board or device, with
+- **Config (ADMIN only):** add or view/edit one board or device, with
   Test, last reading, enable/disable, remove, calibration, and error history.
-- **Developer diagnostics:** connection events and unparsed lines.
+- **ADMIN diagnostics:** connection events and unparsed lines.
 - **User management:** restricted area for users and permissions.
 
 Exact navigation labels, icons, and grouping remain open. The user-facing
@@ -93,11 +127,11 @@ Removing a plant from the Plants card and deleting it from Plant detail use the
 same server operation. After the user confirms, the Controller/API in one
 database change marks the plant deleted and releases its moisture sensor
 assignment so the sensor is listed as available. It then asks the parser to
-send `rd;p;p#` to the plant's board so the sensor stops being read. If the
+send `rd;p;sensorId` to the sensor's board so it stops being read. If the
 board command fails or is not confirmed, the result is shown as a partial
 failure: the plant stays deleted and the board removal remains visibly
 unsynchronized. The board is also brought in line on its next connection,
-because initialization sends only active plants (PAR-030).
+because initialization sends only configured active sensors (PAR-030).
 
 ### Plant detail editing (WEB-037)
 
@@ -108,20 +142,20 @@ form, so a failure affects only that change.
 | --- | --- | --- |
 | Picture | Image file and reference to it | None |
 | Name | Plant name | None |
-| Desired moisture range | Low and high % | `up;p#;p;s#;b#;p#;mDry;mWet;mLow;mHigh` |
-| Watering on/off | Watering enabled | `pe;p#;1` or `pe;p#;0` |
-| Add or change sensor | Sensor assignment; old sensor released | `up;p#;p;...` with the new sensor, or `ap` then `pe` when the board has no plant entry |
-| Remove sensor | No sensor; sensor released | `rd;p;p#` |
-| Clear error | Error marked cleared once confirmed | `ce;p#` |
+| Desired moisture range | Low and high % | `up;sensorId;p;bus;board;port;mDry;mWet;mLow;mHigh` |
+| Watering on/off | Watering enabled | `pe;sensorId;1` or `pe;sensorId;0` |
+| Add or change sensor | Sensor assignment; old sensor released | Remove the old sensor configuration if present; configure the new sensor by its ID |
+| Remove sensor | No sensor; sensor released | `rd;p;sensorId` |
+| Clear error | Error marked cleared once confirmed | `ce;sensorId` |
 
 Validation (name not empty, moisture range 0–100% with low below high, sensor
 free and calibrated) happens on the server before anything is saved or sent.
-The board commands carry every field of the plant entry, so the server builds
-them from the stored plant rather than from only the changed field. Because
-the command reference has no command to detach only the sensor, removing the
-sensor removes the plant from the board while it stays active in the
-database; adding a sensor later sends the plant to the board again. Picture
-storage location, file types, and size limits are open.
+The server builds sensor commands from the committed assignment, sensor
+location, calibration, and plant settings. Boards know the sensor ID, not a
+plant identity. Removing a sensor removes that sensor's configuration from the
+board while the plant stays active in the database; adding another sensor
+configures that sensor on its board. Picture storage location, file types, and
+size limits are open.
 
 ### Environment controls (WEB-042, WEB-047–049)
 
@@ -136,7 +170,7 @@ Window actions go to the window board, where `c` is the window (`f`, `s`, or
 | Return to automatic at day/night change | On/off setting | None when changed; the Controller/API sends the automatic pair for manual windows at each change |
 
 The `am` command has no reply of its own, so after mode changes the server
-sends `sa` and uses the board's `wc;foa;fca;soa;sca;toa;tca;timestamp` reply
+sends `sa` and uses the board's `wc;foa;fca;soa;sca;toa;tca` reply
 to confirm the modes. Until that reply arrives the mode is shown as
 unconfirmed. For Open and Close, the move is sent only after the switch to
 manual is sent successfully, so the board does not reverse a user's move on
@@ -168,14 +202,13 @@ stage's bus, expander board, and relay.
 | Enable device | Enabled | The type's add command again |
 | Remove device | Deleted; assignment released | The type's remove command |
 | Disable or enable board | Maintenance state | None; the parser closes or reopens the port (API-023, API-024), and re-initializes on connect |
-| Remove board | Board deleted; its devices flagged no board | None; the port is closed |
+| Remove board | Board soft-deleted; devices flagged no board; sensors detached from board and port but retain plant/zone assignments | None; the port is closed |
 | Calibrate | Calibration values once reported | `cs;m;...` or `cs;w;...` |
 
-A moisture sensor can be requested only through its plant (`sp;p#`), so
-Test is offered for a moisture sensor once it is assigned to a plant. An
-unassigned moisture sensor is set up through calibration (`cs;m;...`), which
-records its dry and wet range, and the Config page points there instead of
-offering Test. Error history comes from
+Moisture test and calibration requests use the sensor's database ID and
+physical location where required; `cs;m` returns `cs;value;sensorId` without a
+timestamp. An unassigned sensor can be set up through calibration (`cs;m;...`).
+Error history comes from
 stored board error messages for that device, with descriptions taken from
 the command reference's error-code tables. Disabled indicators (WEB-089) come
 from the flag the Controller/API puts on each reading (API-033), so every page
@@ -194,8 +227,12 @@ near-simultaneous invalidation signals for the same view to avoid redundant
 fetches. The socket relays Controller/API topics and must never bypass normal
 authorization or data routes.
 
-Topic names, permission revocation behavior for existing sockets, and event
-mapping are open decisions shared with API design.
+The main topics are `dashboard`, `plant`, `environment`, and `alert`, with
+`plant/{id}` for plant detail. When the broad `plant` signal identifies a
+plant, update only that plant's card using normal routes and retain the other
+cards' data and page state. Re-fetch the list if the affected item is unknown.
+Remaining event mapping and permission revocation behavior for existing
+sockets are shared with API design.
 
 ## Data presentation and actions
 
@@ -237,11 +274,8 @@ requirements.
 - Topic names and the mapping of persisted changes to broad/narrow topics.
 - Authentication and session method.
 - Regular-user page/action permissions.
-- Alert categories, alarm alert importance, and whether website alerts notify
-  outside the app.
-- Longest history range and export behavior.
-- Plant image upload/storage (including a smaller copy for cards), and
-  dashboard treatment of multiple zones.
+- Individual alert-to-category mappings and notification presentation.
+- Plant image upload/storage (including a smaller copy for cards).
 - Final navigation labels, icons, and grouping.
 
 ## Requirement traceability

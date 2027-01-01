@@ -89,9 +89,10 @@ export class Simulator
       response.end(JSON.stringify(this.boards.map((board) => ({ ...board.config, port: board.port }))));
       return;
     }
-    const match = /^\/boards\/([^/]+)\/(action|commands)$/.exec(url.pathname);
+    const match = /^\/boards\/([^/]+)\/(action|commands|actuators)$/.exec(url.pathname);
 
-    if(!match || !((request.method === "POST" && match[2] === "action") || (request.method === "GET" && match[2] === "commands")))
+    if(!match || !((request.method === "POST" && match[2] === "action") ||
+      (request.method === "GET" && (match[2] === "commands" || match[2] === "actuators"))))
     {
       throw new RequestError(404, "Unknown simulator route");
     }
@@ -109,6 +110,13 @@ export class Simulator
     {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify(board.commandHistory()));
+      return;
+    }
+    if(match[2] === "actuators")
+    {
+      const states = board.actuatorStates();
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(states));
       return;
     }
     const chunks: Buffer[] = [];
