@@ -141,6 +141,7 @@ export async function insertBoardErrorAlert(
       WHEN $5::text = 'P010' THEN 'plants'
       WHEN $5::text IN ('E022', 'E023') THEN 'temperature'
       WHEN $5::text = 'W001' THEN 'windows'
+      ELSE 'reading_errors'
       END,
       $1, (SELECT id FROM boards WHERE name = $2 AND deleted_at IS NULL), $3::timestamptz, $4::jsonb
     WHERE NOT EXISTS (SELECT 1 FROM alerts WHERE parser_error_source = $4::jsonb

@@ -1100,7 +1100,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
         kind: unrelated.kind, line: unrelatedLine, message: unrelated, receivedAt: new Date() }, randomUUID())).toBe(true);
       await vi.waitFor(async () => expect((await pool.query(`SELECT category FROM alerts
         WHERE parser_error_source->>'board' = 'parser-alert-board' AND parser_error_source->>'code' = 'P001'`)).rows)
-        .toEqual([{ category: null }]));
+        .toEqual([{ category: "reading_errors" }]));
       const wateringLine = "P010;1";
       const watering = parseMessage(wateringLine, "plant");
       expect(await processor.reading({ device: "parser-alert-board", key: messageKey(watering),
@@ -2150,8 +2150,9 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
           ('sensor-test-no-board', 'moisture_sensor', NULL, NULL) RETURNING id, name`, [board, plant]);
       const id = (name: string) => devices.rows.find((row) => row.name === name).id;
       const sensor = id("sensor-test-assigned");
+      const unassigned = id("sensor-test-unassigned");
       const water = id("sensor-test-water");
-      await pool.query("UPDATE devices SET serial_bus = 1, expander_board = 2, port = 3 WHERE id = $1", [sensor]);
+      await pool.query("UPDATE devices SET serial_bus = 1, expander_board = 2, port = 3 WHERE id = ANY($1::bigint[])", [[sensor, unassigned]]);
       const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": adminUser };
       const send = (deviceId: string, extra: object = {}) => app.inject({
         method: "POST", url: `/internal/admin/devices/${deviceId}/test`, headers, ...extra,
@@ -2161,7 +2162,6 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect((await send("0")).statusCode).toBe(400);
       expect((await send(sensor, { payload: { command: "sp;99" } })).statusCode).toBe(400);
       expect((await send("9223372036854775807")).statusCode).toBe(404);
-      expect((await send(id("sensor-test-unassigned"))).json().error.code).toBe("unassigned");
       expect((await send(id("sensor-test-deferred"))).json().error.code).toBe("unsupported-device");
       expect((await send(id("sensor-test-no-board"))).json().error.code).toBe("no-board");
       await pool.query("UPDATE devices SET enabled = false WHERE id = $1", [sensor]);
@@ -2175,14 +2175,7 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       await pool.query("UPDATE boards SET enabled = true, deleted_at = now() WHERE id = $1", [board]);
       expect((await send(sensor)).json().error.code).toBe("no-board");
       await pool.query("UPDATE boards SET deleted_at = NULL WHERE id = $1", [board]);
-      await pool.query("UPDATE plants SET board_id = $1 WHERE id = $2", [otherBoard, plant]);
-      expect((await send(sensor)).json().error.code).toBe("invalid-assignment");
-      await pool.query("UPDATE plants SET board_id = $1 WHERE id = $2", [board, plant]);
-      await pool.query("UPDATE plants SET device = 'wrong-board' WHERE id = $1", [plant]);
-      expect((await send(sensor)).json().error.code).toBe("invalid-assignment");
-      await pool.query("UPDATE plants SET device = 'sensor-test-board' WHERE id = $1", [plant]);
       await pool.query("UPDATE plants SET deleted_at = now() WHERE id = $1", [plant]);
-      expect((await send(sensor)).json().error.code).toBe("unassigned");
       await pool.query("UPDATE plants SET deleted_at = NULL WHERE id = $1", [plant]);
       await pool.query("UPDATE devices SET deleted_at = now() WHERE id = $1", [sensor]);
       expect((await send(sensor)).statusCode).toBe(404);
@@ -2196,7 +2189,10 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       expect(forwarded).toEqual([]);
       expect((await send(sensor)).json()).toEqual(response.body);
       expect(forwarded).toEqual([{ secret: parserSecret, board: "sensor-test-board",
-        command: `sp;${Number(sensor)}`, boardId: board, plantId: plant }]);
+        command: `cs;m;1;2;3;${sensor}`, boardId: board }]);
+      expect((await send(unassigned)).statusCode).toBe(200);
+      expect(forwarded.at(-1)).toEqual({ secret: parserSecret, board: "sensor-test-board",
+        command: `cs;m;1;2;3;${unassigned}`, boardId: board });
       expect((await send(water)).json().error.code).toBe("invalid-assignment");
       await pool.query("UPDATE devices SET serial_bus = 4, expander_board = 5, port = 6 WHERE id = $1", [water]);
       expect((await send(water, { payload: { measurement: "temperature" } })).statusCode).toBe(400);
@@ -2277,7 +2273,99 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
     }
   }, 30000);
 
-  it("tests moisture only when the initialized plant identity matches", async () =>
+  it("manages board and device configuration, tests unassigned sensors, and calibrates by database ID", async () =>
+  {
+    const forwarded: { path: string; command?: string; boardId?: string }[] = [];
+    const parser = createHttpServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          command?: string; boardId?: string;
+        };
+        forwarded.push({ path: request.url ?? "", ...body });
+        const result = request.url === "/internal/test"
+          ? { status: "reply", message: { kind: "sensorTest", sensorType: "moisture", value: 2.25 } }
+          : request.url === "/internal/resync" ? { status: "accepted" } : { status: "written" };
+        response.writeHead(request.url === "/internal/resync" ? 202 : 200, { "content-type": "application/json" });
+        response.end(JSON.stringify(result));
+      });
+    });
+    parser.listen(0, "127.0.0.1");
+    await once(parser, "listening");
+    const address = parser.address();
+    if(!address || typeof address === "string") throw new Error("Expected parser test server address");
+    const pool = createPool({ ...settings, database });
+    const secret = "x".repeat(32);
+    const parserSecret = "p".repeat(32);
+    const boardName = `managed-board-${randomUUID()}`;
+    const cache = new BoardConfigurationCache(pool, null, () => {});
+    try
+    {
+      const admin = (await pool.query(`INSERT INTO app_users (display_name, enabled, temperature_unit, notifications_enabled)
+        VALUES ($1, true, 'F', false) RETURNING id`, [`managed-admin-${randomUUID()}`])).rows[0].id;
+      const found = await pool.query("SELECT id FROM roles WHERE code = 'ADMIN' AND deleted_at IS NULL");
+      const role = found.rows[0]?.id ?? (await pool.query("INSERT INTO roles (code) VALUES ('ADMIN') RETURNING id")).rows[0].id;
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)", [admin, role]);
+      const board = (await pool.query(`INSERT INTO boards (name, board_type, port_path, baud_rate)
+        VALUES ($1, 'plant', $2, 1000000) RETURNING id`, [boardName, `/dev/${randomUUID()}`])).rows[0].id;
+      await cache.warm();
+      const app = await createServer(pool, secret, pool,
+        { url: new URL(`http://127.0.0.1:${address.port}`), secret: parserSecret }, null, pool, cache);
+      try
+      {
+        const headers = { "x-ezgreen-secret": secret, "x-ezgreen-user-id": admin };
+        const device = (name: string, type: "moisture_sensor" | "water_level_sensor" | "water_pump", port: number, relay?: number) => ({
+          name, type, boardId: board, serialBus: 1, expanderBoard: 2,
+          port: type === "water_pump" ? null : port, relay: type === "water_pump" ? relay : null,
+        });
+        const created = await app.inject({ method: "POST", url: "/internal/admin/devices", headers,
+          payload: device("managed moisture", "moisture_sensor", 3) });
+        expect(created.statusCode).toBe(201);
+        const sensorId = created.json().id as string;
+        expect((await app.inject({ method: "POST", url: "/internal/admin/devices", headers,
+          payload: device("port conflict", "water_level_sensor", 3) })).statusCode).toBe(409);
+        const tested = await app.inject({ method: "POST", url: `/internal/admin/devices/${sensorId}/test`, headers });
+        expect(tested.statusCode).toBe(200);
+        expect(forwarded.find((item) => item.path === "/internal/test"))
+          .toMatchObject({ command: `cs;m;1;2;3;${sensorId}`, boardId: board });
+        const calibrated = await app.inject({ method: "POST", url: `/internal/admin/devices/${sensorId}/calibrate`,
+          headers, payload: { calibrationLow: 0.5, calibrationHigh: 3.5 } });
+        expect(calibrated.statusCode).toBe(200);
+        expect((await pool.query("SELECT calibration_low, calibration_high FROM devices WHERE id = $1", [sensorId])).rows)
+          .toEqual([{ calibration_low: 0.5, calibration_high: 3.5 }]);
+
+        const pump = await app.inject({ method: "POST", url: "/internal/admin/devices", headers,
+          payload: device("managed pump", "water_pump", 0, 4) });
+        expect(pump.statusCode).toBe(201);
+        const pumpId = pump.json().id as string;
+        expect((await app.inject({ method: "POST", url: `/internal/admin/devices/${pumpId}/disable`, headers })).statusCode).toBe(200);
+        expect(forwarded).toContainEqual(expect.objectContaining({ path: "/internal/command", command: `rd;W;${pumpId}` }));
+        expect((await app.inject({ method: "POST", url: `/internal/admin/devices/${pumpId}/enable`, headers })).statusCode).toBe(200);
+        expect((await app.inject({ method: "DELETE", url: `/internal/admin/devices/${pumpId}`, headers })).statusCode).toBe(200);
+        expect((await pool.query("SELECT enabled, deleted_at FROM devices WHERE id = $1", [pumpId])).rows)
+          .toEqual([{ enabled: false, deleted_at: expect.any(Date) }]);
+
+        const editedName = `${boardName}-edited`;
+        expect((await app.inject({ method: "PUT", url: `/internal/admin/boards/${board}`, headers,
+          payload: { name: editedName, type: "environment", portPath: `/dev/${randomUUID()}`, baudRate: 115200 } }))
+          .statusCode).toBe(409);
+        const boardEdit = await app.inject({ method: "PUT", url: `/internal/admin/boards/${board}`, headers,
+          payload: { name: editedName, type: "plant", portPath: `/dev/${randomUUID()}`, baudRate: 115200 } });
+        expect(boardEdit.statusCode).toBe(200);
+        expect(boardEdit.json()).toMatchObject({ name: editedName, baudRate: 115200, status: "updated" });
+        expect((await loadBoardRegistry(pool)).find((item) => item.id === board))
+          .toMatchObject({ name: editedName, type: "plant", baudRate: 115200 });
+      }
+      finally { await app.close(); }
+    }
+    finally
+    {
+      await new Promise<void>((resolve, reject) => parser.close((error) => error ? reject(error) : resolve()));
+    }
+  }, 30000);
+
+  it("tests moisture by database ID without requiring a current plant identity", async () =>
   {
     const simulator = new Simulator([{ name: "plant-identity-test", type: "plant", port: 0 }], 0, 100000);
     await simulator.start();
@@ -2320,17 +2408,16 @@ describe.skipIf(!enabled)("PostgreSQL authorization", () =>
       const test = () => app.inject({ method: "POST", url: `/internal/admin/devices/${sensor}/test`, headers });
       await collector.start();
       await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
-      const before = simulator.boards[0].commandHistory().commands.length;
-      expect((await test()).statusCode).toBe(409);
-      expect(simulator.boards[0].commandHistory().commands).toHaveLength(before);
+      expect((await test()).statusCode).toBe(200);
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`cs;m;1;2;3;${Number(sensor)}`);
       initializedPlant = plant;
       baudRate = 115200;
       await collector.sync();
       await vi.waitFor(() => expect(collector.snapshot()[0]?.initialization).toBe("initialized"));
       const result = await test();
       expect(result.statusCode).toBe(200);
-      expect(result.json()).toMatchObject({ status: "reply", message: { kind: "plantMoisture", plant: Number(sensor) } });
-      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`sp;${Number(sensor)}`);
+      expect(result.json()).toMatchObject({ status: "reply", message: { kind: "sensorTest", sensor: Number(sensor) } });
+      expect(simulator.boards[0].commandHistory().commands.at(-1)?.line).toBe(`cs;m;1;2;3;${Number(sensor)}`);
     }
     finally
     {

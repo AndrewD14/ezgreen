@@ -88,6 +88,14 @@ export class BoardConfigurationCache
     if(board) this.boards.set(boardId, { ...board, maintenanceDisabled: disabled });
   }
 
+  registryChanged(boardId: string): void
+  {
+    this.registryVersion++;
+    this.registryPending = null;
+    this.invalidate(boardId);
+    this.boards.delete(boardId);
+  }
+
   async withBoardLock<T>(
     boardId: string,
     operation: (refresh: (now?: Date) => Promise<BoardConfigurationSnapshot>, invalidate: () => void) => Promise<T>,

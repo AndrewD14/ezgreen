@@ -905,8 +905,10 @@ E024–E025, and E026 (control disabled for lack of valid readings), use
 `reading_errors`. Exceeded plant watering attempts P010 use `plants`.
 Invalid heating/cooling settings E022–E023 use `temperature`;
 invalid window thresholds W001 use `windows`. Existing matching alerts are
-backfilled only when their category is null. Other alert mappings still need
-implementation.
+backfilled only when their category is null; remaining board error codes use
+`reading_errors`. A status-only output warning can refresh clients but does not
+open an alert. Notification preferences do not suppress stored alerts or
+in-app banners.
 
 Users choose notification categories and which may notify when the app is
 closed. Send only to an authorized app that is listening; an absent listener
@@ -920,7 +922,7 @@ was saved and is not permission to notify. `PUT` on
 the authenticated user. Category keys are `plants`, `temperature`, `windows`,
 `custom_alarms`, and `reading_errors`. Existing category choices are retained
 when the nullable closed-app preference is added. The master switch remains
-independent. Alert mapping and notification delivery are not yet implemented.
+independent. Actual mobile/background delivery remains CT-061.
 
 ## Temperature unit (API-034)
 
@@ -1066,6 +1068,22 @@ computed from the device's state and its board's maintenance or removal
 state, so the website and app show the same indicator. Board and device
 changes signal `boards` or `hardware`, the narrow topic for that board or
 device, and the topics of pages showing affected readings.
+
+`PUT /internal/admin/boards/{id}` edits the stored name, type, port path, and
+baud rate. A type change is rejected while the board has device or board
+configuration; renaming a plant board also updates its legacy plant device
+identity. The board registry cache is invalidated after commit so subsequent
+configuration reads use the committed registration. The parser applies
+registration changes through its normal registry reconciliation.
+
+`POST /internal/admin/devices` and `PUT /internal/admin/devices/{id}` validate
+board compatibility and physical port/relay conflicts (including both heater
+stages), then refresh the committed board snapshot. Device tests use the
+sensor's database ID and location; moisture sensors can be tested before
+assignment using `cs;m`. Calibration stores the selected dry/wet or
+low/high values and refreshes the board configuration. Enable, disable, and
+remove persist first; disabling and removal send a type-specific remove
+command only when that device is present in the current snapshot.
 
 ## Window return to automatic (API-032)
 

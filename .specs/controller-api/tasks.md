@@ -46,10 +46,11 @@ work is tracked in [integration-checklist.md](../integration-checklist.md).
   and zone and equipment management.
 - [x] **CT-046 Return windows to automatic.** Save the setting and return
   windows to automatic at each day/night transition of the assigned zone.
-- [ ] **CT-048 Boards and devices.** Provide ADMIN board and device
+- [x] **CT-048 Boards and devices.** Provide ADMIN board and device
   management, enable/disable, removal, tests, calibration, and board settings.
-- [ ] **CT-051 Alarm alert rules.** Apply immediate range checks, distinguish
-  warnings from alerts, and honor notification preferences.
+- [x] **CT-051 Alarm alert rules.** Apply immediate range checks, distinguish
+  warnings from alerts, and keep persisted/in-app alerts independent of
+  notification preferences. Actual mobile delivery remains CT-061.
 
 ## Milestone 4: WebSocket Topics, Alert Categories & Linux Service
 

@@ -129,7 +129,7 @@ describe.skipIf(!enabled)("database migrations", () =>
         .filter((name) => name.endsWith(".sql")).map((name) => ({ version: name.slice(0, 3) })).sort((a, b) => a.version.localeCompare(b.version));
 
       expect(tables.rows[0]).toEqual({ plants: "plants", errors: "device_errors" });
-      expect(expectedVersions.length).toBeGreaterThanOrEqual(42);
+      expect(expectedVersions.length).toBeGreaterThanOrEqual(43);
       expect(applied.rows).toEqual(expectedVersions);
       const defaultPlant = await client.query(`INSERT INTO plants (name, device, plant)
         VALUES ('default-watering', 'default-watering-board', 1) RETURNING watering_enabled`);
@@ -256,6 +256,16 @@ describe.skipIf(!enabled)("database migrations", () =>
         expect((await client.query(`SELECT label, category FROM alerts
           WHERE label LIKE 'watering%' ORDER BY label`)).rows).toEqual([
           { label: "watering", category: "plants" }, { label: "watering-preserved", category: "reading_errors" },
+        ]);
+        await client.query(`INSERT INTO alerts (label, category, parser_error_source) VALUES
+          ('other-plant-error', NULL, '{"code":"P001"}'), ('other-environment-error', NULL, '{"code":"E004"}'),
+          ('other-board-error', NULL, '{"code":"U100"}'), ('preserved-board-error', 'windows', '{"code":"U101"}')`);
+        await client.query(await readFile(join(controllerRoot, "sql", "migrations", "043_remaining_board_error_categories.sql"), "utf8"));
+        expect((await client.query("SELECT label, category FROM alerts WHERE label LIKE '%-error' ORDER BY label")).rows).toEqual([
+          { label: "other-board-error", category: "reading_errors" },
+          { label: "other-environment-error", category: "reading_errors" },
+          { label: "other-plant-error", category: "reading_errors" },
+          { label: "preserved-board-error", category: "windows" },
         ]);
         await client.query("CREATE TEMP TABLE zones (id bigint PRIMARY KEY) ON COMMIT DROP");
         await client.query(`CREATE TEMP TABLE equipment_state_readings
